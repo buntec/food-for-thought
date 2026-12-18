@@ -18,7 +18,7 @@ function mockFetch(status: number | 'offline') {
 }
 
 test.each([
-  [200, 'Your feed reader is running.'],
+  [200, 'food-for-thought'],
   [401, 'Password'],
   [403, 'Unable to open the reader. Reload to try again.'],
   ['offline', 'Unable to open the reader. Reload to try again.'],
