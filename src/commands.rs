@@ -16,7 +16,7 @@ use std::{
 };
 use tokio::task::JoinSet;
 
-#[derive(clap::Args, Serialize)]
+#[derive(clap::Args)]
 pub struct CssArgs {
     /// CSS selector for repeating items on an HTML page
     #[arg(long,requires="link",conflicts_with_all=["select","plugin"])]
@@ -24,7 +24,7 @@ pub struct CssArgs {
     /// Select a link with href inside each item (:scope for the item itself)
     #[arg(long, requires = "item")]
     link: Option<String>,
-    /// Select title text inside each item
+    /// Select title text inside each item (defaults to link text)
     #[arg(long, requires = "item")]
     title: Option<String>,
     /// Select a datetime attribute or date text inside each item
@@ -34,7 +34,6 @@ pub struct CssArgs {
     #[arg(long, requires = "item")]
     content: Option<String>,
     /// Show selector results without subscribing
-    #[serde(skip)]
     #[arg(long, requires = "item")]
     preview: bool,
 }
@@ -257,11 +256,14 @@ fn choice(input: &str, urls: &[String]) -> Option<usize> {
 }
 
 async fn add_css(db: Storage, url: String, css: CssArgs, json: bool) -> Result<()> {
-    let config = FeedConfig {
-        url: parse_url(&url)?.into(),
-        source: "css".into(),
-        config: json!(css),
-    };
+    let config = FeedConfig::css(
+        parse_url(&url)?,
+        css.item.as_deref().expect("CSS mode"),
+        css.link.as_deref().expect("required by --item"),
+        css.title.as_deref(),
+        css.date.as_deref(),
+        css.content.as_deref(),
+    );
     if !css.preview
         && let Some(id) = db.subscription_id(config.clone()).await?
     {

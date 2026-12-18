@@ -5,6 +5,8 @@ use crate::scrape::{self, Document};
 use TemporaryError::Selector as Invalid;
 use scraper::{ElementRef, Selector};
 
+const MAX_OUTPUT: usize = 16 * 1024 * 1024;
+
 struct Field {
     css: String,
     selector: Selector,
@@ -36,6 +38,29 @@ struct Selectors {
     title: Option<Field>,
     date: Option<Field>,
     content: Option<Field>,
+}
+
+impl FeedConfig {
+    pub fn css(
+        url: reqwest::Url,
+        item: &str,
+        link: &str,
+        title: Option<&str>,
+        date: Option<&str>,
+        content: Option<&str>,
+    ) -> Self {
+        Self {
+            url: url.into(),
+            source: "css".into(),
+            config: serde_json::json!({
+                "item": item.trim(),
+                "link": link.trim(),
+                "title": title.map(str::trim),
+                "date": date.map(str::trim),
+                "content": content.map(str::trim)
+            }),
+        }
+    }
 }
 
 impl FeedSource {
@@ -99,8 +124,10 @@ impl Selectors {
             date,
             content,
         } = self;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         let body = scrape::page_text(&response).map_err(Invalid)?;
-        let doc = Document::parse(&body, response.url.clone());
+        let doc =
+            Document::parse_bounded(&body, response.url.clone(), deadline).map_err(Invalid)?;
         result.details = Some(FeedDetails {
             title: doc
                 .select(&scrape::selector("title").unwrap())
@@ -112,20 +139,33 @@ impl Selectors {
         let mut invalid_dates = 0;
         let mut bytes = 0;
         for el in doc.select(&item.selector) {
+            scrape::check_deadline(deadline).map_err(Invalid)?;
             count += 1;
-            let Some(url) = link
-                .find(el)
-                .and_then(|a| a.attr("href"))
+            let Some(anchor) = link.find(el) else {
+                continue;
+            };
+            let Some(url) = anchor
+                .attr("href")
                 .filter(|href| !href.trim().is_empty())
                 .and_then(|href| doc.link(href))
                 .filter(|u| u.username().is_empty() && u.password().is_none())
             else {
                 continue;
             };
-            let title = title.as_ref().and_then(|f| f.find(el).and_then(text));
+            let title = match &title {
+                Some(f) => f.find(el).and_then(text),
+                None => text(anchor),
+            };
             let published_at = date.as_ref().and_then(|f| f.find(el)).and_then(|d| {
-                let raw = d.attr("datetime").map(str::to_owned).or_else(|| text(d))?;
-                let parsed = scrape::date(raw.trim()).ok();
+                let attr = d.attr("datetime").filter(|s| !s.trim().is_empty());
+                if let Some(parsed) = attr.and_then(|raw| scrape::date(raw).ok()) {
+                    return Some(parsed);
+                }
+                let value = text(d);
+                if attr.is_none() && value.is_none() {
+                    return None;
+                }
+                let parsed = value.and_then(|raw| scrape::date(&raw).ok());
                 if parsed.is_none() {
                     invalid_dates += 1;
                 }
@@ -134,13 +174,15 @@ impl Selectors {
             let content = content
                 .as_ref()
                 .and_then(|f| f.find(el))
-                .map(|c| c.inner_html())
+                .map(|c| doc.content(c, MAX_OUTPUT - bytes))
+                .transpose()
+                .map_err(Invalid)?
                 .filter(|s| !s.trim().is_empty());
             // Nested items can copy the same subtree many times.
             bytes += url.as_str().len()
                 + title.as_ref().map_or(0, String::len)
                 + content.as_ref().map_or(0, String::len);
-            if bytes > 16 * 1024 * 1024 {
+            if bytes > MAX_OUTPUT {
                 return Err(Invalid(
                     "selector output exceeds 16 MiB; narrow the item or content selector".into(),
                 )
@@ -154,6 +196,7 @@ impl Selectors {
                 ..Default::default()
             });
         }
+        scrape::check_deadline(deadline).map_err(Invalid)?;
         if count == 0 {
             return Err(Invalid(format!(
                 "item selector {:?} matched nothing on the page",
@@ -206,7 +249,7 @@ impl Selectors {
         }
         if invalid_dates > 0 {
             warnings.push(format!(
-                "could not parse {invalid_dates} dates; expected RFC 3339 or RFC 2822"
+                "could not parse {invalid_dates} dates; expected an HTML date or datetime, RFC 3339 or RFC 2822"
             ));
         }
         Ok((result, warnings))

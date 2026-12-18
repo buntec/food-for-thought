@@ -1513,6 +1513,10 @@ mod subscriptions {
         }
         assert_eq!(run(root, &["list"], 0).await, json!([]));
         assert_eq!(run(root, &args, 0).await["created"], true);
+        let mut args = args;
+        args[3] = "  article ";
+        args[5] = "h2 a ";
+        args[7] = " h2";
         assert_eq!(run(root, &args, 0).await["created"], false);
         let original = run(root, &["entries"], 0).await;
         assert_eq!(original.as_array().unwrap().len(), 2);
@@ -1544,7 +1548,8 @@ mod subscriptions {
             0,
         )
         .await;
-        assert!(table["entries"][0]["published_at"].is_number());
+        assert_eq!(table["entries"][0]["published_at"], 1797595200);
+        assert_eq!(table["entries"][1]["published_at"], 1797508800);
         let bare = run(
             root,
             &[
@@ -1559,6 +1564,7 @@ mod subscriptions {
             0,
         )
         .await;
+        assert_eq!(bare["entries"][1]["title"], "Second");
         assert_eq!(bare["entries"][1]["url"], format!("{site}/two"));
         changed.store(false, Ordering::SeqCst);
         assert_eq!(run(root, &["refresh", "1"], 0).await[0]["added"], 0);

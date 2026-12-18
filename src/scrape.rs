@@ -1,8 +1,10 @@
 //! HTML and date primitives shared with the Luau host.
 use crate::http::Response;
 use encoding_rs::Encoding;
+use html5ever::{tendril::TendrilSink, tree_builder::Tracer};
 use reqwest::Url;
 use scraper::{ElementRef, Html, Selector};
+use std::{cell::Cell, time::Instant};
 
 pub struct Document {
     pub html: Html,
@@ -11,7 +13,39 @@ pub struct Document {
 
 impl Document {
     pub fn parse(body: &str, base: Url) -> Self {
-        let html = Html::parse_document(body);
+        Self::from_html(Html::parse_document(body), base)
+    }
+
+    /// Feed small chunks to the real HTML parser so implicit closing tags,
+    /// comments and raw script text use exactly the same rules as selection.
+    pub fn parse_bounded(mut body: &str, base: Url, deadline: Instant) -> Result<Self, String> {
+        struct Handles(Cell<usize>);
+        impl Tracer for Handles {
+            type Handle = ego_tree::NodeId;
+            fn trace_handle(&self, _: &Self::Handle) {
+                self.0.set(self.0.get() + 1)
+            }
+        }
+        let mut parser = html5ever::parse_document(
+            scraper::HtmlTreeSink::new(Html::new_document()),
+            Default::default(),
+        );
+        while !body.is_empty() {
+            check_deadline(deadline)?;
+            let (chunk, rest) = body.split_at(body.floor_char_boundary(512));
+            parser.process(chunk.into());
+            body = rest;
+            // Includes open elements and active formatting handles.
+            let handles = Handles(Cell::new(0));
+            parser.tokenizer.sink.trace_handles(&handles);
+            if handles.0.get() > 256 {
+                return Err("HTML nesting exceeds parser limit (256 active handles)".into());
+            }
+        }
+        Ok(Self::from_html(parser.finish(), base))
+    }
+
+    fn from_html(html: Html, base: Url) -> Self {
         let base = html
             .root_element()
             .select(&Selector::parse("base[href]").unwrap())
@@ -40,11 +74,33 @@ pub fn selector(css: &str) -> Result<Selector, &'static str> {
     }
     Selector::parse(css).map_err(|_| "invalid CSS selector")
 }
-pub fn date(s: &str) -> Result<i64, chrono::ParseError> {
-    chrono::DateTime::parse_from_rfc3339(s)
-        .or_else(|_| chrono::DateTime::parse_from_rfc2822(s))
-        .map(|dt| dt.timestamp())
+pub fn check_deadline(deadline: Instant) -> Result<(), String> {
+    if Instant::now() >= deadline {
+        return Err("HTML parsing or selector extraction timed out".into());
+    }
+    Ok(())
 }
+
+pub fn date(s: &str) -> Result<i64, chrono::ParseError> {
+    use chrono::{DateTime, NaiveDate, NaiveDateTime};
+    let s = s.trim();
+    if let Ok(dt) = DateTime::parse_from_rfc3339(s).or_else(|_| DateTime::parse_from_rfc2822(s)) {
+        return Ok(dt.timestamp());
+    }
+    // HTML allows a space or T, optional seconds and an optional zone.
+    let normalized = s.replace('T', " ").replace('Z', "+0000");
+    for format in ["%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%d %H:%M"] {
+        if let Ok(dt) = DateTime::parse_from_str(&normalized, &format!("{format}%z")) {
+            return Ok(dt.timestamp());
+        }
+        if let Ok(dt) = NaiveDateTime::parse_from_str(&normalized, format) {
+            return Ok(dt.and_utc().timestamp());
+        }
+    }
+    NaiveDate::parse_from_str(s, "%Y-%m-%d")
+        .map(|day| day.and_time(chrono::NaiveTime::MIN).and_utc().timestamp())
+}
+
 pub fn page_text(response: &Response) -> Result<String, String> {
     let bytes = &response.body;
     let encoding = Encoding::for_bom(bytes)
@@ -57,8 +113,21 @@ pub fn page_text(response: &Response) -> Result<String, String> {
                 return None;
             }
             let doc = scraper::Html::parse_document(&String::from_utf8_lossy(prefix));
-            doc.select(&scraper::Selector::parse("meta[charset]").unwrap())
-                .find_map(|el| Encoding::for_label(el.attr("charset")?.as_bytes()))
+            doc.select(&Selector::parse("meta").unwrap())
+                .find_map(|el| {
+                    if let Some(label) = el.attr("charset") {
+                        return Encoding::for_label(label.as_bytes());
+                    }
+                    if !el
+                        .attr("http-equiv")?
+                        .trim()
+                        .eq_ignore_ascii_case("content-type")
+                    {
+                        return None;
+                    }
+                    let mime = el.attr("content")?.parse::<mime::Mime>().ok()?;
+                    Encoding::for_label(mime.get_param(mime::CHARSET)?.as_str().as_bytes())
+                })
         })
         .unwrap_or(encoding_rs::UTF_8);
     let text = encoding.decode(bytes).0;
@@ -66,4 +135,151 @@ pub fn page_text(response: &Response) -> Result<String, String> {
         return Err("decoded response exceeds size limit".into());
     }
     Ok(text.into_owned())
+}
+
+// Keep selector matching on the publisher's original attributes. Rebase only
+// during serialization, before the listing URL is lost. This is not sanitization.
+impl Document {
+    pub fn content(&self, root: ElementRef<'_>, limit: usize) -> Result<String, String> {
+        use ego_tree::iter::Edge;
+        use html5ever::serialize::{HtmlSerializer, Serializer};
+        use scraper::Node;
+        let mut out = HtmlSerializer::new(Vec::new(), Default::default());
+        for edge in root.traverse() {
+            match edge {
+                Edge::Open(n) if n != *root => match n.value() {
+                    Node::Element(el) => {
+                        let mut attrs = Vec::new();
+                        let mut remaining = limit - out.writer.len();
+                        for (name, value) in &el.attrs {
+                            let value = match name.local.as_ref() {
+                                "href" | "src" | "poster" | "data-src" => self.absolute(value),
+                                "srcset" | "data-srcset" => self.srcset(value, remaining)?,
+                                _ => value.to_string(),
+                            };
+                            remaining = remaining
+                                .checked_sub(value.len())
+                                .ok_or("selector content exceeds output limit")?;
+                            attrs.push((name, value));
+                        }
+                        out.start_elem(el.name.clone(), attrs.iter().map(|(k, v)| (*k, v.as_str())))
+                    }
+                    Node::Text(t) => out.write_text(t),
+                    Node::Comment(c) => out.write_comment(c),
+                    _ => continue,
+                },
+                Edge::Close(n)
+                    if n != *root
+                        && let Some(el) = n.value().as_element() =>
+                {
+                    out.end_elem(el.name.clone())
+                }
+                _ => continue,
+            }
+            .map_err(|e| e.to_string())?;
+            if out.writer.len() > limit {
+                return Err("selector content exceeds output limit".into());
+            }
+        }
+        String::from_utf8(out.writer).map_err(|e| e.to_string())
+    }
+
+    fn absolute(&self, value: &str) -> String {
+        // Empty src must not mask a lazy-loading fallback in the reader.
+        if value.trim().is_empty() {
+            return value.to_owned();
+        }
+        self.base
+            .join(value)
+            .map(String::from)
+            .unwrap_or_else(|_| value.to_owned())
+    }
+
+    // A comma inside a URL (e.g. data:image/...) isn't a separator.
+    fn srcset(&self, mut input: &str, limit: usize) -> Result<String, String> {
+        let mut out = String::new();
+        loop {
+            input = input.trim_start_matches(|c: char| c == ',' || c.is_ascii_whitespace());
+            if input.is_empty() {
+                return Ok(out);
+            }
+            let end = input
+                .find(|c: char| c.is_ascii_whitespace())
+                .unwrap_or(input.len());
+            let (url, rest) = input.split_at(end);
+            if !out.is_empty() {
+                out.push_str(", ")
+            }
+            out.push_str(&self.absolute(url.trim_end_matches(',')));
+            input = if url.ends_with(',') {
+                rest
+            } else {
+                let (descriptor, next) = rest.split_once(',').unwrap_or((rest, ""));
+                out.push_str(descriptor);
+                next
+            };
+            if out.len() > limit {
+                return Err("selector content exceeds output limit".into());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_meta_encoding() {
+        let mut body =
+            b"<meta http-equiv='Content-Type' content='text/html; charset=windows-1251'>".to_vec();
+        body.extend_from_slice(b"<title>\xcf\xf0\xe8\xe2\xe5\xf2</title>");
+        let response = Response {
+            url: Url::parse("https://example.org/").unwrap(),
+            permanent_url: None,
+            status: reqwest::StatusCode::OK,
+            headers: Default::default(),
+            body,
+        };
+        assert!(
+            page_text(&response)
+                .unwrap()
+                .contains("<title>Привет</title>")
+        );
+    }
+
+    #[test]
+    fn content_uses_html_base_and_keeps_srcset_descriptors() {
+        let doc = Document::parse(
+            r#"<base href="/assets/"><article><video poster="v.png"></video><img src="" data-src="small.jpg" srcset="s 1x, l 2x" data-srcset="data:image/png,abc 1x, big 2x"></article>"#,
+            Url::parse("https://example.org/blog/").unwrap(),
+        );
+        let sel = selector("article").unwrap();
+        let article = doc.select(&sel).next().unwrap();
+        let html = doc.content(article, 4096).unwrap();
+        for attr in [
+            r#"poster="https://example.org/assets/v.png""#,
+            r#"src="""#,
+            r#"data-src="https://example.org/assets/small.jpg""#,
+            r#"srcset="https://example.org/assets/s 1x, https://example.org/assets/l 2x""#,
+            r#"data-srcset="data:image/png,abc 1x, https://example.org/assets/big 2x""#,
+        ] {
+            assert!(html.contains(attr), "{html}");
+        }
+        assert!(doc.content(article, 32).is_err());
+    }
+
+    #[test]
+    fn stops_deep_or_expired_parses() {
+        let url = Url::parse("https://example.org/").unwrap();
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        assert!(
+            Document::parse_bounded(&"<div>".repeat(20000), url.clone(), deadline)
+                .is_err_and(|e| e.contains("nesting"))
+        );
+        assert!(
+            Document::parse_bounded("<div>", url, Instant::now())
+                .is_err_and(|e| e.contains("timed out"))
+        );
+    }
 }

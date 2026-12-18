@@ -50,14 +50,25 @@ The scheduler matches `feeds::FetchError` directly.
 
 [CLI setup](cli.md#follow-an-html-page-with-css-selectors) stores source `css`
 and a JSON object containing item, link, title, date and content selector strings.
-Use null for each omitted optional field. Preview is a command flag only.
+Use `FeedConfig::css` with a normalized URL. It trims selectors before duplicate
+checks and stores null for omitted fields. Preview is a command flag only.
 Call `FeedSource::fetch_css` with default state for setup to obtain a fetch result
 and warnings. Preview discards the result after display. Subscribe with the usual
 duplicate check and atomic initial insert. Scheduled fetches go through `Source`.
 
 The built-in HTTP path handles validators, redirects and status codes. The shared
 `scrape` module supplies page decoding, document order, HTML base resolution,
-selectors (1024 bytes each) and the Luau date parser. Limit combined extracted
+selectors (1024 bytes each) and the Luau date parser. After BOM and HTTP charset,
+check the first 1024 bytes for meta charset and http-equiv Content-Type.
+CSS parsing checks for excessive nesting every 512 bytes (256 active parser
+handles including open elements and formatting). Parsing and extraction share
+a five-second cooperative deadline checked between chunks and items.
+
+Use link text when no title selector was supplied. Try the datetime attribute,
+then element text if missing, blank or invalid. Serialize content after selection,
+resolving href, src, poster, srcset, data-src and data-srcset against the listing's
+final URL and HTML base. Preserve empty placeholders for lazy loading. The reader
+still sanitizes this HTML. Limit combined extracted
 URL, title and content bytes to 16 MiB because nested items can repeat subtrees.
 Leave source IDs unset so resolved links drive standard entry matching.
 `TemporaryError::Selector` triggers normal retry and preserves the previous
@@ -92,7 +103,10 @@ Each successful fetch replaces the feed metadata. Each entry can have these fiel
   and collapses runs of whitespace to a single space. The source adapter leaves `id`
   and the original HTML in `content` unchanged.
 - `published_at` and `updated_at` are integer Unix seconds in SQLite's displayable
-  range (−210866760000 through 253402300799). Use `ctx.date` to parse dates.
+  range (−210866760000 through 253402300799). `ctx.date(string)` accepts RFC 3339,
+  RFC 2822 and HTML dates or datetimes. Dates alone mean midnight. Missing
+  offsets mean UTC. Seconds are optional for HTML datetimes and numeric offsets
+  can use either `+01:00` or `+0100`. Invalid input raises an error.
 
 Include at least one of url, title or content. Omit absent fields or use JSON null.
 Blank strings, unknown fields and invalid values fail the whole fetch. Diagnostics

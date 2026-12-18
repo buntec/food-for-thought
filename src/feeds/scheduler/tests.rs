@@ -499,3 +499,75 @@ async fn panicking_source_does_not_monopolize_the_queue() {
     assert_eq!(db.feed(b).await.unwrap().last_success_at, Some(10001));
     assert_eq!(db.feed(a).await.unwrap().last_success_at, None);
 }
+
+#[tokio::test]
+async fn due_css_feed_revalidates_last_successful_listing() {
+    use crate::{feeds::FeedSource, http::HttpClient};
+    use axum::{
+        Router,
+        http::{
+            HeaderMap,
+            header::{ETAG, IF_NONE_MATCH},
+        },
+        routing::get,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let step = Arc::new(AtomicUsize::new(0));
+    let calls = step.clone();
+    const LISTING: &str = r#"<title>Blog</title><article><a href="/posts/one/">First</a><section><img src="img/a.png"><a href="more.html">More</a></section></article>"#;
+    let app = Router::new().route(
+        "/blog/",
+        get(move |headers: HeaderMap| async move {
+            let n = calls.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                assert!(!headers.contains_key(IF_NONE_MATCH));
+                return (StatusCode::OK, [(ETAG, "\"v1\"")], LISTING);
+            }
+            assert_eq!(headers[IF_NONE_MATCH], "\"v1\"");
+            if n == 1 {
+                (
+                    StatusCode::OK,
+                    [(ETAG, "\"broken\"")],
+                    "<title>Missing</title>",
+                )
+            } else {
+                (StatusCode::NOT_MODIFIED, [(ETAG, "\"v1\"")], "")
+            }
+        }),
+    );
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let site = format!("http://{}", socket.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let db = Storage::open(dir.path()).await.unwrap();
+    let config = FeedConfig::css(
+        FeedConfig::parse_url(&format!("{site}/blog/")).unwrap(),
+        "article",
+        "a",
+        None,
+        None,
+        Some("section"),
+    );
+    let id = db.add_feed(config, None).await.unwrap();
+    let s = Scheduler::new(db.clone(), FeedSource::new(HttpClient::new().unwrap()));
+    let (stop, _receiver) = watch::channel(());
+    s.tick(&stop).await.unwrap();
+    let feed = db.feed(id).await.unwrap();
+    assert_eq!(feed.details.title.as_deref(), Some("Blog"));
+    assert_eq!(feed.state.etag.as_deref(), Some("\"v1\""));
+    let entries = db.entries(id).await.unwrap();
+    assert_eq!(entries[0].title.as_deref(), Some("First"));
+    assert_eq!(
+        entries[0].content.as_ref().unwrap(),
+        &format!(r#"<img src="{site}/blog/img/a.png"><a href="{site}/blog/more.html">More</a>"#)
+    );
+    assert!(matches!(s.refresh(id).await.unwrap(), Refresh::Failed(_)));
+    assert_eq!(db.feed(id).await.unwrap().state, feed.state);
+    assert!(matches!(s.refresh(id).await.unwrap(), Refresh::Added(0)));
+    let after = db.feed(id).await.unwrap();
+    assert_eq!(after.state, feed.state);
+    assert_eq!(after.details, feed.details);
+    assert!(after.last_error.is_none());
+    assert_eq!(db.entries(id).await.unwrap(), entries);
+    assert_eq!(step.load(Ordering::SeqCst), 3);
+}

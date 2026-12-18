@@ -53,9 +53,12 @@ for the item itself, for example `--item 'ul.news a' --link :scope --title :scop
 
 - `--link` reads the element's href, resolving relative links against the page base.
   Items without a usable HTTP(S) link are skipped.
-- `--title` reads plain text. `--content` keeps the element's inner HTML.
-- `--date` reads datetime if present, otherwise text. Use RFC 3339 or RFC 2822.
-  Preview shows publication times as Unix seconds.
+- `--title` reads plain text. Omit it to use the selected link's text.
+- `--content` keeps inner HTML and resolves links and images against the listing page.
+- `--date` tries the datetime attribute, then text if the attribute is absent,
+  blank or invalid. Use HTML dates and datetimes such as `2026-12-18`,
+  `2026-12-18T10:00` or `2026-12-18T10:00:00+0100`, RFC 3339 or RFC 2822.
+  Dates start at midnight and missing zones mean UTC. Preview shows Unix seconds.
 
 Preview reports missing fields and invalid dates. With `--json` it returns
 `entries` and `warnings`. If no items or no usable links remain, setup fails.
