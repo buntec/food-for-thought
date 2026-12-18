@@ -1,11 +1,15 @@
 //! File-backed Luau plugins. Each evaluation reads a fresh source snapshot.
+mod api;
+mod host;
+mod json;
 mod manifest;
 mod vm;
 mod worker;
+pub use host::Host;
 pub use manifest::Manifest;
 pub use worker::run_worker;
 
-use futures_util::{StreamExt, stream};
+use futures_util::{StreamExt, TryFutureExt, stream};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -87,7 +91,7 @@ impl Plugins {
         let directory = self.directory.clone();
         let paths = tokio::task::spawn_blocking(move || files(&directory)).await??;
         Ok(stream::iter(paths)
-            .map(|path| self.evaluate(path, None))
+            .map(|path| self.evaluate(path, None, None).map_ok(|x| x.0))
             .buffered(worker::MAX_WORKERS)
             .collect()
             .await)
@@ -95,12 +99,38 @@ impl Plugins {
 
     /// Check the declaration without calling a hook.
     pub async fn load(&self, name: &str) -> Result<Manifest, PluginError> {
-        self.evaluate(self.path(name)?, None).await
+        self.evaluate(self.path(name)?, None, None)
+            .await
+            .map(|x| x.0)
     }
 
-    /// Exercise a hook with empty inputs. The host API will supply real inputs.
+    /// Exercise a hook with empty inputs. Network and storage are unavailable.
     pub async fn test_hook(&self, name: &str, hook: Hook) -> Result<Manifest, PluginError> {
-        self.evaluate(self.path(name)?, Some(hook)).await
+        self.evaluate(self.path(name)?, Some(hook), None)
+            .await
+            .map(|x| x.0)
+    }
+
+    /// Invoke one fresh hook with JSON inputs and the shared parent services.
+    pub async fn invoke(
+        &self,
+        host: &Host,
+        name: &str,
+        hook: Hook,
+        config: &serde_json::Value,
+        entry: &serde_json::Value,
+    ) -> Result<serde_json::Value, PluginError> {
+        self.evaluate(
+            self.path(name)?,
+            Some(hook),
+            Some(worker::Input {
+                host,
+                config,
+                entry,
+            }),
+        )
+        .await
+        .map(|x| x.1)
     }
 
     fn path(&self, name: &str) -> Result<PathBuf, PluginError> {
@@ -113,7 +143,12 @@ impl Plugins {
         Ok(self.directory.join(format!("{name}.lua")))
     }
 
-    async fn evaluate(&self, path: PathBuf, hook: Option<Hook>) -> Result<Manifest, PluginError> {
+    async fn evaluate(
+        &self,
+        path: PathBuf,
+        hook: Option<Hook>,
+        input: Option<worker::Input<'_>>,
+    ) -> Result<(Manifest, serde_json::Value), PluginError> {
         let error = |detail| PluginError {
             path: path.clone(),
             detail,
@@ -128,7 +163,7 @@ impl Plugins {
             .await
             .map_err(|e| error(format!("1: {e}")))?
             .map_err(|e| error(format!("1: {e}")))?;
-        worker::evaluate(&self.executable, name, source.as_bytes(), hook)
+        worker::evaluate(&self.executable, name, source.as_bytes(), hook, input)
             .await
             .map_err(error)
     }

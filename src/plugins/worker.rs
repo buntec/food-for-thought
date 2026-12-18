@@ -1,5 +1,12 @@
-//! One child per evaluation. Only the host reads plugin files.
-use std::io::{self, Read};
+//! One child per evaluation. Frame every pipe message with a big-endian length.
+//! Send page bodies separately so JSON escaping cannot multiply their size.
+use super::{
+    Hook, Host, Manifest, SOURCE_LIMIT,
+    host::{Reply, Request},
+    vm,
+};
+use serde::{Deserialize, Serialize};
+use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::{
@@ -7,24 +14,41 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
     mpsc,
 };
-use std::time::Duration;
-
-use tokio::io::AsyncWriteExt;
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::Semaphore;
 
-use super::{Hook, Manifest, SOURCE_LIMIT, vm};
-
-// Bound aggregate VM memory across concurrent refreshes.
 pub(super) const MAX_WORKERS: usize = 4;
 static SLOTS: Semaphore = Semaphore::const_new(MAX_WORKERS);
+const FRAME: usize = 2 * 1024 * 1024;
+const IO_TIME: Duration = Duration::from_secs(35);
+type Output = Result<(Manifest, serde_json::Value), String>;
+
+#[derive(Serialize, Deserialize)]
+enum Message {
+    Call(Request, usize),
+    Done(Output),
+}
+
+pub(super) struct Input<'a> {
+    pub host: &'a Host,
+    pub config: &'a serde_json::Value,
+    pub entry: &'a serde_json::Value,
+}
+
+async fn send(pipe: &mut tokio::process::ChildStdin, data: &[u8]) -> io::Result<()> {
+    pipe.write_u32(data.len() as u32).await?;
+    pipe.write_all(data).await
+}
 
 pub(super) async fn evaluate(
     executable: &Path,
     name: &str,
     source: &[u8],
     hook: Option<Hook>,
-) -> Result<Manifest, String> {
+    input: Option<Input<'_>>,
+) -> Output {
     let _slot = SLOTS.acquire().await.unwrap();
     let mut cmd = Command::new(executable);
     cmd.arg("plugin-worker")
@@ -37,52 +61,203 @@ pub(super) async fn evaluate(
     if let Some(hook) = hook {
         cmd.arg(hook.key());
     }
+    let args = match &input {
+        Some(i) => serde_json::to_vec(&(i.config, i.entry)).map_err(|e| format!("1: {e}"))?,
+        None => b"[{},{}]".to_vec(),
+    };
+    if args.len() > FRAME {
+        return Err("1: plugin input size limit exceeded".into());
+    }
+    let mut deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    let mut waits = IO_TIME;
+    let mut line = 1;
     let run = async {
         let mut child = cmd.spawn()?;
-        child.stdin.take().unwrap().write_all(source).await?;
-        child.wait_with_output().await
+        let mut writer = child.stdin.take().unwrap();
+        let mut reader = child.stdout.take().unwrap();
+        let mut reply = None;
+        loop {
+            let exchange = async {
+                if let Some(mut result) = reply.take() {
+                    let body = separate_body(&mut result);
+                    send(&mut writer, &serde_json::to_vec(&result)?).await?;
+                    send(&mut writer, body.as_bytes()).await?;
+                } else {
+                    send(&mut writer, source).await?;
+                    send(&mut writer, &args).await?;
+                }
+                let size = reader.read_u32().await? as usize;
+                if size > FRAME {
+                    return Err(io::Error::other("worker frame too large"));
+                }
+                let mut data = vec![0; size];
+                reader.read_exact(&mut data).await?;
+                Ok::<Message, io::Error>(serde_json::from_slice(&data)?)
+            };
+            // Allocation failure can stop the worker during either half of a
+            // transfer. Check its status even when writing the body failed.
+            let message = tokio::time::timeout_at(deadline, async {
+                match exchange.await {
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe
+                        ) =>
+                    {
+                        let status = child.wait().await?;
+                        let reason = if status.code() == Some(86) {
+                            "plugin host memory limit exceeded"
+                        } else {
+                            "plugin worker stopped"
+                        };
+                        Ok(Message::Done(Err(format!("{line}: {reason} ({status})"))))
+                    }
+                    result => result,
+                }
+            })
+            .await
+            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
+            match message {
+                Message::Done(output) => return Ok(output),
+                Message::Call(request, n) => {
+                    line = n;
+                    let start = tokio::time::Instant::now();
+                    let result = match &input {
+                        Some(i) => tokio::time::timeout(waits, i.host.serve(name, request)).await,
+                        None => Ok(Err("host unavailable".into())),
+                    };
+                    let elapsed = start.elapsed();
+                    if result.is_err() || elapsed >= waits {
+                        return Ok(Err(format!("{line}: plugin I/O time limit exceeded")));
+                    }
+                    waits -= elapsed;
+                    deadline += elapsed;
+                    reply = result.ok();
+                }
+            }
+        }
     };
-    let output = tokio::time::timeout(Duration::from_secs(2), run)
-        .await
-        .map_err(|_| "?: plugin worker unresponsive (time limit exceeded)".to_owned())?
-        .map_err(|e| format!("1: plugin worker: {e}"))?;
-    if !output.status.success() {
-        return Err(format!("1: plugin worker stopped ({})", output.status));
+    run.await.map_err(|e: io::Error| {
+        if e.kind() == io::ErrorKind::TimedOut {
+            "?: plugin worker unresponsive (time limit exceeded)".into()
+        } else {
+            format!("1: plugin worker: {e}")
+        }
+    })?
+}
+
+fn separate_body(result: &mut Reply) -> String {
+    match result {
+        Ok((_, Some(body))) => std::mem::take(body),
+        _ => String::new(),
     }
-    serde_json::from_slice(&output.stdout)
-        .map_err(|e| format!("1: invalid worker response: {e}"))?
+}
+
+fn receive(max: usize) -> io::Result<String> {
+    let mut input = io::stdin().lock();
+    let mut prefix = [0; 4];
+    input.read_exact(&mut prefix)?;
+    let size = u32::from_be_bytes(prefix) as usize;
+    if size > max {
+        return Err(io::Error::other("plugin input too large"));
+    }
+    let mut bytes = vec![0; size];
+    input.read_exact(&mut bytes)?;
+    String::from_utf8(bytes).map_err(io::Error::other)
+}
+
+fn emit(message: Message) -> io::Result<()> {
+    let bytes = serde_json::to_vec(&message)?;
+    let mut out = io::stdout().lock();
+    out.write_all(&(bytes.len() as u32).to_be_bytes())?;
+    out.write_all(&bytes)?;
+    out.flush()
+}
+
+enum Event {
+    Call(Request, mpsc::Sender<(Reply, Duration)>),
+    Done(Output),
+}
+
+#[derive(Clone)]
+pub(super) struct Bridge {
+    tx: mpsc::Sender<Event>,
+    deadline: std::rc::Rc<std::cell::Cell<Instant>>,
+}
+
+impl Bridge {
+    pub fn expired(&self) -> bool {
+        Instant::now() >= self.deadline.get()
+    }
+    pub fn call(&self, request: Request) -> mlua::Result<(String, Option<String>)> {
+        if self.expired() {
+            return Err(mlua::Error::runtime("plugin time limit exceeded"));
+        }
+        let (tx, rx) = mpsc::channel();
+        self.tx
+            .send(Event::Call(request, tx))
+            .map_err(|_| mlua::Error::runtime("worker stopped"))?;
+        let (result, elapsed) = rx.recv().map_err(mlua::Error::external)?;
+        self.deadline.set(self.deadline.get() + elapsed);
+        result.map_err(mlua::Error::runtime)
+    }
 }
 
 #[doc(hidden)]
 pub fn run_worker(name: &str, hook: Option<Hook>) -> io::Result<()> {
-    let mut source = String::new();
-    io::stdin()
-        .take(SOURCE_LIMIT + 1)
-        .read_to_string(&mut source)?;
-    if source.len() as u64 > SOURCE_LIMIT {
-        return Err(io::Error::other("plugin too large"));
-    }
-    // Keep the worker main thread as watchdog and sole protocol writer.
-    // Returning from main terminates even a detached, stuck native call.
+    let source = receive(SOURCE_LIMIT as usize)?;
+    let args = receive(FRAME)?;
     let line = Arc::new(AtomicUsize::new(1));
     let observed = line.clone();
     let name = name.to_owned();
     let (tx, rx) = mpsc::channel();
+    let mut deadline = Instant::now() + Duration::from_millis(1500);
     std::thread::Builder::new()
         .stack_size(8 * 1024 * 1024)
         .spawn(move || {
-            let _ = tx.send(vm::execute(&name, &source, hook, observed));
-        })?;
-    let result = match rx.recv_timeout(Duration::from_millis(1500)) {
-        Ok(result) => result,
-        Err(reason) => {
-            let detail = match reason {
-                mpsc::RecvTimeoutError::Timeout => "plugin worker time limit exceeded",
-                mpsc::RecvTimeoutError::Disconnected => "plugin VM stopped unexpectedly",
+            let bridge = Bridge {
+                tx: tx.clone(),
+                deadline: std::rc::Rc::new(std::cell::Cell::new(Instant::now() + vm::TIME)),
             };
-            Err(format!("{}: {detail}", line.load(Ordering::Relaxed)))
+            let _ = tx.send(Event::Done(vm::execute(
+                &name, &source, hook, observed, bridge, &args,
+            )));
+        })?;
+    // Only this watchdog writes stdout. The VM is blocked throughout each exchange.
+    let mut calls = 0;
+    let result = loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(remaining) {
+            Ok(Event::Done(result)) => break result,
+            Ok(Event::Call(request, tx)) if !remaining.is_zero() => {
+                calls += 1;
+                if calls > 128 {
+                    break Err(format!(
+                        "{}: host call limit exceeded",
+                        line.load(Ordering::Relaxed)
+                    ));
+                }
+                emit(Message::Call(request, line.load(Ordering::Relaxed)))?;
+                let start = Instant::now();
+                let header = receive(FRAME)?;
+                let elapsed = start.elapsed();
+                deadline += elapsed;
+                let mut reply: Reply = serde_json::from_str(&header)?;
+                let body = receive(8 * 1024 * 1024)?;
+                if let Ok((_, Some(data))) = &mut reply {
+                    *data = body
+                }
+                let _ = tx.send((reply, elapsed));
+            }
+            other => {
+                let detail = if matches!(other, Err(mpsc::RecvTimeoutError::Disconnected)) {
+                    "plugin VM stopped unexpectedly"
+                } else {
+                    "plugin worker time limit exceeded"
+                };
+                break Err(format!("{}: {detail}", line.load(Ordering::Relaxed)));
+            }
         }
     };
-    serde_json::to_writer(io::stdout(), &result)?;
-    Ok(())
+    emit(Message::Done(result))
 }

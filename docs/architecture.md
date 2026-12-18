@@ -41,7 +41,8 @@ Every food-for-thought epic holds a copy of this file. Epic E26 commits it to th
 - API v1 returns a table with numeric `api_version = 1`, filename stem `name`, exact `hosts` and one or both of `fetch(ctx)` and `transform(ctx, entry)`. Returning nil from a transform drops the item.
 - Keep ordered per-feed transforms separate from subscription identity. Apply them to new and publisher-changed entries without backfill. Track tag assignment origin so plugin updates preserve manual tags.
 - Run each evaluation in a fresh sandbox in a child of the same fft binary. Up to four workers run concurrently per process. Limit source to 256 KiB and VM heap to 16 MiB. Check a 500 ms deadline at VM interrupts and on return, including protected calls. The worker independently stops execution after 1.5 seconds even inside native code. The parent enforces a two-second timeout including startup and compilation.
-- Plugins return data and the host does the rest: HTTP, HTML parsing, caching, rate limits.
+- The parent checks the invocation’s validated hosts before each HTTP hop, shares the ingestion client and revalidates up to 32 cached plugin responses (16 MiB total body bytes). SQLite stores up to 64 KiB of keys and values per plugin name. Writes commit independently of feed refresh.
+- Bound the worker protocol to 128 service calls and 35 seconds total parent service time per invocation. Pause execution timers during service waits. Parse HTML, CSS, JSON and dates inside the worker under execution deadlines and a separate 64 MiB live Rust allocation limit.
 - Users are expected to install only plugins they trust. The sandbox, declared hosts, and time and memory limits are enforced anyway.
 
 ## Access
