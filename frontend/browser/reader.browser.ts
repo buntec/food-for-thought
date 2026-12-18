@@ -255,3 +255,18 @@ test('appearance stays usable when the browser blocks storage', async ({ page })
   await expect(page.getByRole('button', { name: 'Appearance · light' })).toBeVisible()
   await expect(page.getByText('Story 150')).toBeVisible()
 })
+
+test('a bulk read does not resurrect a deleted article', async ({ page }) => {
+  const saved = page.waitForResponse('**/api/entries/state')
+  await page.getByText('Story 150').click()
+  await saved
+  await page.goBack()
+  await expect(page.getByRole('heading', { name: 'Select an entry' })).toBeVisible()
+  await page.route('**/entries/150', route => route.fulfill({ status: 404 }))
+  await page.getByText('Story 150').click()
+  const missing = page.getByRole('heading', { name: 'This article no longer exists' })
+  await expect(missing).toBeVisible()
+  await page.getByRole('button', { name: 'Mark all read' }).click()
+  await expect(page.getByRole('heading', { name: 'All caught up' })).toBeVisible()
+  await expect(missing).toBeVisible()
+})

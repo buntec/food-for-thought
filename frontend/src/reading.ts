@@ -105,8 +105,15 @@ export function useReading() {
         },
       })
       client.setQueryData<Feed[]>(['feeds'], old => old && counts(old, change))
-      client.setQueriesData<EntryDetail>({ queryKey: ['entry'] }, old =>
-        old && { ...old, entry: apply(old.entry, change) })
+      // A cache write clears query errors. Never turn a failed detail
+      // refresh (including a deleted entry) back into a successful load.
+      client.setQueriesData<EntryDetail>({
+        queryKey: ['entry'], predicate: query => query.state.status === 'success',
+      }, old => {
+        if (!old) return
+        const entry = apply(old.entry, change)
+        return entry === old.entry ? undefined : { ...old, entry }
+      })
       client.setQueriesData<InfiniteData<EntryPage>>({ queryKey: ['entries'] }, old =>
         old && { ...old, pages: old.pages.map(page => ({
           ...page, entries: page.entries.map(entry => apply(entry, change)),
