@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useQueryClient, type InfiniteData, type Query, type QueryClient } from '@tanstack/react-query'
 import type { Entry, EntryDetail, EntryPage, EntryQuery, Feed, LibraryEvent } from './api.generated'
-import { connect } from './events'
+import { connect, type Connection } from './events'
 import { api, entryPage, limited, post, RequestError, supersede, writes } from './reading'
 
 type List = InfiniteData<EntryPage>
@@ -216,14 +216,14 @@ function synchronizer(client: QueryClient, onExpired: () => void) {
 /** Follows changes from the server, other tabs and the CLI. */
 export function useLive(onExpired: () => void) {
   const client = useQueryClient()
-  const [connected, setConnected] = useState(true)
+  const [connection, setConnection] = useState<Connection>('open')
   const [fetching, setFetching] = useState<ReadonlySet<number>>(new Set())
   useEffect(() => {
     const sync = synchronizer(client, onExpired)
     let reconnect = false
     const disconnect = connect({
       onExpired,
-      onStatus: setConnected,
+      onStatus: setConnection,
       onEvent(event) {
         if (event.type === 'fetch') {
           setFetching(old => {
@@ -249,5 +249,5 @@ export function useLive(onExpired: () => void) {
       sync.stop()
     }
   }, [client, onExpired])
-  return { connected, fetching }
+  return { connection, fetching }
 }

@@ -155,7 +155,9 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
     </HStack>}
     sideNav={<SideNav header={<Heading level={3}>food-for-thought</Heading>}
       footer={<VStack gap={2}>
-        {!live.connected && <Text color="secondary">Reconnecting…</Text>}
+        {live.connection !== 'open' && <Text color="secondary">
+          {live.connection === 'lost' ? 'Reconnecting…' : 'Live updates stopped. Reload to try again.'}
+        </Text>}
         <Button variant="secondary" label={'Appearance · ' + mode} onClick={cycle} />
       </VStack>}>
       {nav('library', 'All feeds', total(feeds))}

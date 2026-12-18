@@ -3,9 +3,11 @@ import type { LibraryEvent } from './api.generated'
 // The server sends an event at least every 15 seconds.
 const silence = 40_000
 
+export type Connection = 'open' | 'lost' | 'refused'
+
 type Handlers = {
   onEvent: (event: LibraryEvent) => void
-  onStatus: (connected: boolean) => void
+  onStatus: (connection: Connection) => void
   onExpired: () => void
 }
 
@@ -32,12 +34,12 @@ export function connect({ onEvent, onStatus, onExpired }: Handlers) {
     current.onmessage = message => {
       heard = Date.now()
       delay = 1000
-      onStatus(true)
+      onStatus('open')
       onEvent(JSON.parse(message.data))
     }
     current.addEventListener('ping', () => { heard = Date.now() })
     current.onerror = () => {
-      onStatus(false)
+      onStatus('lost')
       // Otherwise the browser is already reconnecting.
       if (current.readyState === EventSource.CLOSED) void probe(current)
     }
@@ -55,6 +57,7 @@ export function connect({ onEvent, onStatus, onExpired }: Handlers) {
     if (status === 401 || status === 403) {
       close()
       if (status === 401) onExpired()
+      else onStatus('refused')
       return
     }
     retry = setTimeout(open, delay)
@@ -69,7 +72,7 @@ export function connect({ onEvent, onStatus, onExpired }: Handlers) {
   // After sleep or a network change a dead connection may never report an error.
   const watchdog = setInterval(() => {
     if (!source || source.readyState === EventSource.CLOSED || Date.now() - heard < silence) return
-    onStatus(false)
+    onStatus('lost')
     open()
   }, 5000)
   document.addEventListener('visibilitychange', onVisibility)
