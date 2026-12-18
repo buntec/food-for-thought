@@ -1,7 +1,6 @@
 use crate::{
     feeds::{
-        Discovery, DiscoveryError, FeedConfig, FeedSource, FetchError, Refresh, Scheduler, Skip,
-        discover,
+        Discovery, DiscoveryError, FeedConfig, FetchError, Refresh, Scheduler, Skip, discover,
     },
     http::HttpClient,
     storage::{Storage, StorageError},
@@ -303,12 +302,18 @@ async fn check_folder(db: &Storage, folder: Option<i64>) -> Result<(), Code> {
 async fn add(
     Extension(db): Db,
     Extension(http): Http,
+    Extension(scheduler): Extension<Scheduler>,
     Json(input): Json<AddFeed>,
 ) -> Result<Json<Subscription>, ApiError> {
     let url = FeedConfig::parse_url(&input.url).map_err(|_| Code::InvalidUrl)?;
     check_folder(&db, input.folder_id).await?;
     let config = FeedConfig::builtin(url.into());
-    let mut candidates = discover(&db, http, config).await.map_err(|e| match e {
+    let mut candidates = tokio::select! {
+        biased;
+        _ = scheduler.cancelled() => return Err(Code::Busy.into()),
+        result = discover(&db, http, config) => result,
+    }
+    .map_err(|e| match e {
         DiscoveryError::Fetch(err) => ApiError::from(err),
         DiscoveryError::Storage(err) => ApiError::from(err),
     })?;
@@ -464,29 +469,33 @@ fn outcome(feed_id: i64, r: Refresh) -> RefreshResult {
     result
 }
 async fn refresh(
-    Extension(db): Db,
-    Extension(http): Http,
+    Extension(scheduler): Extension<Scheduler>,
     Path(id): Path<i64>,
 ) -> Reply<RefreshResult> {
-    let r = Scheduler::new(db, FeedSource::new(http))
-        .refresh(id)
-        .await?;
+    let r = scheduler.refresh(id).await?;
     if matches!(r, Refresh::Skipped(Skip::Missing)) {
         return Err(Code::NotFound);
     }
     Ok(Json(outcome(id, r)))
 }
-async fn refresh_all(Extension(db): Db, Extension(http): Http) -> Reply<Vec<RefreshResult>> {
-    batch(db, http, None).await
+async fn refresh_all(
+    Extension(db): Db,
+    Extension(scheduler): Extension<Scheduler>,
+) -> Reply<Vec<RefreshResult>> {
+    batch(db, scheduler, None).await
 }
 async fn refresh_folder(
     Extension(db): Db,
-    Extension(http): Http,
+    Extension(scheduler): Extension<Scheduler>,
     Path(id): Path<i64>,
 ) -> Reply<Vec<RefreshResult>> {
-    batch(db, http, Some(id)).await
+    batch(db, scheduler, Some(id)).await
 }
-async fn batch(db: Storage, http: HttpClient, folder: Option<i64>) -> Reply<Vec<RefreshResult>> {
+async fn batch(
+    db: Storage,
+    scheduler: Scheduler,
+    folder: Option<i64>,
+) -> Reply<Vec<RefreshResult>> {
     check_folder(&db, folder).await?;
     let ids = if let Some(folder) = folder {
         db.read(move |db| {
@@ -498,7 +507,7 @@ async fn batch(db: Storage, http: HttpClient, folder: Option<i64>) -> Reply<Vec<
     } else {
         db.feed_ids().await?
     };
-    let scheduler = Scheduler::new(db, FeedSource::new(http));
+
     // Refill slots as soon as any feed finishes, even if the first is slow.
     let scheduler = &scheduler;
     let mut results = stream::iter(ids)

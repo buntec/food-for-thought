@@ -6,6 +6,8 @@ the shared `fft_core` library. See the [architecture](docs/architecture.md).
 ## Reading feeds
 
 Run these commands with or without `fft serve`. They use the same local database.
+While running, `fft serve` automatically refreshes due feeds and streams
+[live updates](docs/api.md#live-updates) for changes made through the API or CLI.
 
 ```sh
 fft add https://example.org/

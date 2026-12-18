@@ -16,6 +16,8 @@ Every food-for-thought epic holds a copy of this file. Epic E26 commits it to th
 ## Backend
 - `tokio` and `axum`; `feed-rs` for parsing RSS, Atom and JSON Feed; `rust-embed` for the frontend.
 - The CLI and server share one core library. CLI commands work on the database directly, with or without a server running.
+- Each `fft serve` process runs one scheduler across listeners. Manual HTTP refreshes share it and the HTTP transport. Stop scheduling and close live streams when draining listeners.
+- SQLite triggers update a single row of library change counters in the transaction that owns each change. One server task samples that row twice a second for all clients, including changes from CLI processes. A bounded broadcast channel carries [live updates](api.md#live-updates). Reload on every connection or overflow.
 - Built-in feeds and plugins implement the same internal `Source` interface. [Feed ingestion](ingestion.md) has the details.
 
 ## Persistence

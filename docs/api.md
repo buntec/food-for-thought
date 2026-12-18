@@ -43,7 +43,10 @@ Batch refreshes run up to eight jobs at once, subject to the shared four-request
 limit per host. They skip gone feeds and return results in ascending feed ID order.
 A storage failure for one feed produces an internal error for that item and the
 other attempts continue. The request stays open until the batch finishes.
-Disconnecting may cancel outstanding attempts.
+Disconnecting may cancel outstanding attempts. On shutdown the server stops
+starting batch jobs and cancels pending manual fetches. Cancelled attempts
+return a result with error code `busy`. Interrupted subscription discovery
+returns HTTP 409 with the same code. Writes already in progress drain normally.
 
 ## Reading
 
@@ -122,3 +125,53 @@ building the frontend. This generates 300,000 entries in 300 feeds and 30 folder
 and prints SQLite plans and timings. Page timings average 20 SQL executions and
 exclude HTTP and JSON. Folder filters can use a temporary sort across feed IDs.
 The inner limit bounds article lookups to the requested page plus one.
+
+## Live updates
+
+Open one same-origin `new EventSource("/api/events")` per visible reader.
+With HTTP/1.1, browsers typically allow about six connections per origin across
+all tabs. Each stream holds one connection and enough tabs can stall API calls.
+Close the stream and cancel pending retries when a tab becomes hidden or the
+reader unmounts. Reopen on visibility and use the initial reload to catch up.
+Sharing one stream across tabs also works.
+
+Parse `message.data` as JSON using `LibraryEvent` from `frontend/src/api.generated.ts`.
+Use `onmessage` for all types. The stream carries hints. Fetch current details
+through the reader API and coalesce invalidations arriving together.
+
+| JSON example | Reader action |
+|---|---|
+| `{"type":"reload"}` | Clear transient fetch indicators and reload library queries, including the first page with a fresh snapshot. |
+| `{"type":"feeds"}` | Refresh feeds, folders and counts. Invalidate lists affected by a move, rename or removal. Invalidate cached article details if the feed’s `url` or `site_url` changes. |
+| `{"type":"entries","added":3}` | Refresh lists, article details and counts. Offer a fresh first page for arrivals. Zero added can mean edits or deletions. |
+| `{"type":"state"}` | Refresh read and starred flags in lists and article details. Recheck filtered lists and unread counts. Covers bulk writes. |
+| `{"type":"fetch","feed_id":42,"active":true}` | Show activity for this feed. False ends it, including on cancellation. Applies to scheduled and manual HTTP attempts in this server. |
+| `{"type":"refresh","completed":4,"failed":1}` | Four committed results include one failure. Check feeds for error details. Includes CLI refreshes and the first scheduled fetch after import. |
+
+Relative links in articles without a usable entry URL can depend on the
+site or feed URL. A change to that base can produce a `feeds` event without
+an `entries` event because the stored article is unchanged.
+
+Adding a new subscription through `fft add` or `POST /api/feeds` sends
+`feeds` and, if articles were inserted, `entries`. Do not wait for a `refresh`
+event after adding a feed.
+
+Every connection starts with reload, including automatic reconnects.
+A slow consumer that overruns the shared buffer also gets reload and resumes
+with new events. There is no replay or Last-Event-ID requirement. Progress
+is advisory and can start or finish while disconnected. Counts cover changes
+across the library between samples. They can include work unrelated to the
+current request. Use the HTTP response for a particular batch.
+
+The usual listener rules apply. Password streams recheck the session before
+sending updates and every second while idle. Disable response buffering on
+any reverse proxy.
+
+In the error handler, check the source's `readyState`.
+
+- For `EventSource.CONNECTING`, let the browser retry.
+- For `EventSource.CLOSED`, the browser has stopped retrying. Probe
+  `GET /api/health`. On 401 return to sign-in. On 403 stop and check listener
+  policy. Otherwise, even if the probe fails, create a new EventSource after
+  a delay with exponential backoff. Reset the delay on success. Only retry
+  while the reader is visible and mounted.

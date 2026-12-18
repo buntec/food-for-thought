@@ -316,7 +316,7 @@ impl Policy {
         else {
             return Ok(false);
         };
-        let hash = {
+        let (hash, issued) = {
             let sessions = self.sessions.lock().unwrap();
             let Some(session) = sessions.get(token) else {
                 return Ok(false);
@@ -324,10 +324,14 @@ impl Policy {
             if session.issued.elapsed() >= LIFETIME {
                 return Ok(false);
             }
-            session.hash.clone()
+            (session.hash.clone(), session.issued)
         };
         // A fresh salt on every CLI rotation revokes even same-password sessions.
-        Ok(self.current_hash().await? == hash)
+        Ok(self.current_hash().await? == hash && issued.elapsed() < LIFETIME)
+    }
+
+    pub(super) async fn still_allowed(&self, headers: &HeaderMap) -> bool {
+        self.config.auth != Auth::Password || matches!(self.authenticated(headers).await, Ok(true))
     }
 
     async fn login(&self, req: Request) -> Response {
@@ -604,7 +608,32 @@ mod tests {
             Err(StatusCode::SERVICE_UNAVAILABLE)
         );
         fs::write(&policy.path, "current").unwrap();
+        use crate::server::events::{Events, LibraryEvent, subscribe};
+        use axum::Extension;
+        use futures_util::StreamExt;
+
+        let events = Events::new(1);
+        let (_stop, stopped) = tokio::sync::watch::channel(());
+        let connect = async || {
+            subscribe(
+                Extension(events.clone()),
+                Extension(stopped.clone()),
+                Extension(policy.clone()),
+                headers.clone(),
+            )
+            .await
+            .into_response()
+            .into_body()
+            .into_data_stream()
+        };
+        let mut stream = connect().await;
+        let mut delayed = connect().await;
+        assert!(stream.next().await.is_some());
         tokio::time::advance(LIFETIME).await;
+        events.send(LibraryEvent::State).unwrap();
+        assert!(stream.next().await.is_none());
+        // The response body may be polled for the first time after expiry.
+        assert!(delayed.next().await.is_none());
         assert!(!policy.authenticated(&headers).await.unwrap());
     }
 

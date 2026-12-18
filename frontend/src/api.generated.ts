@@ -17,3 +17,4 @@ export type EntryDetail = { entry: Entry, content_html: string | null, };
 export type StateChange = { ids: Array<number>, read?: boolean, starred?: boolean, };
 export type Updated = { updated: number, };
 export type MarkRead = { snapshot: number, feed_id?: number, folder_id?: number, starred?: boolean, };
+export type LibraryEvent = { "type": "reload" } | { "type": "feeds" } | { "type": "entries", added: number, } | { "type": "state" } | { "type": "fetch", feed_id: number, active: boolean, } | { "type": "refresh", completed: number, failed: number, };
