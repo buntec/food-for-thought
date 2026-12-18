@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useInfiniteQuery, useMutation, useMutationState, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query'
+import { hashKey, useInfiniteQuery, useMutation, useMutationState, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import type { Entry, EntryDetail, EntryPage, EntryQuery, Feed, MarkRead, StateChange, Updated } from './api.generated'
 
 export class RequestError extends Error {
@@ -86,9 +86,12 @@ export function useArrivals(filter: EntryQuery, snapshot: number | undefined, on
     },
   })
   const count = data?.count ?? 0
+  // The last request may belong to a list that is no longer open.
+  const mine = !!show.variables && hashKey([show.variables]) === hashKey([filter])
   return {
-    label: count ? `${count}${data?.more ? '+' : ''} new ${count === 1 ? 'entry' : 'entries'}` : null,
-    isLoading: show.isPending, show: () => show.mutate(filter),
+    label: !count ? null : mine && show.isError ? 'Retry loading new entries'
+      : `${count}${data?.more ? '+' : ''} new ${count === 1 ? 'entry' : 'entries'}`,
+    isLoading: mine && show.isPending, show: () => show.mutate(filter),
   }
 }
 
