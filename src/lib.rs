@@ -1,4 +1,4 @@
-//! Shared configuration, storage and diagnostics for fft commands and the server.
+//! Shared configuration, storage, diagnostics and HTTP server for fft.
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -49,6 +49,7 @@ impl Paths {
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    pub port: u16,
     #[serde(deserialize_with = "parse_level")]
     pub log_level: LevelFilter,
 }
@@ -71,6 +72,7 @@ fn parse_level<'de, D: Deserializer<'de>>(deserializer: D) -> Result<LevelFilter
 impl Default for Config {
     fn default() -> Self {
         Self {
+            port: 3000,
             log_level: LevelFilter::INFO,
         }
     }
@@ -104,4 +106,5 @@ pub fn init_server_logging(
         .try_init()
 }
 
+pub mod server;
 pub mod storage;

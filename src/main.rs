@@ -24,10 +24,24 @@ struct Cli {
 enum Command {
     /// Check the configuration and show effective paths and settings
     Config,
+    /// Run the local HTTP server
+    Serve {
+        /// Override the configured port (0 selects an available port)
+        #[arg(long)]
+        port: Option<u16>,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
 enum CliError {
+    #[error("cannot initialize logging: {0}")]
+    Logging(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error("cannot start server runtime: {0}")]
+    Runtime(#[source] io::Error),
+    #[error(transparent)]
+    Server(#[from] fft_core::server::ServerError),
+    #[error(transparent)]
+    Storage(#[from] fft_core::storage::StorageError),
     #[error(transparent)]
     Config(#[from] ConfigError),
     #[error("cannot write to stdout: {0}")]
@@ -41,10 +55,20 @@ fn run(cli: Cli) -> Result<(), CliError> {
     let config = Config::load(&file)?;
 
     match cli.command {
+        Command::Serve { port } => {
+            fft_core::init_server_logging(&config).map_err(CliError::Logging)?;
+            let runtime = tokio::runtime::Runtime::new().map_err(CliError::Runtime)?;
+            return runtime.block_on(async {
+                let storage = fft_core::storage::Storage::open(&paths.data_dir).await?;
+                fft_core::server::serve(port.unwrap_or(config.port), storage).await?;
+                Ok(())
+            });
+        }
         Command::Config => {
             let mut out = io::stdout().lock();
             writeln!(out, "Config file: {}", file.display())?;
             writeln!(out, "Data directory: {}", paths.data_dir.display())?;
+            writeln!(out, "Port: {}", config.port)?;
             writeln!(out, "Log level: {}", config.log_level)?;
         }
     }

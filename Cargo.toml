@@ -9,13 +9,22 @@ license = "MIT"
 name = "fft_core"
 
 [dependencies]
+axum = "0.8"
 clap = { version = "4", features = ["derive", "env"] }
 dirs = "7"
+mime_guess = "2"
+percent-encoding = "2"
 rusqlite = { version = "0.43", features = ["bundled", "backup", "hooks"] }
+rust-embed = { version = "8", features = ["debug-embed"] }
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"
 thiserror = "2"
-tokio = { version = "1", features = ["rt", "sync", "macros"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net", "sync", "time"] }
 toml = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["json"] }
+
+[dev-dependencies]
+serde_json = "1"
+tokio = { version = "1", features = ["process", "io-util"] }
+tower = { version = "0.5", features = ["util"] }
