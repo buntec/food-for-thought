@@ -144,24 +144,53 @@ export function useReading() {
   }
 }
 
+// Nothing went wrong with feeds skipped for these reasons, as in `fft refresh`.
+const skips = ['busy', 'changed', 'disabled', 'gone', 'not_found']
+
+/** What to tell the user after a refresh, apart from the number of new entries. */
+export function refreshProblem(results: RefreshResult[], isSingle: boolean): string | null {
+  const failed = results.filter(({ error, retry_at }) =>
+    error && retry_at === null && !skips.includes(error.code)).length
+  if (!isSingle) return failed ? `Couldn’t refresh ${failed} ${failed === 1 ? 'feed' : 'feeds'}.` : null
+  const [{ error, retry_at }] = results
+  if (!error) return null
+  if (retry_at !== null) {
+    const time = new Date(retry_at * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+    return `The site asked fft to wait until ${time}.`
+  }
+  switch (error.code) {
+    case 'busy': return 'This feed is already being refreshed.'
+    case 'changed': return 'This feed changed during the refresh. Try again.'
+    case 'disabled': return 'This feed is turned off.'
+    case 'gone': return 'The publisher says this feed is gone for good.'
+    default: return 'Couldn’t refresh this feed.'
+  }
+}
+
 export function useRefresh(onRefreshed: (added: number) => void) {
   const client = useQueryClient()
   const { mutate, isPending, data, isError, reset } = useMutation({
     mutationKey: ['refresh'],
     mutationFn: async (path: string) => {
       const result = await api<RefreshResult | RefreshResult[]>(path, { method: 'POST' })
-      return Array.isArray(result) ? result : [result]
+      const isSingle = !Array.isArray(result)
+      const results = isSingle ? [result] : result
+      return { results, problem: refreshProblem(results, isSingle) }
     },
-    onSuccess(results) {
-      // Asking for a refresh also asks for a fresh queue.
-      for (const key of ['feeds', 'folders', 'entries']) void client.invalidateQueries({ queryKey: [key] })
-      onRefreshed(results.reduce((sum, result) => sum + result.added, 0))
+    onSuccess({ results, problem }) {
+      // Asking for a refresh also asks for a fresh queue. Invalidating alone
+      // would reuse a first load that began before the refresh finished.
+      for (const key of ['feeds', 'folders', 'entries']) {
+        void client.cancelQueries({ queryKey: [key] })
+          .then(() => client.invalidateQueries({ queryKey: [key] }))
+      }
+      const added = results.reduce((sum, result) => sum + result.added, 0)
+      // The banner announces problems itself.
+      if (added || !problem) onRefreshed(added)
     },
   })
-  const failed = data?.filter(result => result.error).length ?? 0
   return {
     refresh: mutate, isPending, dismiss: reset,
-    error: isError ? 'Couldn’t refresh.'
-      : failed ? `Couldn’t refresh ${failed} ${failed === 1 ? 'feed' : 'feeds'}.` : null,
+    error: isError ? 'Couldn’t refresh.' : data?.problem ?? null,
   }
 }
