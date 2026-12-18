@@ -1,0 +1,268 @@
+//! Services shared by plugin invocations in the parent process.
+use crate::{
+    http::{HttpClient, RateLimit, Response},
+    storage::Storage,
+};
+use encoding_rs::Encoding;
+use reqwest::{StatusCode, Url, header::*};
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::VecDeque,
+    ops::ControlFlow,
+    sync::{Arc, Mutex},
+};
+
+const QUOTA: usize = 64 * 1024;
+const CACHE_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Clone)]
+pub struct Host {
+    http: HttpClient,
+    db: Storage,
+    cache: Arc<Mutex<VecDeque<Arc<Cached>>>>,
+}
+
+struct Cached {
+    request: String,
+    url: Url,
+    validators: HeaderMap,
+    body: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) enum Request {
+    Get { url: String, hosts: Vec<String> },
+    Read(String),
+    Write(String, Option<String>),
+    Log(String),
+}
+
+// A page carries the final URL and body. KV reads use only the body.
+pub(super) type Reply = Result<(String, Option<String>), String>;
+
+fn page_text(response: &Response) -> Result<String, String> {
+    let bytes = &response.body;
+    let encoding = Encoding::for_bom(bytes)
+        .map(|(encoding, _)| encoding)
+        .or_else(|| response.charset())
+        .or_else(|| {
+            // Limit charset sniffing in the parent to the HTML declaration window.
+            let prefix = &bytes[..bytes.len().min(1024)];
+            if !prefix.trim_ascii_start().starts_with(b"<") {
+                return None;
+            }
+            let doc = scraper::Html::parse_document(&String::from_utf8_lossy(prefix));
+            doc.select(&scraper::Selector::parse("meta[charset]").unwrap())
+                .find_map(|el| Encoding::for_label(el.attr("charset")?.as_bytes()))
+        })
+        .unwrap_or(encoding_rs::UTF_8);
+    let text = encoding.decode(bytes).0;
+    if text.len() > 8 * 1024 * 1024 {
+        return Err("decoded response exceeds size limit".into());
+    }
+    Ok(text.into_owned())
+}
+
+impl Host {
+    pub fn new(http: HttpClient, db: Storage) -> Self {
+        Self {
+            http,
+            db,
+            cache: Default::default(),
+        }
+    }
+
+    async fn get(
+        &self,
+        request: String,
+        hosts: Vec<String>,
+        rate_limit: &mut Option<RateLimit>,
+    ) -> Reply {
+        let cached = self
+            .cache
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|c| c.request == request)
+            .cloned();
+        let scoped = cached.as_ref().map(|c| (&c.url, c.validators.clone()));
+        let response = match self
+            .http
+            .get_until(&request, scoped, |url, _| {
+                let host = url.host_str().unwrap_or_default();
+                std::future::ready(
+                    (!hosts.iter().any(|h| h == host)).then(|| format!("undeclared host: {host}")),
+                )
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            ControlFlow::Break(error) => return Err(error),
+            ControlFlow::Continue(response) => response,
+        };
+        if let Some(limit) = response.rate_limit()
+            && rate_limit.is_none_or(|old| old.retry_after <= limit.retry_after)
+        {
+            *rate_limit = Some(limit);
+        }
+        let url = &response.url;
+        if url.as_str().len() > 8192 {
+            return Err("final URL too long".into());
+        }
+        let revalidated = response.status == StatusCode::NOT_MODIFIED;
+        let hit = cached.filter(|c| revalidated && c.url == *url);
+        let (body, mut validators) = if let Some(hit) = hit {
+            (hit.body.clone(), hit.validators.clone())
+        } else if response.status.is_success() {
+            (page_text(&response)?, HeaderMap::new())
+        } else {
+            return Err(format!("HTTP {}", response.status));
+        };
+        let headers = response.headers;
+        for (from, to) in [(ETAG, IF_NONE_MATCH), (LAST_MODIFIED, IF_MODIFIED_SINCE)] {
+            if let Some(value) = headers.get(from)
+                && value.len() <= 1024
+            {
+                validators.insert(to, value.clone());
+            }
+        }
+        let no_store = headers.get_all(CACHE_CONTROL).iter().any(|v| {
+            v.to_str()
+                .unwrap_or("no-store")
+                .split(',')
+                .any(|s| s.trim().eq_ignore_ascii_case("no-store"))
+        });
+        let mut cache = self.cache.lock().unwrap();
+        cache.retain(|c| c.request != request);
+        if !no_store && !validators.is_empty() && (revalidated || response.status == StatusCode::OK)
+        {
+            cache.push_front(Arc::new(Cached {
+                request,
+                url: url.clone(),
+                validators,
+                body: body.clone(),
+            }));
+            while cache.len() > 32
+                || cache.iter().map(|c| c.body.len()).sum::<usize>() > CACHE_BYTES
+            {
+                cache.pop_back();
+            }
+        }
+        Ok((url.to_string(), Some(body)))
+    }
+
+    pub(super) async fn serve(
+        &self,
+        name: &str,
+        request: Request,
+        rate_limit: &mut Option<RateLimit>,
+    ) -> Reply {
+        let plugin = name.to_owned();
+        let result = match request {
+            Request::Get { url, hosts } => return self.get(url, hosts, rate_limit).await,
+            Request::Log(message) => {
+                tracing::info!(%plugin,?message,"plugin");
+                None
+            }
+            Request::Read(key) => self
+                .db
+                .read(move |conn| {
+                    conn.query_row(
+                        "SELECT value FROM plugin_kv WHERE plugin=? AND key=?",
+                        params![plugin, key],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                })
+                .await
+                .map_err(|e| e.to_string())?,
+            Request::Write(key, value) => {
+                // Replace under BEGIN IMMEDIATE. Dropping the transaction on
+                // overflow restores the old value, even across fft processes.
+                let accepted = self
+                    .db
+                    .write(move |conn| {
+                        let tx = conn.transaction()?;
+                        tx.execute(
+                            "DELETE FROM plugin_kv WHERE plugin=? AND key=?",
+                            params![plugin, key],
+                        )?;
+                        if let Some(value) = value {
+                            let used: i64 = tx.query_row(
+                                "SELECT coalesce(sum(length(cast(key AS blob))
+                                               + length(cast(value AS blob))), 0)
+                             FROM plugin_kv WHERE plugin=?",
+                                [&plugin],
+                                |r| r.get(0),
+                            )?;
+                            if used as usize + key.len() + value.len() > QUOTA {
+                                return Ok(false);
+                            }
+                            tx.execute(
+                                "INSERT INTO plugin_kv(plugin,key,value) VALUES (?,?,?)",
+                                params![plugin, key, value],
+                            )?;
+                        }
+                        tx.commit()?;
+                        Ok(true)
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if !accepted {
+                    return Err("plugin storage size limit exceeded".into());
+                }
+                None
+            }
+        };
+        Ok((String::new(), result))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Router, routing::get};
+
+    #[tokio::test]
+    async fn cache_bounds_and_no_store() {
+        let router = Router::new()
+            .route(
+                "/private",
+                get(|| async { ([(ETAG, "tag"), (CACHE_CONTROL, "no-store")], "private") }),
+            )
+            .route(
+                "/large",
+                get(|| async { ([(ETAG, "tag")], "a".repeat(6 * 1024 * 1024)) }),
+            )
+            .route("/small", get(|| async { ([(ETAG, "tag")], "a") }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::new(
+            HttpClient::new().unwrap(),
+            Storage::open(dir.path()).await.unwrap(),
+        );
+        let fetch = |path: &str| {
+            let url = format!("{base}/{path}");
+            let host = &host;
+            async move { host.get(url, vec!["127.0.0.1".into()], &mut None).await }
+        };
+        fetch("private").await.unwrap();
+        assert!(host.cache.lock().unwrap().is_empty());
+        for i in 0..33 {
+            fetch(&format!("small?{i}")).await.unwrap();
+        }
+        assert_eq!(host.cache.lock().unwrap().len(), 32);
+        for i in 0..3 {
+            fetch(&format!("large?{i}")).await.unwrap();
+        }
+        assert_eq!(host.cache.lock().unwrap().len(), 2);
+        let error = host
+            .get(format!("{base}/large?2"), vec![], &mut None)
+            .await
+            .unwrap_err();
+        assert!(error.contains("undeclared host"));
+    }
+}

@@ -415,3 +415,36 @@ async fn folder_upgrade_keeps_assignments_and_prevents_id_reuse() {
     assert_eq!(db.feed(1).await.unwrap().folder_id, None);
     assert!(db.ensure_folder("New".into()).await.unwrap() > 42);
 }
+
+#[tokio::test]
+async fn plugin_storage_upgrade_preserves_reader_data() {
+    let dir = tempdir().unwrap();
+    let old = Storage::initialize(dir.path(), &MIGRATIONS[..7]).unwrap();
+    old.write(|conn| {
+        conn.execute_batch(
+            "INSERT INTO folders(id,name) VALUES(42,'News');
+             INSERT INTO feeds(id,url,source,config,folder_id,custom_title)
+             VALUES(1,'https://example.org','feed','null',42,'Daily');",
+        )
+    })
+    .await
+    .unwrap();
+    drop(old);
+
+    let db = Storage::open(dir.path()).await.unwrap();
+    db.write(|conn| {
+        conn.execute(
+            "INSERT INTO plugin_kv(plugin,key,value) VALUES('demo','cursor','next')",
+            [],
+        )?;
+        let reader = conn.query_row(
+            "SELECT folder_id,custom_title FROM feeds WHERE id=1",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+        )?;
+        assert_eq!(reader, (42, "Daily".to_owned()));
+        Ok(())
+    })
+    .await
+    .unwrap();
+}

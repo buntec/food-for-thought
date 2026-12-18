@@ -1,4 +1,5 @@
 mod commands;
+mod worker_memory;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -76,6 +77,7 @@ enum CliError {
 
 fn run(cli: Cli) -> Result<(), CliError> {
     if let Command::PluginWorker { name, hook } = cli.command {
+        worker_memory::enable();
         return fft_core::plugins::run_worker(&name, hook).map_err(CliError::Output);
     }
     // Validate paths after clap has resolved global flags over environment values.

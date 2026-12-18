@@ -7,10 +7,7 @@ use feed_rs::{
 };
 use quick_xml::{Reader, events::Event};
 use reqwest::{StatusCode, Url, header::*};
-use std::{
-    borrow::Cow,
-    time::{Duration, SystemTime},
-};
+use std::{borrow::Cow, time::Duration};
 
 #[derive(Clone)]
 pub struct FeedSource {
@@ -102,17 +99,19 @@ impl FeedSource {
         let status = response.status;
         let unchanged = previous.is_some();
         let header = |name| response.headers.get(name).and_then(|v| v.to_str().ok());
-        match (status, header(RETRY_AFTER)) {
-            (StatusCode::NOT_MODIFIED, _) if unchanged => (),
-            (StatusCode::OK, _) => (),
-            (StatusCode::GONE, _) => return Err(FetchError::Gone(status)),
-            (StatusCode::TOO_MANY_REQUESTS, _) | (StatusCode::SERVICE_UNAVAILABLE, Some(_)) => {
-                return Err(FetchError::RateLimited {
-                    status,
-                    retry_after: header(RETRY_AFTER).and_then(retry_after),
-                });
+        match status {
+            StatusCode::NOT_MODIFIED if unchanged => (),
+            StatusCode::OK => (),
+            StatusCode::GONE => return Err(FetchError::Gone(status)),
+            _ => {
+                if let Some(limit) = response.rate_limit() {
+                    return Err(FetchError::RateLimited {
+                        status,
+                        retry_after: limit.retry_after,
+                    });
+                }
+                return Err(TemporaryError::Status(status).into());
             }
-            _ => return Err(TemporaryError::Status(status).into()),
         }
         let mut state = previous.cloned().unwrap_or_default();
         if let Some(value) = header(ETAG) {
@@ -158,31 +157,10 @@ impl FeedSource {
     }
 }
 
-fn retry_after(value: &str) -> Option<Duration> {
-    if let Ok(seconds) = value.parse() {
-        return Some(Duration::from_secs(seconds));
-    }
-    Some(
-        httpdate::parse_http_date(value)
-            .ok()?
-            .duration_since(SystemTime::now())
-            .unwrap_or_default(),
-    )
-}
-
 // Decode once. In particular, a stale XML declaration must not override a BOM
 // or cause feed-rs to decode the resulting UTF-8 a second time.
 pub(super) fn decode(response: &Response) -> Cow<'_, str> {
-    decode_bytes(response.body.trim_ascii_start(), || {
-        let mime = response
-            .headers
-            .get(CONTENT_TYPE)?
-            .to_str()
-            .ok()?
-            .parse::<mime::Mime>()
-            .ok()?;
-        Encoding::for_label(mime.get_param(mime::CHARSET)?.as_str().as_bytes())
-    })
+    decode_bytes(response.body.trim_ascii_start(), || response.charset())
 }
 
 pub(super) fn decode_bytes(
