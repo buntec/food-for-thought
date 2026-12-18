@@ -10,8 +10,8 @@ use serde_json::{Map, Value};
 
 #[derive(Clone)]
 pub struct PluginSource {
-    plugins: Plugins,
-    host: Host,
+    pub(super) plugins: Plugins,
+    pub(super) host: Host,
 }
 
 impl PluginSource {
@@ -105,7 +105,7 @@ fn link(fields: &mut Fields, key: &str) -> Result<Option<String>, String> {
     Ok(Some(url.into()))
 }
 
-fn date(fields: &mut Fields, key: &str) -> Result<Option<i64>, String> {
+fn date(fields: &mut Fields, key: &str, previous: Option<i64>) -> Result<Option<i64>, String> {
     match fields.remove(key) {
         None | Some(Value::Null) => Ok(None),
         Some(v) => {
@@ -115,6 +115,11 @@ fn date(fields: &mut Fields, key: &str) -> Result<Option<i64>, String> {
                 .as_f64()
                 .filter(|n| n.fract() == 0.0)
                 .ok_or_else(|| format!("{key} must be integer Unix seconds (use ctx.date)"))?;
+            if let Some(original) = previous
+                && seconds == original as f64
+            {
+                return Ok(Some(original));
+            }
             if !(-210_866_760_000.0..=253_402_300_799.0).contains(&seconds) {
                 return Err(format!(
                     "{key} is outside SQLite's date range (check for milliseconds and use Unix seconds)"
@@ -135,21 +140,41 @@ fn check_keys(fields: Fields) -> Result<(), String> {
     Ok(())
 }
 
-fn entry(value: Value) -> Result<Entry, String> {
+// A built-in feed may supply fields outside the source plugin schema.
+// Preserve those values verbatim when a transform passes them through.
+fn text_field(
+    fields: &mut Fields,
+    key: &str,
+    previous: Option<&String>,
+    parse: fn(&mut Fields, &str) -> Result<Option<String>, String>,
+) -> Result<Option<String>, String> {
+    if let Some(original) = previous
+        && fields.get(key).and_then(Value::as_str) == Some(original.as_str())
+    {
+        fields.remove(key);
+        return Ok(Some(original.clone()));
+    }
+    parse(fields, key)
+}
+
+pub(super) fn entry(value: Value, previous: Option<&Entry>) -> Result<Entry, String> {
     let Value::Object(mut fields) = value else {
         return Err("expected an entry table".into());
     };
+    let blank = Entry::default();
+    let old = previous.unwrap_or(&blank);
     let item = Entry {
-        source_id: string(&mut fields, "id")?,
-        url: link(&mut fields, "url")?,
-        title: display_text(&mut fields, "title")?,
-        author: display_text(&mut fields, "author")?,
-        published_at: date(&mut fields, "published_at")?,
-        updated_at: date(&mut fields, "updated_at")?,
-        content: string(&mut fields, "content")?,
+        source_id: text_field(&mut fields, "id", old.source_id.as_ref(), string)?,
+        url: text_field(&mut fields, "url", old.url.as_ref(), link)?,
+        title: text_field(&mut fields, "title", old.title.as_ref(), display_text)?,
+        author: text_field(&mut fields, "author", old.author.as_ref(), display_text)?,
+        published_at: date(&mut fields, "published_at", old.published_at)?,
+        updated_at: date(&mut fields, "updated_at", old.updated_at)?,
+        content: text_field(&mut fields, "content", old.content.as_ref(), string)?,
     };
     check_keys(fields)?;
-    if item.url.is_none() && item.title.is_none() && item.content.is_none() {
+    let empty = |e: &Entry| e.url.is_none() && e.title.is_none() && e.content.is_none();
+    if empty(&item) && !previous.is_some_and(empty) {
         return Err("expected at least one of url, title or content".into());
     }
     Ok(item)
@@ -172,7 +197,7 @@ fn result(value: Value) -> Result<FetchResult, String> {
     let entries = items
         .into_iter()
         .enumerate()
-        .map(|(i, v)| entry(v).map_err(|e| format!("fetch.entries[{}]: {e}", i + 1)))
+        .map(|(i, v)| entry(v, None).map_err(|e| format!("fetch.entries[{}]: {e}", i + 1)))
         .collect::<Result<_, _>>()?;
     Ok(FetchResult {
         entries,
@@ -185,6 +210,19 @@ fn result(value: Value) -> Result<FetchResult, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn transforms_must_validate_replacements_and_keep_a_display_field() {
+        let original = Entry {
+            url: Some("https://user@example.org/x".into()),
+            ..Entry::default()
+        };
+        assert!(entry(json!({"url":"https://user@example.org/y"}), Some(&original)).is_err());
+        assert!(entry(json!({"author":"writer"}), Some(&original)).is_err());
+        let edited = entry(json!({"title":"new title"}), Some(&original)).unwrap();
+        assert_eq!(edited.url, None);
+        assert_eq!(edited.title.as_deref(), Some("new title"));
+    }
 
     #[test]
     fn dates_must_be_displayable_as_unix_seconds() {
@@ -203,7 +241,7 @@ mod tests {
                     |row| row.get(0),
                 )
                 .unwrap();
-            let item = entry(json!({"title":"story","published_at":seconds}));
+            let item = entry(json!({"title":"story","published_at":seconds}), None);
             assert_eq!(item.is_ok(), displayable, "{seconds}");
         }
     }

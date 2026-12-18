@@ -80,6 +80,19 @@ fft add https://example.org/ --plugin news --config '{"topic":"arts"}'
 your articles stay available. Restore the file and run `fft refresh` to try again.
 See the [plugin source contract](ingestion.md#plugin-sources-task-209) for details.
 
+## Transforms
+
+Run `fft transforms --all` to view the global list or `fft transforms 12` to view
+only feed 12’s list. Both show the plugins in order with their options, which
+may include sensitive values. Use `--json` to get an array suitable for `--set`.
+
+Replace a feed's ordered list with `fft transforms 12 --set '[{"name":"clean"},{"name":"label","config":{"topic":"news"}}]'`.
+Replace the global list with `fft transforms --all --set '[{"name":"clean"}]'`.
+Global transforms run first, including on the first fetch of future subscriptions.
+Use `--set '[]'` to clear the selected list. fft checks the files and options before replacing
+the list. Assignments leave subscription identity and existing articles intact.
+See [entry transforms](ingestion.md#entry-transforms-task-210).
+
 ## Import OPML
 
 `fft import subscriptions.opml` reads OPML locally. A byte order mark takes

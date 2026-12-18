@@ -70,6 +70,30 @@ fn item(id: &str, url: &str) -> Entry {
 }
 
 #[tokio::test]
+async fn replacement_detects_identity_allocated_by_concurrent_refresh() {
+    let (_dir, db, id) = setup().await;
+    let entries = vec![item("one", "article")];
+    let batch = transform::prepare(
+        &db,
+        Some(id),
+        "replacement",
+        FetchResult {
+            entries: entries.clone(),
+            ..Default::default()
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(fetch(&db, id, entries.clone()).await, 1);
+    let valid = db
+        .write(move |conn| batch.plan.still_matches(&conn.transaction()?, id, &entries))
+        .await
+        .unwrap();
+    assert!(!valid);
+}
+
+#[tokio::test]
 async fn edits_and_changing_ids_preserve_state_across_restart() {
     let (dir, db, id) = setup().await;
     assert_eq!(fetch(&db, id, vec![item(" a ", "old")]).await, 1);

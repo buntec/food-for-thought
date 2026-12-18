@@ -347,9 +347,13 @@ async fn add(
     }
     if candidates.len() == 1 {
         let c = candidates.pop().unwrap();
-        let (id, created) = db
-            .subscribe_discovered(c.config, c.result?, input.folder_id)
-            .await?;
+        let (id, created) = tokio::select! {
+            biased;
+            _ = scheduler.cancelled() => return Err(Code::Busy.into()),
+            result = db.subscribe_discovered(
+                c.config, c.result?, input.folder_id, scheduler.plugins.as_ref(),
+            ) => result?,
+        };
         return Ok(Json(Subscription::Subscribed { id, created }));
     }
     choices(&db, candidates).await
@@ -431,10 +435,14 @@ async fn change_url(
         }
         Discovery::Existing { .. } => return Err(Code::Conflict.into()),
     };
-    if !db
-        .replace_url(id, found.config, *feed, scheduler.default_interval())
-        .await?
-    {
+    let replaced = tokio::select! {
+        biased;
+        _ = scheduler.cancelled() => return Err(Code::Busy.into()),
+        result = db.replace_url(
+            id, found.config, *feed, scheduler.default_interval(), scheduler.plugins.as_ref(),
+        ) => result?,
+    };
+    if !replaced {
         return Err(Code::Conflict.into());
     }
     Ok(Json(Subscription::Subscribed { id, created: false }))

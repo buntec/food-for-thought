@@ -56,6 +56,8 @@ pub enum Hook {
     #[doc(hidden)]
     Source,
     Transform,
+    #[doc(hidden)]
+    AssignedTransform,
 }
 
 impl Hook {
@@ -64,6 +66,7 @@ impl Hook {
             Self::Fetch => "fetch",
             Self::Source => "source",
             Self::Transform => "transform",
+            Self::AssignedTransform => "assigned-transform",
         }
     }
 }
@@ -181,6 +184,33 @@ impl Plugins {
             path,
             rate_limit: output.rate_limit,
             detail: format!("{}: {message}", output.manifest.fetch_line),
+        })
+    }
+
+    pub(crate) async fn transform<T>(
+        &self,
+        host: &Host,
+        name: &str,
+        config: &serde_json::Value,
+        entry: &serde_json::Value,
+        validate: impl FnOnce(serde_json::Value) -> Result<T, String>,
+    ) -> Result<T, PluginError> {
+        let path = self.path(name)?;
+        let output = self
+            .evaluate(
+                path.clone(),
+                Some(Hook::AssignedTransform),
+                Some(worker::Input {
+                    host,
+                    config,
+                    entry,
+                }),
+            )
+            .await?;
+        validate(output.value).map_err(|message| PluginError {
+            path,
+            rate_limit: output.rate_limit,
+            detail: format!("{}: transform: {message}", output.manifest.transform_line),
         })
     }
 

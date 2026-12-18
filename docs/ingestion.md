@@ -53,7 +53,7 @@ and a JSON object containing item, link, title, date and content selector string
 Use `FeedConfig::css` with a normalized URL. It trims selectors before duplicate
 checks and stores null for omitted fields. Preview is a command flag only.
 Call `FeedSource::fetch_css` with default state for setup to obtain a fetch result
-and warnings. Preview discards the result after display. Subscribe with the usual
+and warnings. Preview displays the selector output without running transforms. Global transforms run on subscription. Subscribe with the usual
 duplicate check and atomic initial insert. Scheduled fetches go through `Source`.
 
 The built-in HTTP path handles validators, redirects and status codes. The shared
@@ -148,7 +148,7 @@ Use `FeedConfig::builtin(url)` for source `feed` and JSON null. The CLI and API 
 
 ## Changing a feed's address (task 203)
 
-`discover_replacement` is discovery that treats the subscription's former URLs as new, so they are fetched. Its current URL comes back as `Existing`. Pass that to `scheduler.refresh`, which holds the lock, respects Retry-After and keeps former URLs. Commit the result with `Storage::replace_url`. One transaction changes the URL and stores the fetch as a success, which clears errors, a gone mark and any retry deadline. Entries match as on any refresh, so existing articles and their state stay. A fetch of the old URL still in flight is discarded as Changed. Unlike a permanent redirect, this forgets former URLs in `feed_urls`, because the user said the address was wrong.
+`discover_replacement` is discovery that treats the subscription's former URLs as new, so they are fetched. Its current URL comes back as `Existing`. Pass that to `scheduler.refresh`, which holds the lock, respects Retry-After and keeps former URLs. Commit the result with `Storage::replace_url`. Run global and per-feed transforms with the replacement URL. Recheck publisher matches at commit and report a conflict if a concurrent refresh invalidated the plan. One transaction changes the URL and stores the fetch as a success, which clears errors, a gone mark and any retry deadline. Entries match as on any refresh, so existing articles and their state stay. A fetch of the old URL still in flight is discarded as Changed. Unlike a permanent redirect, this forgets former URLs in `feed_urls`, because the user said the address was wrong.
 
 `feeds::Problem` classifies the stored `last_error` text for clients. When changing the wording of a `FetchError`, update its prefixes too. A test covers them.
 
@@ -161,3 +161,51 @@ Import checks duplicates, creates folders and assigns deadlines in one immediate
 Element and attribute names are case-insensitive. The first repeated attribute wins. Bare ampersands and unknown entities stay literal. Use absolute HTTP(S) xmlUrl without credentials, strip fragments and use `FeedConfig::builtin`. Legacy feed:// means HTTP. A feed: prefix before HTTP or HTTPS preserves the transport.
 
 Use title then text for names. An outline with children and a missing or blank URL is a folder even when typed as a feed. A typed feed leaf without a URL is invalid. Ignore blank folder names, join nested names with ` / ` and create folders only for inserted subscriptions. E32 should export the stored name literally because a name can contain the separator. The first valid occurrence owns the single folder slot, including when unfiled. Existing subscriptions stay untouched. A normal refresh may replace imported titles.
+
+## Entry transforms (task 210)
+
+Use `fft transforms --all --set '[{"name":"clean"}]'` for the global list and
+`fft transforms 12 --set '[{"name":"label","config":{"topic":"news"}}]'` for
+feed 12. Omit `--set` and its argument to inspect just the selected list.
+Add `--json` to reuse the result with `--set`. Supply an array of objects with
+a required `name` and optional `config` object. Repeated fields in an assignment
+or its options are errors. Each command with `--set` replaces one list. Both
+default to empty. Global transforms run first, including on initial subscription. A drop leaves a tombstone unless
+the item is starred at commit time. In that case keep its payload, tags and
+reader state and remember the publisher fingerprint to skip repeat processing.
+
+A transform receives `transform(ctx, entry)` with the same fields as a source entry.
+Missing fields are nil. The host supplies the subscription URL in `ctx.config.url`
+and validates the assignment's own options against the executing declaration.
+Return a complete entry, optionally with `tags = {"news", "local"}`, or return nil
+to stop processing and drop it. Each hook sees the previous hook's edited fields
+with the original publisher ID. Tags are separate contributions from each hook.
+Use dense arrays of nonblank strings. Names are trimmed and case sensitive.
+Unchanged fields pass through verbatim, including built-in feed values outside
+the source plugin schema. Edits follow the source field rules. Keep at least
+one of url, title or content if the incoming entry had any of them.
+
+The scheduler holds the feed lock during processing. A short read transaction
+matches the whole publisher response and snapshots assignments. The worker runs
+outside database transactions. The final write stores the original identity keys,
+SHA-256 of the publisher fields, edited payload and tag assignments together.
+Unchanged entries and tombstones skip the chain. Editing a file, changing options
+or removing a transform has no effect until the publisher changes the entry.
+Migration 010 compares existing payloads directly on first observation.
+
+If a hook fails or returns invalid data, discard the chain's edits and tags for
+that item and store the publisher version. Other items continue. The feed keeps
+the first diagnostic in last_error until the next successful refresh and honors
+the longest failed hook Retry-After. The source fetch still succeeds.
+
+After a failed invocation reports a rate limit, fft skips that plugin by name
+for the rest of this fetch. Earlier hooks may still drop entries. For items
+that reach the skipped plugin, fft discards partial edits and tags just as it
+does for the failed item. Both failed and skipped items stay as published until
+the publisher changes them. The retry deadline delays future fetches and
+does not trigger a backfill.
+
+E32 should use `tags(id,name)` and `entry_tags(entry_id,tag_id,origin)`.
+Manual assignments default to `manual`. Each plugin contributes as
+`transform:NAME`. Select distinct tags for display. Only plugin contributions
+are replaced on a publisher change.

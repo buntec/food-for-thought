@@ -82,6 +82,8 @@ pub(super) fn execute(
         if let Some(hook) = hook {
             let key = if matches!(hook, Hook::Source) {
                 "fetch"
+            } else if matches!(hook, Hook::AssignedTransform) {
+                "transform"
             } else {
                 hook.key()
             };
@@ -90,13 +92,15 @@ pub(super) fn execute(
                 .map_err(|_| mlua::Error::runtime(format!("missing {key} hook")))?;
             let (Data(config), Data(entry)) =
                 serde_json::from_str(args).map_err(mlua::Error::external)?;
-            if matches!(hook, Hook::Source) {
+            if matches!(hook, Hook::Source | Hook::AssignedTransform) {
                 manifest.check_config(&config)?;
             }
             let ctx = super::api::context(&lua, &manifest, bridge.clone(), config)?;
             let value: Value = match hook {
                 Hook::Fetch | Hook::Source => function.call(ctx)?,
-                Hook::Transform => function.call((ctx, super::json::decode(&lua, entry)?))?,
+                Hook::Transform | Hook::AssignedTransform => {
+                    function.call((ctx, super::json::decode(&lua, entry)?))?
+                }
             };
             output = super::json::encode(value, key)?;
         }

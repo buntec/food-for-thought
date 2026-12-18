@@ -1,11 +1,12 @@
 use crate::CliError;
 use fft_core::{
     feeds::{
-        Discovery, FeedConfig, FeedSource, PluginSource, Refresh, Scheduler, Skip, Source, discover,
+        Discovery, FeedConfig, FeedSource, PluginSource, Refresh, Scheduler, Skip, Source,
+        Transform, discover,
     },
     http::HttpClient,
     plugins::Plugins,
-    storage::Storage,
+    storage::{Storage, StorageError},
 };
 use reqwest::Url;
 use serde::Serialize;
@@ -54,6 +55,16 @@ pub enum Command {
         config: Option<String>,
         #[command(flatten)]
         css: Box<CssArgs>,
+    },
+    /// Show or replace the ordered transform list for a feed or all feeds
+    Transforms {
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        id: Option<i64>,
+        #[arg(long)]
+        all: bool,
+        /// Ordered array of objects with a name and optional config
+        #[arg(long, value_name = "JSON")]
+        set: Option<String>,
     },
     /// Import subscriptions from an OPML file without fetching them
     Import { file: std::path::PathBuf },
@@ -104,10 +115,73 @@ fn prompt(question: &str) -> Result<String> {
     Ok(answer.trim().into())
 }
 
+fn feed_error(id: Option<i64>, error: StorageError) -> CliError {
+    if let Some(id) = id
+        && matches!(
+            error,
+            StorageError::Sql(rusqlite::Error::QueryReturnedNoRows)
+        )
+    {
+        return CliError::Message(format!("unknown feed {id}"));
+    }
+    error.into()
+}
+
 impl Command {
     pub async fn run(self, db: Storage, json: bool, plugins: Plugins) -> Result<()> {
         let interactive = !json && io::stdin().is_terminal() && io::stderr().is_terminal();
         match self {
+            Self::Transforms { id, set, .. } => {
+                let Some(set) = set else {
+                    let steps = db.transforms(id).await.map_err(|e| feed_error(id, e))?;
+                    return print_rows(json, &steps, |step| {
+                        format!("{}  {}", step.name, step.config)
+                    });
+                };
+                // Serde also accepts positional arrays for structs. Require named
+                // fields and keep each raw object intact for duplicate-key checks.
+                let raw: Vec<&serde_json::value::RawValue> = serde_json::from_str(&set)
+                    .map_err(|e| CliError::Message(format!("invalid transform list: {e}")))?;
+                let mut steps = Vec::with_capacity(raw.len());
+                for (index, assignment) in raw.into_iter().enumerate() {
+                    let position = index + 1;
+                    if !assignment.get().starts_with('{') {
+                        return Err(CliError::Message(format!(
+                            "transform {position} must be an object"
+                        )));
+                    }
+                    let step: Transform = serde_json::from_str(assignment.get()).map_err(|e| {
+                        CliError::Message(format!("invalid transform {position}: {e}"))
+                    })?;
+                    let manifest = plugins
+                        .load(&step.name)
+                        .await
+                        .map_err(|e| CliError::Message(plain(&e.to_string())))?;
+                    if !manifest.transform {
+                        return Err(CliError::Message(format!(
+                            "{} has no transform hook",
+                            step.name
+                        )));
+                    }
+                    if step.config.get("url").is_some() {
+                        return Err(CliError::Message("config.url is supplied by fft".into()));
+                    }
+                    manifest.check_config(&step.config).map_err(|e| {
+                        CliError::Message(format!("{}: {}", step.name, plain(&e.to_string())))
+                    })?;
+                    steps.push(step);
+                }
+                let count = steps.len();
+                db.set_transforms(id, steps)
+                    .await
+                    .map_err(|e| feed_error(id, e))?;
+                if json {
+                    writeln!(io::stdout(), "{}", json!({"feed_id":id,"transforms":count}))?;
+                } else {
+                    writeln!(io::stdout(), "Assigned {count} transforms")?;
+                }
+                Ok(())
+            }
             Self::Import { file } => {
                 let xml = std::fs::read(&file).map_err(|error| {
                     CliError::Message(format!("cannot read {}: {error}", file.display()))
@@ -184,10 +258,10 @@ impl Command {
                 css,
             } => {
                 if css.item.is_some() {
-                    return add_css(db, url, *css, json).await;
+                    return add_css(db, url, *css, json, plugins).await;
                 }
                 let Some(name) = plugin else {
-                    return add(db, url, select, interactive, json).await;
+                    return add(db, url, select, interactive, json, plugins).await;
                 };
                 let config = FeedConfig {
                     url: parse_url(&url)?.into(),
@@ -203,16 +277,11 @@ impl Command {
                     .fetch(&config, &Default::default())
                     .await
                     .map_err(|e| CliError::Message(plain(&e.to_string())))?;
-                let (id, created) = db.subscribe(config, result).await?;
+                let (id, created) = db.subscribe(config, result, &source).await?;
                 added(&db, id, created, json, &[]).await
             }
             Self::Remove { id, yes } => {
-                let feed = match db.feed(id).await {
-                    Err(fft_core::storage::StorageError::Sql(
-                        rusqlite::Error::QueryReturnedNoRows,
-                    )) => return Err(CliError::Message(format!("unknown feed {id}"))),
-                    result => result?,
-                };
+                let feed = db.feed(id).await.map_err(|e| feed_error(Some(id), e))?;
                 if !yes {
                     if !interactive {
                         return Err(CliError::Message("confirm removal with --yes".into()));
@@ -255,7 +324,13 @@ fn choice(input: &str, urls: &[String]) -> Option<usize> {
     urls.iter().position(|url| url == selected.as_str())
 }
 
-async fn add_css(db: Storage, url: String, css: CssArgs, json: bool) -> Result<()> {
+async fn add_css(
+    db: Storage,
+    url: String,
+    css: CssArgs,
+    json: bool,
+    plugins: Plugins,
+) -> Result<()> {
     let config = FeedConfig::css(
         parse_url(&url)?,
         css.item.as_deref().expect("CSS mode"),
@@ -269,7 +344,8 @@ async fn add_css(db: Storage, url: String, css: CssArgs, json: bool) -> Result<(
     {
         return added(&db, id, false, json, &[]).await;
     }
-    let (result, warnings) = FeedSource::new(HttpClient::new()?)
+    let http = HttpClient::new()?;
+    let (result, warnings) = FeedSource::new(http.clone())
         .fetch_css(&config, &Default::default())
         .await
         .map_err(|e| CliError::Message(plain(&e.to_string())))?;
@@ -305,7 +381,8 @@ async fn add_css(db: Storage, url: String, css: CssArgs, json: bool) -> Result<(
         }
         return Ok(());
     }
-    let (id, created) = db.subscribe(config, result).await?;
+    let source = PluginSource::new(plugins, http, db.clone());
+    let (id, created) = db.subscribe(config, result, &source).await?;
     added(&db, id, created, json, &warnings).await
 }
 
@@ -347,9 +424,12 @@ async fn add(
     select: Option<String>,
     interactive: bool,
     json: bool,
+    plugins: Plugins,
 ) -> Result<()> {
     let config = FeedConfig::builtin(parse_url(&url)?.into());
-    let mut feeds = discover(&db, HttpClient::new()?, config).await?;
+    let http = HttpClient::new()?;
+    let source = PluginSource::new(plugins, http.clone(), db.clone());
+    let mut feeds = discover(&db, http, config).await?;
     if feeds.is_empty() {
         return Err(CliError::Message("no feeds found".into()));
     }
@@ -394,7 +474,7 @@ async fn add(
         .result
         .map_err(|e| CliError::Message(format!("{}: {e}", candidate.config.url)))?;
     let (id, created) = db
-        .subscribe_discovered(candidate.config, result, None)
+        .subscribe_discovered(candidate.config, result, None, Some(&source))
         .await?;
     added(&db, id, created, json, &[]).await
 }
