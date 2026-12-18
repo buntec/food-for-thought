@@ -422,3 +422,18 @@ async fn shutdown_waits_for_completed_fetch_queued_on_writer() {
     assert_eq!(db.feed(id).await.unwrap().last_success_at, Some(10000));
     writer.await.unwrap();
 }
+
+#[tokio::test]
+async fn blocked_prefix_cannot_starve_later_due_feeds() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Storage::open(dir.path()).await.unwrap();
+    for i in 0..64 {
+        let id = add(&db, &i.to_string()).await;
+        // A directory in place of a lock file makes every open fail.
+        std::fs::create_dir(dir.path().join(format!("fetch-{id}.lock"))).unwrap();
+    }
+    let id = add(&db, "healthy").await;
+    let (mut s, mut requests) = scheduler(db.clone());
+    tick(&mut s, 100, Some(Ok(FetchResult::default())), &mut requests).await;
+    assert_eq!(db.feed(id).await.unwrap().last_success_at, Some(100));
+}

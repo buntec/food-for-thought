@@ -147,38 +147,52 @@ impl Scheduler {
     // One start per tick even after sleep. Look past busy feeds in the due index.
     async fn tick(&self, stop: &watch::Sender<()>) -> Result<(), StorageError> {
         let now = (self.now)();
-        let ids = self
-            .db
-            .read(move |db| {
-                db.prepare(
-                    "SELECT id FROM feeds WHERE next_fetch_at <= ? AND source='feed'
-                ORDER BY next_fetch_at,id LIMIT 64",
-                )?
-                .query_map([now], |row| row.get(0))?
-                .collect::<rusqlite::Result<Vec<i64>>>()
-            })
-            .await?;
         self.cooldowns
             .lock()
             .unwrap()
             .retain(|_, until| *until > Instant::now());
-        for id in ids {
-            if stop.is_closed() {
-                break;
-            }
-            if self.cooldowns.lock().unwrap().contains_key(&id) {
-                continue;
-            }
-            match self.attempt(id, Mode::Scheduled, stop.closed()).await {
-                Ok(Refresh::Skipped(_)) => continue,
-                Ok(_) => break,
-                Err(error) => {
-                    tracing::error!(id, %error, "feed refresh storage failure");
-                    self.cooldowns
-                        .lock()
-                        .unwrap()
-                        .insert(id, Instant::now() + Duration::from_secs(60));
+        // Page by the due index so even a whole page of locked or broken
+        // subscriptions cannot hide the rest. Never hold a reader over HTTP.
+        let mut cursor = (i64::MIN, 0_i64);
+        while !stop.is_closed() {
+            let page = self
+                .db
+                .read(move |db| {
+                    db.prepare(
+                        "SELECT next_fetch_at,id FROM feeds
+                     WHERE (next_fetch_at,id) > (?,?) AND next_fetch_at <= ? AND source='feed'
+                     ORDER BY next_fetch_at,id LIMIT 64",
+                    )?
+                    .query_map((cursor.0, cursor.1, now), |row| {
+                        Ok((row.get(0)?, row.get(1)?))
+                    })?
+                    .collect::<rusqlite::Result<Vec<(i64, i64)>>>()
+                })
+                .await?;
+            let Some(&last) = page.last() else { break };
+            cursor = last;
+            let more = page.len() == 64;
+            for (_, id) in page {
+                if stop.is_closed() {
+                    return Ok(());
                 }
+                if self.cooldowns.lock().unwrap().contains_key(&id) {
+                    continue;
+                }
+                match self.attempt(id, Mode::Scheduled, stop.closed()).await {
+                    Ok(Refresh::Skipped(_)) => continue,
+                    Ok(_) => return Ok(()),
+                    Err(error) => {
+                        tracing::error!(id, %error, "feed refresh storage failure");
+                        self.cooldowns
+                            .lock()
+                            .unwrap()
+                            .insert(id, Instant::now() + Duration::from_secs(60));
+                    }
+                }
+            }
+            if !more {
+                break;
             }
         }
         Ok(())
