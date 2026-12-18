@@ -16,6 +16,7 @@ ego-tree = "0.11"
 encoding_rs = "0.8"
 fastrand = "2"
 feed-rs = "2"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 httpdate = "1"
 mime = "0.3"
 mime_guess = "2"

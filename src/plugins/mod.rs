@@ -5,6 +5,7 @@ mod worker;
 pub use manifest::Manifest;
 pub use worker::run_worker;
 
+use futures_util::{StreamExt, stream};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -13,7 +14,7 @@ use std::path::{Path, PathBuf};
 const SOURCE_LIMIT: u64 = 256 * 1024;
 
 fn read_source(path: &Path) -> io::Result<String> {
-    if !path.symlink_metadata()?.is_file() {
+    if !path.metadata()?.is_file() {
         return Err(io::Error::other("expected a regular plugin file"));
     }
     let mut source = String::new();
@@ -36,7 +37,7 @@ fn files(directory: &Path) -> io::Result<Vec<PathBuf>> {
     for entry in entries {
         let entry = entry?;
         let path = entry.path();
-        if path.extension().is_some_and(|ext| ext == "lua") && entry.file_type()?.is_file() {
+        if path.extension().is_some_and(|ext| ext == "lua") && !entry.file_type()?.is_dir() {
             paths.push(path);
         }
     }
@@ -85,11 +86,11 @@ impl Plugins {
     pub async fn discover(&self) -> io::Result<Vec<Result<Manifest, PluginError>>> {
         let directory = self.directory.clone();
         let paths = tokio::task::spawn_blocking(move || files(&directory)).await??;
-        let mut results = Vec::new();
-        for path in paths {
-            results.push(self.evaluate(path, None).await);
-        }
-        Ok(results)
+        Ok(stream::iter(paths)
+            .map(|path| self.evaluate(path, None))
+            .buffered(worker::MAX_WORKERS)
+            .collect()
+            .await)
     }
 
     /// Check the declaration without calling a hook.

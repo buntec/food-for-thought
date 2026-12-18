@@ -46,19 +46,50 @@ async fn discovers_and_reloads() {
     assert!(p.load("../demo").await.is_err());
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn linked_plugins() {
+    use std::os::unix::fs::symlink;
+    let (root, p, dir) = setup();
+    fs::create_dir(&dir).unwrap();
+    let target = root.path().join("managed.lua");
+    fs::write(&target, plugin("")).unwrap();
+    symlink(&target, dir.join("demo.lua")).unwrap();
+    symlink(root.path().join("missing"), dir.join("broken.lua")).unwrap();
+    symlink(root.path(), dir.join("folder.lua")).unwrap();
+    let results = p.discover().await.unwrap();
+    assert_eq!(results.len(), 3);
+    assert_eq!(
+        results[0].as_ref().unwrap_err().path,
+        dir.join("broken.lua")
+    );
+    assert_eq!(results[1].as_ref().unwrap().name, "demo");
+    assert!(
+        results[2]
+            .as_ref()
+            .unwrap_err()
+            .to_string()
+            .contains("regular plugin file")
+    );
+    p.load("demo").await.unwrap();
+}
+
 #[tokio::test]
 async fn strict_manifest() {
     let (_root, p, dir) = setup();
     fs::create_dir(&dir).unwrap();
     for (fields, expected) in [
-        ("", "api_version"),
-        ("api_version=2", "api_version"),
-        ("api_version='1'", "api_version"),
+        ("", "missing api_version"),
+        (
+            "api_version=2,action=function() end",
+            "unsupported api_version 2 (this fft supports 1)",
+        ),
+        ("api_version='1'", "api_version must be a number"),
         ("api_version=1,name='other'", "name"),
         ("api_version=1,name='demo'", "fetch"),
         ("api_version=1,name='demo',fetch=true", "fetch"),
         ("api_version=1,name='demo',transform=4", "transform"),
-        ("unexpected=true", "unexpected"),
+        ("api_version=1,unexpected=true", "unexpected"),
     ] {
         fs::write(dir.join("demo.lua"), format!("return {{{fields}}}")).unwrap();
         let err = p.load("demo").await.unwrap_err().to_string();
@@ -90,32 +121,45 @@ async fn hostile_code() {
     let (_root, p, dir) = setup();
     fs::create_dir(&dir).unwrap();
     let path = dir.join("demo.lua");
-    for (code, expected) in [
-        (plugin("error('boom')"), "demo.lua:2"),
-        (plugin("require('./secret')"), "nil"),
-        (plugin("os.execute('false')"), "nil"),
-        (plugin("io.open('secret')"), "nil"),
-        (plugin("os.getenv('HOME')"), "nil"),
-        (plugin("string.find=nil"), "readonly"),
+    for (code, line, expected) in [
+        (plugin("error('boom')"), 2, "boom"),
+        (plugin("require('./secret')"), 2, "nil"),
+        (plugin("os.execute('false')"), 2, "nil"),
+        (plugin("io.open('secret')"), 2, "nil"),
+        (plugin("os.getenv('HOME')"), 2, "nil"),
+        (plugin("string.find=nil"), 2, "readonly"),
         (
             plugin("local t={} while true do table.insert(t,string.rep('a',65536)..#t) end"),
+            2,
             "memory",
         ),
-        ("return string.rep('x',32000000)".into(), "memory"),
-        ("while true do end".into(), "time limit"),
-        ("return {\n x = }".into(), "demo.lua:2"),
+        ("\nreturn string.rep('x',32000000)".into(), 2, "memory"),
+        (
+            plugin("while true do pcall(function() while true do end end) end"),
+            2,
+            "time limit",
+        ),
+        (
+            plugin("while true do pcall(string.rep, 'x', 32000000) end"),
+            2,
+            "time limit",
+        ),
+        ("\nwhile true do end".into(), 2, "time limit"),
+        ("return {\n x = }".into(), 2, "syntax error"),
         // Pathological pattern backtracking inside a single native call.
         (
             plugin("string.find(string.rep('a', 50000), 'a*a*a*a*a*a*b')"),
+            2,
             "time limit",
         ),
         // Plain substring search stays inside native memcmp without VM interrupts.
         (
-            "string.find(string.rep('a',4000000),string.rep('a',1000000)..'b',1,true)".into(),
+            "\n\n\nstring.find(string.rep('a',4000000),string.rep('a',1000000)..'b',1,true)".into(),
+            4,
             "worker time limit",
         ),
-        ("x".repeat(262145), "256 KiB"),
-        ("\x03bad".into(), "binary"),
+        ("x".repeat(262145), 1, "256 KiB"),
+        ("\x03bad".into(), 1, "binary"),
     ] {
         fs::write(&path, code).unwrap();
         let err = p
@@ -124,9 +168,20 @@ async fn hostile_code() {
             .unwrap_err()
             .to_string();
 
-        assert!(err.contains("demo.lua:") && err.contains(expected), "{err}");
+        assert!(
+            err.starts_with(&format!("{}:{line}:", path.display())) && err.contains(expected),
+            "{err}"
+        );
     }
-    fs::write(&path, plugin("assert(secret==nil) secret=42")).unwrap();
+    let recovery = plugin(
+        r#"
+        assert(secret == nil)
+        secret = 42
+        assert(not pcall(string.rep, 'x', 32000000))
+        assert(not xpcall(error, tostring, 'caught'))
+    "#,
+    );
+    fs::write(&path, recovery).unwrap();
     for _ in 0..2 {
         p.test_hook("demo", Hook::Fetch).await.unwrap();
     }
@@ -136,7 +191,8 @@ async fn hostile_code() {
 async fn loop_does_not_block_tokio() {
     let (_root, p, dir) = setup();
     fs::create_dir(&dir).unwrap();
-    fs::write(dir.join("demo.lua"), plugin("while true do end")).unwrap();
+    let path = dir.join("demo.lua");
+    fs::write(&path, plugin("while true do end")).unwrap();
     let start = Instant::now();
     let (result, elapsed) = tokio::join!(p.test_hook("demo", Hook::Fetch), async {
         tokio::time::sleep(Duration::from_millis(30)).await;
@@ -145,7 +201,7 @@ async fn loop_does_not_block_tokio() {
     assert!(elapsed < Duration::from_millis(400));
     let err = result.unwrap_err().to_string();
     assert!(
-        err.contains("time limit") && err.contains("demo.lua:2"),
+        err.contains("time limit") && err.starts_with(&format!("{}:2:", path.display())),
         "{err}"
     );
 }

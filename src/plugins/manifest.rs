@@ -63,6 +63,17 @@ fn hosts(value: Value) -> Result<Vec<String>> {
 
 impl Manifest {
     pub(super) fn parse(name: &str, table: &Table) -> Result<Self> {
+        match table.raw_get::<Value>("api_version")? {
+            Value::Integer(1) => (),
+            Value::Nil => return Err(Error::runtime("missing api_version (expected 1)")),
+            version @ (Value::Integer(_) | Value::Number(_)) => {
+                return Err(Error::runtime(format!(
+                    "unsupported api_version {} (this fft supports 1)",
+                    version.to_string()?
+                )));
+            }
+            _ => return Err(Error::runtime("api_version must be a number (expected 1)")),
+        }
         for pair in table.pairs::<Value, Value>() {
             let (key, _) = pair?;
             let key = key
@@ -76,11 +87,6 @@ impl Manifest {
                 let field = &key[..key.floor_char_boundary(80)];
                 return Err(Error::runtime(format!("unknown plugin field {field:?}")));
             }
-        }
-        if !matches!(table.raw_get::<Value>("api_version")?, Value::Integer(1)) {
-            return Err(Error::runtime(
-                "missing or unsupported api_version (expected number 1)",
-            ));
         }
         let declared = table.raw_get::<Value>("name")?;
         if !matches!(declared, Value::String(s) if s.as_bytes().as_ref() == name.as_bytes()) {

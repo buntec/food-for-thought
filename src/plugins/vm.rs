@@ -1,5 +1,7 @@
-use std::cell::Cell;
-use std::rc::Rc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 use std::time::{Duration, Instant};
 
 use mlua::{ChunkMode, Lua, LuaOptions, StdLib, Value, VmState};
@@ -9,11 +11,10 @@ use super::{Hook, Manifest};
 const HEAP: usize = 16 * 1024 * 1024;
 const TIME: Duration = Duration::from_millis(500);
 
-fn sandbox(line: Rc<Cell<usize>>) -> mlua::Result<Lua> {
+fn sandbox(line: Arc<AtomicUsize>, deadline: Instant) -> mlua::Result<Lua> {
     let libraries = StdLib::TABLE | StdLib::STRING | StdLib::MATH | StdLib::UTF8 | StdLib::BIT;
     let lua = Lua::new_with(libraries, LuaOptions::default())?;
     // mlua installs a filesystem-backed require even without the package library.
-    // Remove protected calls so a plugin can't swallow a resource error.
     for key in [
         "require",
         "loadstring",
@@ -21,17 +22,14 @@ fn sandbox(line: Rc<Cell<usize>>) -> mlua::Result<Lua> {
         "print",
         "getfenv",
         "setfenv",
-        "pcall",
-        "xpcall",
     ] {
         lua.globals().raw_set(key, Value::Nil)?;
     }
     lua.sandbox(true)?;
     lua.set_memory_limit(HEAP)?;
-    let deadline = Instant::now() + TIME;
     lua.set_interrupt(move |lua| {
         if let Some(n) = lua.inspect_stack(0, |frame| frame.current_line()).flatten() {
-            line.set(n);
+            line.store(n, Ordering::Relaxed);
         }
         if Instant::now() >= deadline {
             return Err(mlua::Error::runtime("plugin time limit exceeded"));
@@ -41,12 +39,15 @@ fn sandbox(line: Rc<Cell<usize>>) -> mlua::Result<Lua> {
     Ok(lua)
 }
 
-// The parent enforces a separate wall deadline, including compilation and
-// native library calls where the VM cannot run an interrupt.
-pub(super) fn execute(name: &str, source: &str, hook: Option<Hook>) -> Result<Manifest, String> {
-    let line = Rc::new(Cell::new(1));
+pub(super) fn execute(
+    name: &str,
+    source: &str,
+    hook: Option<Hook>,
+    line: Arc<AtomicUsize>,
+) -> Result<Manifest, String> {
+    let deadline = Instant::now() + TIME;
     let run = || -> mlua::Result<Manifest> {
-        let lua = sandbox(line.clone())?;
+        let lua = sandbox(line.clone(), deadline)?;
         let value = lua
             .load(source)
             .set_name(format!("@{name}.lua"))
@@ -68,7 +69,15 @@ pub(super) fn execute(name: &str, source: &str, hook: Option<Hook>) -> Result<Ma
         }
         Ok(manifest)
     };
-    run().map_err(|error| {
+    let result = run();
+    // Protected calls can catch an interrupt or replace its error object.
+    if Instant::now() >= deadline {
+        return Err(format!(
+            "{}: plugin time limit exceeded",
+            line.load(Ordering::Relaxed)
+        ));
+    }
+    result.map_err(|error| {
         let mut message = match error {
             mlua::Error::MemoryError(_) => "plugin memory limit exceeded".to_owned(),
             _ => error.to_string(),
@@ -79,7 +88,7 @@ pub(super) fn execute(name: &str, source: &str, hook: Option<Hook>) -> Result<Ma
             .split_once(&format!("{name}.lua:"))
             .and_then(|(_, rest)| rest.split_once(':'))
             .and_then(|(number, _)| number.parse::<usize>().ok())
-            .unwrap_or(line.get());
+            .unwrap_or(line.load(Ordering::Relaxed));
         format!("{location}: {message}")
     })
 }
@@ -90,14 +99,15 @@ mod tests {
 
     #[test]
     fn restricted_globals() {
-        let lua = sandbox(Rc::new(Cell::new(1))).unwrap();
+        let lua = sandbox(Arc::new(AtomicUsize::new(1)), Instant::now() + TIME).unwrap();
         lua.load(
             r#"
             assert(io == nil and os == nil and debug == nil and package == nil)
             assert(require == nil and dofile == nil and loadfile == nil and loadstring == nil)
             assert(_G.require == nil and getfenv == nil and setfenv == nil)
             assert(print == nil and collectgarbage == nil and coroutine == nil)
-            assert(pcall == nil and xpcall == nil)
+            assert(not pcall(error, "caught"))
+            assert(not xpcall(error, tostring, "caught"))
             assert(table.isfrozen(string))
         "#,
         )

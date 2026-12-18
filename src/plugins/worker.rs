@@ -2,6 +2,11 @@
 use std::io::{self, Read};
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+    mpsc,
+};
 use std::time::Duration;
 
 use tokio::io::AsyncWriteExt;
@@ -11,7 +16,8 @@ use tokio::sync::Semaphore;
 use super::{Hook, Manifest, SOURCE_LIMIT, vm};
 
 // Bound aggregate VM memory across concurrent refreshes.
-static SLOTS: Semaphore = Semaphore::const_new(4);
+pub(super) const MAX_WORKERS: usize = 4;
+static SLOTS: Semaphore = Semaphore::const_new(MAX_WORKERS);
 
 pub(super) async fn evaluate(
     executable: &Path,
@@ -38,7 +44,7 @@ pub(super) async fn evaluate(
     };
     let output = tokio::time::timeout(Duration::from_secs(2), run)
         .await
-        .map_err(|_| "1: plugin worker time limit exceeded".to_owned())?
+        .map_err(|_| "?: plugin worker unresponsive (time limit exceeded)".to_owned())?
         .map_err(|e| format!("1: plugin worker: {e}"))?;
     if !output.status.success() {
         return Err(format!("1: plugin worker stopped ({})", output.status));
@@ -56,6 +62,27 @@ pub fn run_worker(name: &str, hook: Option<Hook>) -> io::Result<()> {
     if source.len() as u64 > SOURCE_LIMIT {
         return Err(io::Error::other("plugin too large"));
     }
-    serde_json::to_writer(io::stdout(), &vm::execute(name, &source, hook))?;
+    // Keep the worker main thread as watchdog and sole protocol writer.
+    // Returning from main terminates even a detached, stuck native call.
+    let line = Arc::new(AtomicUsize::new(1));
+    let observed = line.clone();
+    let name = name.to_owned();
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || {
+            let _ = tx.send(vm::execute(&name, &source, hook, observed));
+        })?;
+    let result = match rx.recv_timeout(Duration::from_millis(1500)) {
+        Ok(result) => result,
+        Err(reason) => {
+            let detail = match reason {
+                mpsc::RecvTimeoutError::Timeout => "plugin worker time limit exceeded",
+                mpsc::RecvTimeoutError::Disconnected => "plugin VM stopped unexpectedly",
+            };
+            Err(format!("{}: {detail}", line.load(Ordering::Relaxed)))
+        }
+    };
+    serde_json::to_writer(io::stdout(), &result)?;
     Ok(())
 }

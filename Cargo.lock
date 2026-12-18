@@ -627,6 +627,7 @@ dependencies = [
  "fastrand",
  "feed-rs",
  "flate2",
+ "futures-util",
  "httpdate",
  "mime",
  "mime_guess",
