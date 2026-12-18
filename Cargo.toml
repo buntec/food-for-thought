@@ -12,12 +12,20 @@ name = "fft_core"
 axum = "0.8"
 clap = { version = "4", features = ["derive", "env"] }
 dirs = "7"
+ego-tree = "0.11"
+encoding_rs = "0.8"
+feed-rs = "2"
+httpdate = "1"
+mime = "0.3"
 mime_guess = "2"
 percent-encoding = "2"
+quick-xml = "0.41"
+reqwest = { version = "0.13", features = ["gzip", "brotli", "deflate"] }
 rusqlite = { version = "0.43", features = ["bundled", "backup", "hooks"] }
 rust-embed = { version = "8", features = ["debug-embed"] }
+scraper = "0.29"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["arbitrary_precision"] }
 sha2 = "0.11"
 tempfile = "3"
 thiserror = "2"
@@ -27,5 +35,6 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["json"] }
 
 [dev-dependencies]
+flate2 = "1"
 tokio = { version = "1", features = ["process", "io-util"] }
 tower = { version = "0.5", features = ["util"] }

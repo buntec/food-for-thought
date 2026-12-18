@@ -1,0 +1,439 @@
+use super::{Entry, FeedConfig, FeedDetails, FetchFuture, FetchResult, FetchState, Source};
+use crate::http::{HttpClient, HttpError, Response};
+use encoding_rs::Encoding;
+use feed_rs::{
+    model::{FeedType, Link, Person, Text},
+    parser,
+};
+use quick_xml::{Reader, events::Event};
+use reqwest::{StatusCode, Url, header::*};
+use std::{
+    borrow::Cow,
+    time::{Duration, SystemTime},
+};
+
+#[derive(Clone)]
+pub struct FeedSource {
+    http: HttpClient,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum TemporaryError {
+    #[error(transparent)]
+    Transport(#[from] HttpError),
+    #[error("temporary HTTP failure: {0}")]
+    Status(StatusCode),
+    #[error("feed parser failed: {0}")]
+    Parser(#[from] tokio::task::JoinError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum FetchError {
+    #[error(transparent)]
+    Temporary(#[from] TemporaryError),
+    #[error("rate limited: {status}")]
+    RateLimited {
+        status: StatusCode,
+        retry_after: Option<Duration>,
+    },
+    #[error("feed gone: {0}")]
+    Gone(StatusCode),
+    #[error("response is not a valid feed")]
+    NotFeed,
+}
+
+impl Source for FeedSource {
+    type Error = FetchError;
+    fn fetch<'a>(
+        &'a self,
+        config: &'a FeedConfig,
+        state: &'a FetchState,
+    ) -> FetchFuture<'a, Self::Error> {
+        Box::pin(self.load(&config.url, state))
+    }
+}
+
+impl FeedSource {
+    pub fn new(http: HttpClient) -> Self {
+        Self { http }
+    }
+
+    async fn load(&self, url: &str, old: &FetchState) -> Result<FetchResult, FetchError> {
+        let mut target = Url::parse(old.source_state["validator_url"].as_str().unwrap_or(url))
+            .map_err(|_| TemporaryError::Transport(HttpError::InvalidUrl))?;
+        target.set_fragment(None);
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            (IF_NONE_MATCH, &old.etag),
+            (IF_MODIFIED_SINCE, &old.last_modified),
+        ] {
+            if let Some(value) = value.as_ref().and_then(|v| HeaderValue::from_str(v).ok()) {
+                headers.insert(name, value);
+            }
+        }
+        let conditional = !headers.is_empty();
+        let response = self
+            .http
+            .get(url, Some((&target, headers)))
+            .await
+            .map_err(TemporaryError::from)?;
+        let status = response.status;
+        let unchanged = status == StatusCode::NOT_MODIFIED && conditional && response.url == target;
+        let header = |name| response.headers.get(name).and_then(|v| v.to_str().ok());
+        match (status, header(RETRY_AFTER)) {
+            (StatusCode::NOT_MODIFIED, _) if unchanged => (),
+            (StatusCode::OK, _) => (),
+            (StatusCode::GONE, _) => return Err(FetchError::Gone(status)),
+            (StatusCode::TOO_MANY_REQUESTS, _) | (StatusCode::SERVICE_UNAVAILABLE, Some(_)) => {
+                return Err(FetchError::RateLimited {
+                    status,
+                    retry_after: header(RETRY_AFTER).and_then(retry_after),
+                });
+            }
+            _ => return Err(TemporaryError::Status(status).into()),
+        }
+        let mut state = if unchanged {
+            old.clone()
+        } else {
+            FetchState::default()
+        };
+        if let Some(value) = header(ETAG) {
+            state.etag = Some(value.into());
+        }
+        if let Some(value) = header(LAST_MODIFIED) {
+            state.last_modified = Some(value.into());
+        }
+        if state.etag.is_some() || state.last_modified.is_some() {
+            state.source_state = serde_json::json!({"validator_url":response.url.as_str()});
+        }
+        let mut result = FetchResult {
+            state,
+            permanent_url: response.permanent_url.clone().map(Into::into),
+            ..Default::default()
+        };
+        if !unchanged {
+            let (details, entries) = tokio::task::spawn_blocking(move || parse(response))
+                .await
+                .map_err(TemporaryError::from)??;
+            result.details = Some(details);
+            result.entries = entries;
+        }
+        Ok(result)
+    }
+}
+
+fn retry_after(value: &str) -> Option<Duration> {
+    if let Ok(seconds) = value.parse() {
+        return Some(Duration::from_secs(seconds));
+    }
+    Some(
+        httpdate::parse_http_date(value)
+            .ok()?
+            .duration_since(SystemTime::now())
+            .unwrap_or_default(),
+    )
+}
+
+// Decode once. In particular, a stale XML declaration must not override a BOM
+// or cause feed-rs to decode the resulting UTF-8 a second time.
+fn decode(response: &Response) -> Cow<'_, str> {
+    let bytes = response.body.trim_ascii_start();
+    let encoding = Encoding::for_bom(bytes)
+        .map(|(encoding, _)| encoding)
+        .or_else(|| declared_encoding(bytes))
+        .or_else(|| {
+            let mime = response
+                .headers
+                .get(CONTENT_TYPE)?
+                .to_str()
+                .ok()?
+                .parse::<mime::Mime>()
+                .ok()?;
+            Encoding::for_label(mime.get_param(mime::CHARSET)?.as_str().as_bytes())
+        })
+        .unwrap_or(encoding_rs::UTF_8);
+    encoding.decode(bytes).0
+}
+
+fn declared_encoding(bytes: &[u8]) -> Option<&'static Encoding> {
+    if !bytes.starts_with(b"<?xml") {
+        return None;
+    }
+    let Event::Decl(decl) = Reader::from_reader(bytes).read_event().ok()? else {
+        return None;
+    };
+    let encoding = Encoding::for_label(&decl.encoding()?.ok()?)?;
+    // An ASCII-readable declaration cannot itself be UTF-16.
+    if encoding == encoding_rs::UTF_16LE || encoding == encoding_rs::UTF_16BE {
+        Some(encoding_rs::UTF_8)
+    } else {
+        Some(encoding)
+    }
+}
+
+fn without_declaration(text: &str) -> &str {
+    let text = text.trim_start();
+    if text
+        .strip_prefix("<?xml")
+        .is_some_and(|s| s.starts_with(char::is_whitespace))
+        && let Some((_, rest)) = text.split_once("?>")
+    {
+        return rest.trim_start();
+    }
+    text
+}
+
+// feed-rs can accept EOF inside an item. Don't commit validators for a partial feed.
+fn check_xml(bytes: &[u8]) -> Result<(), FetchError> {
+    let mut reader = Reader::from_reader(bytes);
+    let mut depth = 0usize;
+    let mut roots = 0;
+    loop {
+        match reader.read_event().map_err(|_| FetchError::NotFeed)? {
+            Event::Start(_) => {
+                if depth == 0 {
+                    roots += 1;
+                }
+                depth += 1;
+                if depth > 256 {
+                    return Err(FetchError::NotFeed);
+                }
+            }
+            Event::Empty(_) if depth == 0 => roots += 1,
+            Event::End(_) => depth = depth.checked_sub(1).ok_or(FetchError::NotFeed)?,
+            Event::Text(t) if depth == 0 && !t.trim_ascii().is_empty() => {
+                return Err(FetchError::NotFeed);
+            }
+            Event::CData(_) | Event::GeneralRef(_) if depth == 0 => {
+                return Err(FetchError::NotFeed);
+            }
+            Event::Eof if depth == 0 && roots == 1 => return Ok(()),
+            Event::Eof => return Err(FetchError::NotFeed),
+            _ => (),
+        }
+    }
+}
+
+fn parse(response: Response) -> Result<(FeedDetails, Vec<Entry>), FetchError> {
+    let decoded = decode(&response);
+    let text = without_declaration(&decoded);
+    let base = &response.url;
+    let parser = parser::Builder::new()
+        .base_uri(Some(base.as_str()))
+        .id_generator(|_, _, _| String::new())
+        .sanitize_content(false)
+        .build();
+    let (feed, site_url) = match text.as_bytes().first() {
+        Some(b'<') => {
+            check_xml(text.as_bytes())?;
+            let feed = parser
+                .parse(text.as_bytes())
+                .map_err(|_| FetchError::NotFeed)?;
+            // feed-rs dispatches by local root name alone. An unrelated RDF
+            // document or foreign <feed> can produce a completely empty model.
+            if feed.entries.is_empty()
+                && feed.title.is_none()
+                && feed.links.is_empty()
+                && feed.id.is_empty()
+            {
+                return Err(FetchError::NotFeed);
+            }
+            let site = link(base, &feed.links, false);
+            (feed, site)
+        }
+        Some(b'{') => {
+            let (bytes, site) = normalize_json(text, base)?;
+            (
+                parser
+                    .parse(bytes.as_slice())
+                    .map_err(|_| FetchError::NotFeed)?,
+                site,
+            )
+        }
+        _ => return Err(FetchError::NotFeed),
+    };
+    let format = &feed.feed_type;
+    let details = FeedDetails {
+        title: title(format, feed.title),
+        site_url,
+    };
+    let feed_author = authors(format, &feed.authors);
+    let entries = feed
+        .entries
+        .into_iter()
+        .map(|entry| {
+            let url = link(base, &entry.links, *format == FeedType::JSON).or_else(|| {
+                // feed-rs discards isPermaLink. Restrict the fallback to web URLs.
+                if !matches!(format, FeedType::RSS0 | FeedType::RSS2) {
+                    return None;
+                }
+                let url = Url::parse(entry.id.trim()).ok()?;
+                matches!(url.scheme(), "http" | "https").then(|| url.into())
+            });
+            let content = entry
+                .content
+                .and_then(|c| body(format, c.body?, c.content_type.as_str()))
+                .or_else(|| {
+                    entry
+                        .summary
+                        .and_then(|s| body(format, s.content, s.content_type.as_str()))
+                });
+            Entry {
+                source_id: nonempty(&entry.id),
+                url,
+                title: title(format, entry.title),
+                author: authors(format, &entry.authors).or_else(|| feed_author.clone()),
+                published_at: entry.published.map(|d| d.timestamp()),
+                updated_at: entry.updated.map(|d| d.timestamp()),
+                content,
+            }
+        })
+        .collect();
+    Ok((details, entries))
+}
+
+fn normalize_json(text: &str, base: &Url) -> Result<(Vec<u8>, Option<String>), FetchError> {
+    let mut json: serde_json::Value =
+        serde_json::from_str(text).map_err(|_| FetchError::NotFeed)?;
+    // feed-rs combines home_page_url and feed_url into unlabelled links.
+    let site = json["home_page_url"]
+        .as_str()
+        .and_then(|s| resolve(base, s));
+    for item in json["items"].as_array_mut().ok_or(FetchError::NotFeed)? {
+        if let Some(id) = item.get_mut("id")
+            && !id.is_string()
+            && !id.is_null()
+        {
+            *id = serde_json::Value::String(id.to_string());
+        }
+        // Let feed-rs prefer content_text over summary when HTML is blank.
+        if item["content_html"]
+            .as_str()
+            .is_some_and(|s| s.trim().is_empty())
+        {
+            item["content_html"] = serde_json::Value::Null;
+        }
+    }
+    let bytes = serde_json::to_vec(&json).map_err(|_| FetchError::NotFeed)?;
+    Ok((bytes, site))
+}
+
+fn authors(format: &FeedType, people: &[Person]) -> Option<String> {
+    let mut names = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for person in people {
+        let name = match (format, person.name.trim(), person.email.as_deref()) {
+            (FeedType::RSS0 | FeedType::RSS2, "author", Some(raw)) => {
+                let raw = raw.trim();
+                raw.strip_suffix(')')
+                    .and_then(|s| s.split_once('('))
+                    .map(|(_, name)| name.trim())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or(raw)
+            }
+            (FeedType::Atom, "unknown", email) => email.unwrap_or_default().trim(),
+            (_, name, _) => name,
+        };
+        if !name.is_empty() && seen.insert(name) {
+            names.push(name);
+        }
+    }
+    (!names.is_empty()).then(|| names.join(", "))
+}
+
+fn body(format: &FeedType, content: String, mime: &str) -> Option<String> {
+    if content.trim().is_empty() {
+        return None;
+    }
+    if matches!(format, FeedType::JSON | FeedType::Atom)
+        && mime
+            .split(';')
+            .next()
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("text/plain"))
+    {
+        return Some(
+            content
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+                .replace("\r\n", "\n")
+                .replace(['\r', '\n'], "<br>"),
+        );
+    }
+    Some(content)
+}
+
+fn resolve(base: &Url, href: &str) -> Option<String> {
+    let href = href.trim();
+    if href.is_empty() {
+        return None;
+    }
+    let url = base.join(href).ok()?;
+    matches!(url.scheme(), "http" | "https").then(|| url.into())
+}
+
+fn link(base: &Url, links: &[Link], json: bool) -> Option<String> {
+    let mut fallback = None;
+    for link in links {
+        if !matches!(link.rel.as_deref(), None | Some("alternate")) {
+            continue;
+        }
+        let Some(url) = resolve(base, &link.href) else {
+            continue;
+        };
+        // JSON Feed attachments have a media type but no relation.
+        let Some(media_type) = &link.media_type else {
+            return Some(url);
+        };
+        if json {
+            continue;
+        }
+        if media_type
+            .parse::<mime::Mime>()
+            .is_ok_and(|mime| matches!(mime.essence_str(), "text/html" | "application/xhtml+xml"))
+        {
+            return Some(url);
+        }
+        // Keep a PDF or other representation when there is no web page.
+        fallback.get_or_insert(url);
+    }
+    fallback
+}
+
+fn nonempty(s: &str) -> Option<String> {
+    let s = s.trim();
+    (!s.is_empty()).then(|| s.to_owned())
+}
+
+fn title(format: &FeedType, text: Option<Text>) -> Option<String> {
+    use ego_tree::iter::Edge;
+    use scraper::Node;
+    let text = text?;
+    let raw = text.content;
+    if *format == FeedType::JSON
+        || (*format == FeedType::Atom && text.content_type.as_str() != "text/html")
+    {
+        return nonempty(&raw);
+    }
+    let fragment = scraper::Html::parse_fragment(&raw);
+    let mut visible = String::new();
+    let mut hidden = false;
+    for edge in fragment.root_element().traverse() {
+        let node = match edge {
+            Edge::Open(node) | Edge::Close(node) => node,
+        };
+        match node.value() {
+            Node::Element(element) => match element.name() {
+                "script" | "style" => hidden = matches!(edge, Edge::Open(_)),
+                "br" | "hr" | "div" | "p" | "li" | "ul" | "ol" | "blockquote" | "pre" | "h1"
+                | "h2" | "h3" | "h4" | "h5" | "h6" | "section" | "article" | "address"
+                | "aside" | "header" | "footer" | "main" | "nav" | "figure" | "figcaption"
+                | "dl" | "dt" | "dd" | "table" | "tr" | "td" | "th" => visible.push(' '),
+                _ => (),
+            },
+            Node::Text(t) if !hidden && matches!(edge, Edge::Open(_)) => visible.push_str(t),
+            _ => (),
+        }
+    }
+    nonempty(&visible.split_whitespace().collect::<Vec<_>>().join(" "))
+}
