@@ -1,0 +1,206 @@
+//! Feed ingestion. All dates are Unix seconds.
+mod identity;
+#[cfg(test)]
+mod tests;
+
+use crate::storage::{Storage, StorageError};
+use rusqlite::{Row, params};
+use serde_json::Value;
+use std::pin::Pin;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FeedConfig {
+    pub url: String,
+    pub source: String,
+    pub config: Value,
+}
+
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct FetchState {
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub source_state: Value,
+}
+
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct FeedDetails {
+    pub title: Option<String>,
+    pub site_url: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct Feed {
+    pub id: i64,
+    pub config: FeedConfig,
+    pub folder_id: Option<i64>,
+    pub details: FeedDetails,
+    pub state: FetchState,
+    pub next_fetch_at: Option<i64>,
+    pub last_success_at: Option<i64>,
+    pub error_count: i64,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Entry {
+    /// Only an explicit publisher ID. Leave missing IDs to the host.
+    pub source_id: Option<String>,
+    pub url: Option<String>,
+    pub title: Option<String>,
+    pub author: Option<String>,
+    pub published_at: Option<i64>,
+    pub updated_at: Option<i64>,
+    /// Original, potentially unsafe HTML.
+    pub content: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct FetchResult {
+    pub entries: Vec<Entry>,
+    /// None preserves the previous details (e.g. HTTP 304).
+    pub details: Option<FeedDetails>,
+    pub permanent_url: Option<String>,
+    /// Complete replacement, including any validators to retain.
+    pub state: FetchState,
+}
+
+pub type FetchFuture<'a, E> = Pin<Box<dyn Future<Output = Result<FetchResult, E>> + Send + 'a>>;
+
+/// Host adapters own their HTTP client or plugin runtime. Fetch outside the writer.
+pub trait Source: Send + Sync {
+    type Error;
+    fn fetch<'a>(
+        &'a self,
+        config: &'a FeedConfig,
+        state: &'a FetchState,
+    ) -> FetchFuture<'a, Self::Error>;
+}
+
+fn json(row: &Row<'_>, name: &str) -> rusqlite::Result<Value> {
+    let index = row.as_ref().column_index(name)?;
+    serde_json::from_str(&row.get::<_, String>(index)?).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(index, rusqlite::types::Type::Text, Box::new(e))
+    })
+}
+
+fn feed(row: &Row<'_>) -> rusqlite::Result<Feed> {
+    Ok(Feed {
+        id: row.get("id")?,
+        folder_id: row.get("folder_id")?,
+        config: FeedConfig {
+            url: row.get("url")?,
+            source: row.get("source")?,
+            config: json(row, "config")?,
+        },
+        details: FeedDetails {
+            title: row.get("title")?,
+            site_url: row.get("site_url")?,
+        },
+        state: FetchState {
+            etag: row.get("etag")?,
+            last_modified: row.get("last_modified")?,
+            source_state: json(row, "source_state")?,
+        },
+        next_fetch_at: row.get("next_fetch_at")?,
+        last_success_at: row.get("last_success_at")?,
+        error_count: row.get("error_count")?,
+        last_error: row.get("last_error")?,
+    })
+}
+
+impl Storage {
+    pub async fn ensure_folder(&self, name: String) -> Result<i64, StorageError> {
+        self.write(move |db| {
+            db.query_row(
+                "INSERT INTO folders(name) VALUES(trim(?))
+                ON CONFLICT(name) DO UPDATE SET name=excluded.name RETURNING id",
+                [name],
+                |row| row.get(0),
+            )
+        })
+        .await
+    }
+
+    pub async fn add_feed(
+        &self,
+        config: FeedConfig,
+        folder: Option<i64>,
+    ) -> Result<i64, StorageError> {
+        self.write(move |db| {
+            db.query_row(
+                "INSERT INTO feeds(url,source,config,folder_id) VALUES(?,?,?,?) RETURNING id",
+                params![config.url, config.source, config.config.to_string(), folder],
+                |row| row.get(0),
+            )
+        })
+        .await
+    }
+
+    pub async fn feeds(&self) -> Result<Vec<Feed>, StorageError> {
+        self.read(|db| {
+            db.prepare("SELECT * FROM feeds ORDER BY id")?
+                .query_map([], feed)?
+                .collect()
+        })
+        .await
+    }
+
+    pub async fn feed(&self, id: i64) -> Result<Feed, StorageError> {
+        self.read(move |db| db.query_row("SELECT * FROM feeds WHERE id=?", [id], feed))
+            .await
+    }
+
+    pub async fn remove_feed(&self, id: i64) -> Result<bool, StorageError> {
+        self.write(move |db| Ok(db.execute("DELETE FROM feeds WHERE id=?", [id])? != 0))
+            .await
+    }
+
+    /// None leaves the corresponding flag alone.
+    pub async fn set_entry_state(
+        &self,
+        id: i64,
+        read: Option<bool>,
+        starred: Option<bool>,
+    ) -> Result<(), StorageError> {
+        self.write(move |db| {
+            let changed = db.execute("UPDATE entry_state SET
+                read_at=CASE ?1 WHEN 1 THEN coalesce(read_at,unixepoch()) WHEN 0 THEN NULL ELSE read_at END,
+                starred_at=CASE ?2 WHEN 1 THEN coalesce(starred_at,unixepoch()) WHEN 0 THEN NULL ELSE starred_at END
+                WHERE entry_id=?3", params![read,starred,id])?;
+            if changed == 0 {return Err(rusqlite::Error::QueryReturnedNoRows);}
+            Ok(())
+        }).await
+    }
+
+    /// Returns the number of newly inserted articles.
+    pub async fn store_fetch(&self, id: i64, result: FetchResult) -> Result<usize, StorageError> {
+        self.write(move |db| {
+            let tx = db.transaction()?;
+            let state = result.state;
+            let n = tx.execute(
+                "UPDATE feeds SET url=coalesce(?,url), etag=?, last_modified=?, source_state=?,
+                last_success_at=unixepoch(), error_count=0, last_error=NULL WHERE id=?",
+                params![
+                    result.permanent_url,
+                    state.etag,
+                    state.last_modified,
+                    state.source_state.to_string(),
+                    id
+                ],
+            )?;
+            if n == 0 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+            if let Some(details) = result.details {
+                tx.execute(
+                    "UPDATE feeds SET title=?,site_url=? WHERE id=?",
+                    params![details.title, details.site_url, id],
+                )?;
+            }
+            let added = identity::store(&tx, id, &result.entries)?;
+            tx.commit()?;
+            Ok(added)
+        })
+        .await
+    }
+}

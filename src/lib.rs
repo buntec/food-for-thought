@@ -106,5 +106,6 @@ pub fn init_server_logging(
         .try_init()
 }
 
+pub mod feeds;
 pub mod server;
 pub mod storage;
