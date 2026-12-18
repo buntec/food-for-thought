@@ -193,6 +193,12 @@ mod tests {
             body.next().await.unwrap().unwrap(),
             "data: {\"type\":\"feeds\"}\n\n"
         );
+        tokio::time::pause();
+        assert_eq!(
+            body.next().await.unwrap().unwrap(),
+            "event: ping\ndata: 1\n\n"
+        );
+        tokio::time::resume();
         stop.send(()).unwrap();
         assert!(body.next().await.is_none());
     }
