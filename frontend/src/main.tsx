@@ -1,10 +1,15 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
+import { Theme } from '@astryxdesign/core/theme'
+import '@astryxdesign/core/reset.css'
+import '@astryxdesign/core/astryx.css'
+import { defaultThemeSlug, themes } from './astryx-themes'
 import { App } from './App'
-import './style.css'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    <Theme theme={themes[defaultThemeSlug]}>
+      <App />
+    </Theme>
   </StrictMode>,
 )

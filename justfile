@@ -89,6 +89,7 @@ lint: _frontend-deps
 
 # Check the release build, with the frontend embedded
 check-release: build-frontend
+    cd frontend && npx astryx doctor --built dist
     cargo clippy --locked --release --all-targets -- -D warnings
     cargo test --locked --release --lib
 
