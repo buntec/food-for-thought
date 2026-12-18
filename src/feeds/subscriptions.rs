@@ -42,11 +42,13 @@ pub(super) fn existing(
     config: &FeedConfig,
     target: Option<&str>,
 ) -> rusqlite::Result<Option<i64>> {
+    // SQLite can otherwise start from every feed of this source for each
+    // import row. CROSS JOIN keeps the indexed URL lookup first.
     db.query_row(
         "SELECT id, 0 AS historical FROM feeds
          WHERE source=?1 AND config=?2 AND url IN (?3,?4)
          UNION ALL
-         SELECT f.id, 1 FROM feed_urls u JOIN feeds f ON f.id=u.feed_id
+         SELECT f.id, 1 FROM feed_urls u CROSS JOIN feeds f ON f.id=u.feed_id
          WHERE f.source=?1 AND f.config=?2 AND u.url IN (?3,?4)
          ORDER BY historical, id LIMIT 1",
         params![config.source, config.config.to_string(), config.url, target],
