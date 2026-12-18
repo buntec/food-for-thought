@@ -1,3 +1,4 @@
+use super::builtin::Document;
 use super::{FeedConfig, FeedSource, FetchError, FetchResult, Source, TemporaryError};
 use crate::http::HttpClient;
 use quick_xml::{Reader, events::Event};
@@ -152,24 +153,16 @@ fn feed_document(body: &str) -> bool {
 
 /// Try a feed first, then advertised links in document order, then conventional paths.
 pub async fn discover(http: HttpClient, config: FeedConfig) -> Result<Vec<Candidate>, FetchError> {
-    let source = FeedSource::new(http.clone());
-    match source.fetch(&config, &Default::default()).await {
-        Ok(result) => {
+    let source = FeedSource::new(http);
+    let page = match source.load(&config.url, &Default::default()).await? {
+        Document::Feed(result) => {
             return Ok(vec![Candidate {
                 config,
                 result: Ok(result),
             }]);
         }
-        Err(FetchError::NotFeed) => (),
-        Err(e) => return Err(e),
-    }
-    let page = http
-        .get(&config.url, None)
-        .await
-        .map_err(TemporaryError::from)?;
-    if !page.status.is_success() {
-        return Err(TemporaryError::Status(page.status).into());
-    }
+        Document::Other(page) => page,
+    };
     let body = super::builtin::decode(&page);
     if feed_document(&body) {
         return Err(FetchError::NotFeed);

@@ -42,6 +42,12 @@ pub enum FetchError {
     NotFeed,
 }
 
+/// Keep the original response available to site discovery when parsing fails.
+pub(super) enum Document {
+    Feed(FetchResult),
+    Other(Response),
+}
+
 impl Source for FeedSource {
     type Error = FetchError;
     fn fetch<'a>(
@@ -49,7 +55,12 @@ impl Source for FeedSource {
         config: &'a FeedConfig,
         state: &'a FetchState,
     ) -> FetchFuture<'a, Self::Error> {
-        Box::pin(self.load(&config.url, state))
+        Box::pin(async move {
+            match self.load(&config.url, state).await? {
+                Document::Feed(result) => Ok(result),
+                Document::Other(_) => Err(FetchError::NotFeed),
+            }
+        })
     }
 }
 
@@ -58,7 +69,7 @@ impl FeedSource {
         Self { http }
     }
 
-    async fn load(&self, url: &str, old: &FetchState) -> Result<FetchResult, FetchError> {
+    pub(super) async fn load(&self, url: &str, old: &FetchState) -> Result<Document, FetchError> {
         let mut target = Url::parse(old.source_state["validator_url"].as_str().unwrap_or(url))
             .map_err(|_| TemporaryError::Transport(HttpError::InvalidUrl))?;
         target.set_fragment(None);
@@ -111,14 +122,20 @@ impl FeedSource {
             permanent_url: response.permanent_url.clone().map(Into::into),
             ..Default::default()
         };
-        if !unchanged {
-            let (details, entries) = tokio::task::spawn_blocking(move || parse(response))
-                .await
-                .map_err(TemporaryError::from)??;
-            result.details = Some(details);
-            result.entries = entries;
+        if unchanged {
+            return Ok(Document::Feed(result));
         }
-        Ok(result)
+        tokio::task::spawn_blocking(move || match parse(&response) {
+            Ok((details, entries)) => {
+                result.details = Some(details);
+                result.entries = entries;
+                Ok(Document::Feed(result))
+            }
+            Err(FetchError::NotFeed) => Ok(Document::Other(response)),
+            Err(error) => Err(error),
+        })
+        .await
+        .map_err(TemporaryError::from)?
     }
 }
 
@@ -214,8 +231,8 @@ fn check_xml(bytes: &[u8]) -> Result<(), FetchError> {
     }
 }
 
-fn parse(response: Response) -> Result<(FeedDetails, Vec<Entry>), FetchError> {
-    let decoded = decode(&response);
+fn parse(response: &Response) -> Result<(FeedDetails, Vec<Entry>), FetchError> {
+    let decoded = decode(response);
     let text = without_declaration(&decoded);
     let base = &response.url;
     let parser = parser::Builder::new()

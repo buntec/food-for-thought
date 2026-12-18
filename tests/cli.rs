@@ -601,4 +601,29 @@ mod subscriptions {
         let result = run(tmp.path(), &["add", "ftp://example.org"], 1).await;
         assert!(result["error"].as_str().unwrap().contains("HTTP and HTTPS"));
     }
+
+    #[tokio::test]
+    async fn reuses_original_site_response() {
+        let tmp = tempfile::tempdir().unwrap();
+        let requested = Arc::new(AtomicBool::new(false));
+        let site = serve_fixture(
+            Router::new()
+                .route(
+                    "/",
+                    get(move || async move {
+                        if requested.swap(true, Ordering::SeqCst) {
+                            Err(StatusCode::TOO_MANY_REQUESTS)
+                        } else {
+                            Ok(r#"<link rel="alternate" type="application/rss+xml" href="/posts">"#)
+                        }
+                    }),
+                )
+                .route("/posts", get(|| async { RSS })),
+        )
+        .await;
+        assert_eq!(
+            run(tmp.path(), &["add", &site], 0).await["url"],
+            format!("{site}/posts")
+        );
+    }
 }
