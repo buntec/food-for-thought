@@ -40,6 +40,25 @@ pub(super) struct Input<'a> {
     pub entry: &'a serde_json::Value,
 }
 
+// A large article or escaped config can exceed the wire limit even if
+// the original text fits. Stop before building an oversized parent buffer.
+#[derive(Default)]
+struct Arguments(Vec<u8>);
+
+impl Write for Arguments {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > FRAME - self.0.len() {
+            return Err(io::Error::other("plugin input size limit exceeded"));
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 async fn send(pipe: &mut tokio::process::ChildStdin, data: &[u8]) -> io::Result<()> {
     pipe.write_u32(data.len() as u32).await?;
     pipe.write_all(data).await
@@ -67,12 +86,14 @@ pub(super) async fn evaluate(
         cmd.arg(hook.key());
     }
     let args = match &input {
-        Some(i) => serde_json::to_vec(&(i.config, i.entry)).map_err(|e| format!("1: {e}"))?,
+        Some(i) => {
+            let mut args = Arguments::default();
+            serde_json::to_writer(&mut args, &(i.config, i.entry))
+                .map_err(|e| format!("1: {e}"))?;
+            args.0
+        }
         None => b"[{},{}]".to_vec(),
     };
-    if args.len() > FRAME {
-        return Err("1: plugin input size limit exceeded".into());
-    }
     let mut deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     let mut waits = IO_TIME;
     let mut line = 1;
@@ -270,4 +291,21 @@ pub fn run_worker(name: &str, hook: Option<Hook>) -> io::Result<()> {
         }
     };
     emit(Message::Done(result))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arguments_stop_at_frame_limit() {
+        let mut args = Arguments::default();
+        // Each newline expands to two bytes, plus the opening and closing quotes.
+        let text = "\n".repeat(FRAME / 2);
+        assert!(serde_json::to_writer(&mut args, &text).is_err());
+        assert!(args.0.len() <= FRAME);
+        let mut exact = Arguments::default();
+        serde_json::to_writer(&mut exact, &text[1..]).unwrap();
+        assert_eq!(exact.0.len(), FRAME);
+    }
 }
