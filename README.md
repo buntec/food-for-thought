@@ -3,6 +3,81 @@
 A single-user feed reader. The first milestone provides the `fft` CLI and
 the shared `fft_core` library. See the [architecture](docs/architecture.md).
 
+## Reading feeds
+
+Run these commands with or without `fft serve`. They use the same local database.
+
+```sh
+fft add https://example.org/
+fft add https://example.org/ --select https://example.org/atom.xml
+fft import subscriptions.opml
+fft list
+fft entries --limit 10
+fft refresh 1 3
+fft refresh --json
+fft remove 1
+```
+
+`add` accepts RSS, Atom, JSON Feed or a site URL. URLs without a scheme use
+HTTPS. Use an explicit `http://` for plain HTTP. Embedded credentials are unsupported.
+Discovery checks page links, then common paths under the page directory, then
+the site root. Identical feeds at guessed paths count as one choice.
+
+If several candidates remain, choose one at the prompt or pass `--select` with
+its URL or one-based number. A temporarily unavailable advertised feed stays
+in the choices with its error so another feed is never selected by accident.
+The first articles are available immediately. Adding the same subscription
+again leaves it unchanged. Both outcomes show the stored URL and title.
+
+`fft import subscriptions.opml` reads OPML locally. A byte order mark takes
+precedence over the XML encoding declaration. UTF-8 is the default. Import
+also handles UTF-16 and declared legacy encodings such as ISO-8859-1.
+Attribute names are case-insensitive. The first repeated attribute wins.
+Bare ampersands and unknown entities stay literal.
+
+Use absolute HTTP(S) `xmlUrl` values without credentials. Legacy
+`feed://` links use HTTP. For `feed:http://` and `feed:https://`, import
+drops the `feed:` prefix. Import makes no network requests. It queues the
+first new feed immediately and each subsequent one a second later. Use
+`fft refresh` to fetch immediately without a running scheduler.
+
+Folders have one level. Nested folders become a single name such as
+`News / Local`. An outline with children and a missing or blank URL is a
+folder even if marked as RSS. Blank folder names are ignored. Only folders
+receiving new feeds are created. The first occurrence of a URL wins,
+ignoring fragments. Existing subscriptions keep their folder, title and
+schedule. A feed's initial title comes from `title`, then `text`, and may
+be absent until refresh.
+
+After a permanent redirect, both `add` and `import` recognize the former URL
+until you unsubscribe. URLs discarded by older versions cannot be recovered.
+HTTP and HTTPS URLs remain distinct unless a permanent move connects them.
+
+The report lists added and skipped URLs. Each invalid feed has a line number,
+a one-based outline number (including folders), a title when available and
+a reason. With `--json`, the object contains `added` and `skipped` URL arrays
+and an `invalid` array of objects with `line`, `outline`, nullable `title` and
+`reason`. Invalid feeds do not prevent a successful import. An unreadable
+file or broken XML structure fails the command without importing subscriptions.
+
+Use the IDs from `list` to refresh specific feeds or omit IDs for all feeds.
+`entries` shows the latest 20 by default, ordered by publication time with
+update and fetch time as fallbacks. Text output shows UTC dates, feed names
+(or URLs), read status and stars. JSON includes `feed_title`, `feed_url` and
+`date` in Unix seconds. Removing a feed
+deletes all its articles, including starred ones. Use `--yes` to confirm in scripts.
+
+With `--json`, commands skip prompts. Results go to stdout and errors to stderr.
+`list`, `entries` and `refresh` return arrays. `add` returns an object with `id`,
+`created`, `url` and the nullable `title`. `remove` returns the deleted ID in `removed`.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Success, including an existing subscription |
+| 1 | Operational failure or unconfirmed deletion |
+| 2 | Invalid arguments or selection needed. For ambiguous feeds, stderr includes `choices` |
+| 3 | Some or all refreshes failed. stdout still includes each ID with its new article count or error |
+
 ## Development
 
 Install stable Rust with Cargo, rustfmt and Clippy, [just](https://just.systems/) and Node.js 24 with npm.

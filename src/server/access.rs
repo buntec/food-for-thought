@@ -82,7 +82,7 @@ pub struct Listener {
     identity: Option<String>,
 }
 
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Debug, Deserialize, serde::Serialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Auth {
     Local,

@@ -1,3 +1,4 @@
+mod commands;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -16,12 +17,23 @@ struct Cli {
     #[arg(long, global = true, env = "FFT_DATA_DIR", hide_env_values = true)]
     data_dir: Option<OsString>,
 
+    /// Print machine-readable output for feed commands and config
+    #[arg(long, global = true)]
+    json: bool,
+
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Subcommand)]
 enum Command {
+    #[command(hide = true)]
+    PluginWorker {
+        name: String,
+        hook: Option<fft_core::plugins::Hook>,
+    },
+    #[command(flatten)]
+    Feeds(commands::Command),
     /// Check the configuration and show effective paths and settings
     Config,
     /// Set or rotate the server password (one line from piped stdin)
@@ -38,25 +50,48 @@ enum Command {
 enum CliError {
     #[error("cannot initialize logging: {0}")]
     Logging(#[source] Box<dyn std::error::Error + Send + Sync>),
-    #[error("cannot start server runtime: {0}")]
+    #[error("cannot start runtime: {0}")]
     Runtime(#[source] io::Error),
     #[error(transparent)]
     Server(#[from] fft_core::server::ServerError),
     #[error(transparent)]
     Storage(#[from] fft_core::storage::StorageError),
     #[error(transparent)]
+    Import(#[from] fft_core::feeds::opml::ImportError),
+    #[error(transparent)]
     Config(#[from] ConfigError),
-    #[error("cannot write to stdout: {0}")]
+    #[error(transparent)]
+    Http(#[from] fft_core::http::HttpError),
+    #[error(transparent)]
+    Fetch(#[from] fft_core::feeds::FetchError),
+    #[error("{0}")]
+    Message(String),
+    #[error("{failures}choose a feed with --select <URL>: {urls:?}")]
+    Choices { urls: Vec<String>, failures: String },
+    #[error("one or more feeds failed to refresh")]
+    Refresh,
+    #[error("terminal I/O failed: {0}")]
     Output(#[from] io::Error),
 }
 
 fn run(cli: Cli) -> Result<(), CliError> {
+    if let Command::PluginWorker { name, hook } = cli.command {
+        return fft_core::plugins::run_worker(&name, hook).map_err(CliError::Output);
+    }
     // Validate paths after clap has resolved global flags over environment values.
     let paths = Paths::resolve(cli.config_dir.map(Into::into), cli.data_dir.map(Into::into))?;
     let file = paths.config_file();
     let config = Config::load(&file)?;
 
     match cli.command {
+        Command::PluginWorker { .. } => unreachable!(),
+        Command::Feeds(command) => {
+            let runtime = tokio::runtime::Runtime::new().map_err(CliError::Runtime)?;
+            return runtime.block_on(async {
+                let storage = fft_core::storage::Storage::open(&paths.data_dir).await?;
+                command.run(storage, cli.json).await
+            });
+        }
         Command::Serve { port } => {
             fft_core::init_server_logging(&config).map_err(CliError::Logging)?;
             let mut listeners = config.listeners;
@@ -82,6 +117,22 @@ fn run(cli: Cli) -> Result<(), CliError> {
         }
         Command::Config => {
             let mut out = io::stdout().lock();
+            if cli.json {
+                let mut settings = serde_json::json!({
+                    "config_file": file.to_string_lossy(),
+                    "data_dir": paths.data_dir.to_string_lossy(),
+                    "log_level": config.log_level.to_string(),
+                });
+                if config.listeners.is_empty() {
+                    settings["port"] = config.port.into();
+                } else {
+                    settings["listeners"] = config.listeners.iter().map(|listener| {
+                        serde_json::json!({"bind": listener.bind, "auth": listener.auth})
+                    }).collect();
+                }
+                writeln!(out, "{settings}")?;
+                return Ok(());
+            }
             writeln!(out, "Config file: {}", file.display())?;
             writeln!(out, "Data directory: {}", paths.data_dir.display())?;
             if config.listeners.is_empty() {
@@ -97,15 +148,39 @@ fn run(cli: Cli) -> Result<(), CliError> {
 }
 
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
+    let cli = Cli::try_parse().unwrap_or_else(|error| {
+        if error.use_stderr() && std::env::args_os().any(|arg| arg == "--json") {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "{}",
+                serde_json::json!({"error":error.to_string()})
+            );
+            std::process::exit(error.exit_code());
+        }
+        error.exit()
+    });
+    let json = cli.json;
+    match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(CliError::Output(error)) if error.kind() == io::ErrorKind::BrokenPipe => {
             ExitCode::SUCCESS
         }
         Err(error) => {
             // Preserve the original failure even when the diagnostic pipe is closed.
-            let _ = writeln!(io::stderr().lock(), "fft: {error}");
-            ExitCode::FAILURE
+            if json {
+                let mut diagnostic = serde_json::json!({"error":error.to_string()});
+                if let CliError::Choices { urls, .. } = &error {
+                    diagnostic["choices"] = serde_json::json!(urls);
+                }
+                let _ = writeln!(io::stderr().lock(), "{diagnostic}");
+            } else {
+                let _ = writeln!(io::stderr().lock(), "fft: {error}");
+            }
+            match error {
+                CliError::Choices { .. } => ExitCode::from(2),
+                CliError::Refresh => ExitCode::from(3),
+                _ => ExitCode::FAILURE,
+            }
         }
     }
 }

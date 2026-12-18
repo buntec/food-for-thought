@@ -19,6 +19,41 @@ fn success(cmd: &mut Command) -> String {
 }
 
 #[test]
+fn json_config_reports_the_effective_listener_settings() {
+    let tmp = tempdir().unwrap();
+    let config = || -> serde_json::Value {
+        serde_json::from_str(&success(fft(tmp.path()).args(["config", "--json"]))).unwrap()
+    };
+    let default = config();
+    assert_eq!(default["port"], 3000);
+    assert!(default.get("listeners").is_none());
+
+    fs::create_dir(tmp.path().join("config")).unwrap();
+    fs::write(
+        tmp.path().join("config/config.toml"),
+        r#"
+        port = 4321
+        [[listeners]]
+        bind = "127.0.0.1:8000"
+        auth = "local"
+        [[listeners]]
+        bind = "127.0.0.1:8001"
+        auth = "password"
+    "#,
+    )
+    .unwrap();
+    let explicit = config();
+    assert!(explicit.get("port").is_none());
+    assert_eq!(
+        explicit["listeners"],
+        serde_json::json!([
+            {"bind": "127.0.0.1:8000", "auth": "local"},
+            {"bind": "127.0.0.1:8001", "auth": "password"}
+        ])
+    );
+}
+
+#[test]
 fn help_and_version_skip_configuration() {
     let tmp = tempdir().unwrap();
     fs::create_dir(tmp.path().join("config")).unwrap();
@@ -273,6 +308,41 @@ mod serve {
         .unwrap();
     }
 
+    #[tokio::test]
+    async fn subscriptions_share_the_running_servers_database() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut child, _logs, addr) = start(tmp.path()).await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/atom", listener.local_addr().unwrap());
+        let app = axum::Router::new().route(
+            "/atom",
+            axum::routing::get(|| async {
+                r#"<feed xmlns="http://www.w3.org/2005/Atom"><title>Atom News</title>
+            <entry><title>Article</title><id>urn:test</id></entry></feed>"#
+            }),
+        );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let run = async |args: &[&str]| {
+            let output = timeout(
+                LIMIT,
+                Command::from(super::fft(tmp.path())).args(args).output(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        assert!(run(&["add", &url]).await.contains("Added"));
+        assert!(run(&["refresh", "1"]).await.contains("0 new"));
+        assert!(run(&["add", &url]).await.contains("already exists"));
+        assert!(run(&["list"]).await.contains("1 unread  Atom News"));
+        assert!(run(&["entries"]).await.contains("Article"));
+        assert!(run(&["remove", "1", "-y"]).await.contains("Removed"));
+        health(addr).await;
+        child.kill().await.unwrap();
+    }
+
     #[cfg(unix)]
     async fn stalled_request(second_signal: bool) {
         let tmp = tempfile::tempdir().unwrap();
@@ -305,4 +375,619 @@ mod serve {
             .await
             .unwrap();
     }
+}
+
+mod subscriptions {
+    use axum::{Router, http::StatusCode, routing::get};
+    use serde_json::{Value, json};
+    use std::{
+        path::Path,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
+    use tokio::{
+        process::Command,
+        sync::Barrier,
+        time::{Duration, timeout},
+    };
+
+    async fn run(root: &Path, args: &[&str], code: i32) -> Value {
+        let result = timeout(
+            Duration::from_secs(10),
+            Command::from(super::fft(root))
+                .arg("--json")
+                .args(args)
+                .output(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(result.status.code(), Some(code), "{args:?}: {result:?}");
+        if code == 0 {
+            assert!(result.stderr.is_empty(), "{result:?}")
+        }
+        serde_json::from_slice(if result.stdout.is_empty() {
+            &result.stderr
+        } else {
+            &result.stdout
+        })
+        .unwrap()
+    }
+
+    const RSS: &str = r#"<rss version="2.0"><channel><title>News</title>
+    <item><title>New</title><pubDate>Fri, 18 Dec 2026 12:00:00 GMT</pubDate></item>
+    <item><title>Old</title><pubDate>Thu, 17 Dec 2026 12:00:00 GMT</pubDate></item>
+    </channel></rss>"#;
+    const JSON: &str = r#"{"version":"https://jsonfeed.org/version/1","title":"Notes","items":[{"id":"1","title":"Note","content_text":"Hello","date_published":"2025-01-01T00:00:00Z"}]}"#;
+
+    #[tokio::test]
+    async fn discover_select_refresh_and_remove() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let refreshing = Arc::new(AtomicBool::new(false));
+        let barrier = Arc::new(Barrier::new(2));
+        let endpoint = |bad: bool| {
+            let refreshing = refreshing.clone();
+            let barrier = barrier.clone();
+            get(move || async move {
+                if refreshing.load(Ordering::SeqCst) {
+                    timeout(Duration::from_secs(4), barrier.wait())
+                        .await
+                        .unwrap();
+                    if bad {
+                        return Err(StatusCode::BAD_GATEWAY);
+                    }
+                }
+                Ok(if bad { JSON } else { RSS })
+            })
+        };
+        let app = Router::new()
+            .route(
+                "/",
+                get(|| async {
+                    r#"<html><head><base href="/blog/">
+            <link rel="alternate" type="application/feed+json" href="notes">
+            <link rel="alternate" type="application/rss+xml; charset=utf-8" href="../rss.xml">
+            </head><body><a href="/rss.xml#part">RSS</a></body></html>"#
+                }),
+            )
+            .route("/blank", get(|| async { "<html>no links</html>" }))
+            .route("/blog/notes", endpoint(true))
+            .route("/rss.xml", endpoint(false))
+            .route(
+                "/alias",
+                get(|| async { axum::response::Redirect::permanent("/rss.xml") }),
+            );
+        let site = serve_fixture(app).await;
+        let notes = format!("{site}/blog/notes");
+        let rss = format!("{site}/rss.xml");
+        assert_eq!(
+            run(root, &["add", &site], 2).await["choices"],
+            json!([notes, rss])
+        );
+        assert_eq!(run(root, &["list"], 0).await, json!([]));
+        assert_eq!(
+            run(root, &["add", &site, "--select", &notes], 0).await,
+            json!({"id":1,"created":true,"title":"Notes","url":notes})
+        );
+        assert_eq!(
+            run(root, &["add", &format!("{site}/blank")], 0).await["id"],
+            2
+        );
+        assert_eq!(
+            run(root, &["add", &format!("{site}/alias")], 0).await,
+            json!({"id":2,"created":false,"title":"News","url":rss})
+        );
+        assert_eq!(run(root, &["list"], 0).await[1]["unread"], 2);
+        let entries = run(root, &["entries", "--limit", "1"], 0).await;
+        assert_eq!(entries.as_array().unwrap().len(), 1);
+        assert_eq!(entries[0]["title"], "New");
+        let db = fft_core::storage::Storage::open(&root.join("data"))
+            .await
+            .unwrap();
+        db.set_entry_state(entries[0]["id"].as_i64().unwrap(), Some(true), Some(true))
+            .await
+            .unwrap();
+
+        assert_eq!(entries[0]["feed_title"], "News");
+        assert!(entries[0]["date"].is_i64());
+        let text = super::success(super::fft(root).arg("entries"));
+        assert!(
+            text.contains("2026-12-18 12:00:00 UTC  News  read starred  New"),
+            "{text}"
+        );
+        assert!(text.contains("News  unread  Old"));
+
+        refreshing.store(true, Ordering::SeqCst);
+        let rows = run(root, &["refresh"], 3).await;
+        assert!(rows[0]["error"].as_str().unwrap().contains("502"));
+        assert_eq!(rows[1]["added"], 0);
+        let list = run(root, &["list"], 0).await;
+        assert_eq!(list[0]["last_error"], rows[0]["error"]);
+        assert_eq!(list[1]["unread"], 1);
+        assert_eq!(run(root, &["add", &notes], 0).await["created"], false);
+        assert_eq!(run(root, &["list"], 0).await, list);
+        refreshing.store(false, Ordering::SeqCst);
+        assert_eq!(
+            run(root, &["refresh", "1", "1", "99"], 3)
+                .await
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(run(root, &["list"], 0).await[0]["last_error"].is_null());
+        let rows = run(root, &["entries"], 0).await;
+        assert_eq!(rows.as_array().unwrap().len(), 3);
+        assert_eq!(rows[0]["starred"], true);
+        assert!(
+            run(root, &["remove", "2"], 1).await["error"]
+                .as_str()
+                .unwrap()
+                .contains("--yes")
+        );
+        assert_eq!(run(root, &["remove", "2", "--yes"], 0).await["removed"], 2);
+        assert_eq!(
+            run(root, &["entries"], 0).await.as_array().unwrap().len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn reimport_after_permanent_move_keeps_one_subscription() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let site = serve_fixture(
+            Router::new()
+                .route(
+                    "/old",
+                    get(|| async { axum::response::Redirect::permanent("/new") }),
+                )
+                .route("/new", get(|| async { RSS })),
+        )
+        .await;
+        let old = format!("{site}/old");
+        let file = root.join("move.opml");
+        std::fs::write(
+            &file,
+            format!(r#"<opml><body><outline xmlUrl="{old}"/></body></opml>"#),
+        )
+        .unwrap();
+        let import = ["import", file.to_str().unwrap()];
+        assert_eq!(run(root, &import, 0).await["added"], json!([old]));
+        run(root, &["refresh"], 0).await;
+        assert_eq!(run(root, &import, 0).await["skipped"], json!([old]));
+        assert_eq!(run(root, &["add", &old], 0).await["created"], false);
+        let feeds = run(root, &["list"], 0).await;
+        assert_eq!(feeds.as_array().unwrap().len(), 1);
+        assert_eq!(feeds[0]["url"], format!("{site}/new"));
+        run(root, &["remove", "1", "-y"], 0).await;
+        assert_eq!(run(root, &["add", &old], 0).await["created"], true);
+        assert_eq!(run(root, &import, 0).await["skipped"], json!([old]));
+    }
+
+    async fn serve_fixture(app: Router) -> String {
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let site = format!("http://{}", socket.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        site
+    }
+
+    #[tokio::test]
+    async fn unavailable_advertised_feed_requires_an_explicit_choice() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let site = serve_fixture(
+            Router::new()
+                .route(
+                    "/",
+                    get(|| async {
+                        r#"<link rel="alternate" type="application/rss+xml" href="/posts">
+                <link rel="alternate" type="application/rss+xml" href="/comments">"#
+                    }),
+                )
+                .route(
+                    "/only",
+                    get(|| async {
+                        r#"<link rel="alternate" type="application/rss+xml" href="/posts">"#
+                    }),
+                )
+                .route("/posts", get(|| async { StatusCode::SERVICE_UNAVAILABLE }))
+                .route("/comments", get(|| async { RSS }))
+                .route("/feed", get(|| async { JSON })),
+        )
+        .await;
+        let posts = format!("{site}/posts");
+        let comments = format!("{site}/comments");
+        let ambiguous = run(root, &["add", &site], 2).await;
+        assert_eq!(ambiguous["choices"], json!([posts, comments]));
+        for response in [
+            ambiguous,
+            run(root, &["add", &site, "--select", &posts], 1).await,
+            run(root, &["add", &format!("{site}/only")], 1).await,
+        ] {
+            let message = response["error"].as_str().unwrap();
+            assert!(
+                message.contains(&posts) && message.contains("503"),
+                "{message}"
+            );
+        }
+        assert_eq!(run(root, &["list"], 0).await, json!([]));
+        assert_eq!(
+            run(
+                root,
+                &["add", &site, "--select", &format!("{comments}#part")],
+                0
+            )
+            .await["url"],
+            comments
+        );
+    }
+
+    #[tokio::test]
+    async fn prefers_local_paths_and_collapses_identical_guesses() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let site = serve_fixture(
+            Router::new()
+                .route("/blog", get(|| async { "<html></html>" }))
+                .route("/blog/", get(|| async { "<html></html>" }))
+                .route("/blog/feed", get(|| async { RSS }))
+                .route("/blog/feed/", get(|| async { RSS }))
+                .route(
+                    "/blog/rss.xml",
+                    get(|| async { axum::response::Redirect::temporary("/blog/feed") }),
+                )
+                .route("/feed", get(|| async { JSON }))
+                .route(
+                    "/broken.xml",
+                    get(|| async { r#"<?xml version="1.0"?><rss><channel><title>Truncated"# }),
+                ),
+        )
+        .await;
+        let error = run(root, &["add", &format!("{site}/broken.xml")], 1).await;
+        assert!(
+            error["error"]
+                .as_str()
+                .unwrap()
+                .contains("not a valid feed")
+        );
+        for (suffix, created) in [("/blog", true), ("/blog/", false)] {
+            let result = run(root, &["add", &format!("{site}{suffix}")], 0).await;
+            assert_eq!(
+                result,
+                json!({"id":1,"created":created,"title":"News","url":format!("{site}/blog/feed")})
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn unsupported_urls_do_not_expose_credentials() {
+        let tmp = tempfile::tempdir().unwrap();
+        let result = run(tmp.path(), &["add", "https://user:secret@example.org"], 1).await;
+        let message = result["error"].as_str().unwrap();
+        assert!(message.contains("credentials") && !message.contains("secret"));
+        let result = run(tmp.path(), &["add", "ftp://example.org"], 1).await;
+        assert!(result["error"].as_str().unwrap().contains("HTTP and HTTPS"));
+    }
+
+    #[tokio::test]
+    async fn reuses_original_site_response() {
+        let tmp = tempfile::tempdir().unwrap();
+        let requested = Arc::new(AtomicBool::new(false));
+        let site = serve_fixture(
+            Router::new()
+                .route(
+                    "/",
+                    get(move || async move {
+                        if requested.swap(true, Ordering::SeqCst) {
+                            Err(StatusCode::TOO_MANY_REQUESTS)
+                        } else {
+                            Ok(r#"<link rel="alternate" type="application/rss+xml" href="/posts">"#)
+                        }
+                    }),
+                )
+                .route("/posts", get(|| async { RSS })),
+        )
+        .await;
+        assert_eq!(
+            run(tmp.path(), &["add", &site], 0).await["url"],
+            format!("{site}/posts")
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_json_feed_does_not_subscribe_to_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let site = serve_fixture(
+            Router::new()
+                .route(
+                    "/broken.json",
+                    get(|| async { r#"{"version":"https://jsonfeed.org/version/1","items":["# }),
+                )
+                .route("/feed", get(|| async { RSS })),
+        )
+        .await;
+        let error = run(tmp.path(), &["add", &format!("{site}/broken.json")], 1).await;
+        assert!(
+            error["error"]
+                .as_str()
+                .unwrap()
+                .contains("not a valid feed")
+        );
+        assert_eq!(run(tmp.path(), &["list"], 0).await, json!([]));
+    }
+
+    #[tokio::test]
+    async fn discovery_ignores_unrelated_api_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let site = serve_fixture(
+            Router::new()
+                .route(
+                    "/",
+                    get(|| async {
+                        r#"<link rel="https://api.w.org/" type="application/json" href="/api">"#
+                    }),
+                )
+                .route("/api", get(|| async { StatusCode::FORBIDDEN }))
+                .route("/feed", get(|| async { RSS })),
+        )
+        .await;
+        assert_eq!(
+            run(tmp.path(), &["add", &site], 0).await["url"],
+            format!("{site}/feed")
+        );
+    }
+
+    #[test]
+    fn closed_output_preserves_refresh_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let output = super::fft(tmp.path())
+            .args(["refresh", "99"])
+            .stdout(writer)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(3));
+    }
+}
+
+#[tokio::test]
+async fn import_keeps_first_folder_and_schedules_only_new_subscriptions() {
+    use fft_core::storage::Storage;
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let first = success(fft(root).args(["import", "tests/fixtures/feedly.opml"]));
+    assert!(first.contains("Skipped https://lab.example/rss"));
+    assert!(first.contains("2 added, 1 skipped, 0 invalid"));
+    let db = Storage::open(&root.join("data")).await.unwrap();
+    let original = db.feeds().await.unwrap();
+    assert_eq!(original.len(), 2);
+    let first_due = original[0].next_fetch_at.unwrap();
+    assert!(first_due > 0);
+    assert_eq!(original[1].next_fetch_at, Some(first_due + 1));
+    assert_eq!(original[1].config.url, "https://orbit.example/feed?a=1&b=2");
+    assert!(
+        original
+            .iter()
+            .all(|feed| feed.last_success_at.is_none() && feed.error_count == 0)
+    );
+
+    let import = || success(fft(root).args(["import", "tests/fixtures/inoreader.opml", "--json"]));
+    let report: serde_json::Value = serde_json::from_str(&import()).unwrap();
+    assert_eq!(
+        report,
+        serde_json::json!({
+            "added":["http://city.example/atom","https://weather.example/rss"],
+            "skipped":["https://lab.example/rss"], "invalid":[]
+        })
+    );
+    let again: serde_json::Value = serde_json::from_str(&import()).unwrap();
+    assert_eq!(again["skipped"].as_array().unwrap().len(), 3);
+    let folders = db.folders().await.unwrap();
+    assert_eq!(folders.len(), 2);
+    assert_eq!(folders[0].name, "News / Local");
+    assert_eq!(folders[1].name, "Science & Tech");
+    let feeds = db.feeds().await.unwrap();
+    assert_eq!(feeds.len(), 4);
+    assert_eq!(feeds[0].id, original[0].id);
+    assert_eq!(feeds[0].details.title.as_deref(), Some("Lab notes"));
+    assert_eq!(feeds[0].next_fetch_at, Some(first_due));
+    assert_eq!(feeds[0].folder_id, Some(folders[1].id));
+    assert_eq!(feeds[1].folder_id, Some(folders[1].id));
+    assert_eq!(feeds[2].folder_id, Some(folders[0].id));
+    assert_eq!(feeds[2].details.title, None);
+    assert_eq!(feeds[3].folder_id, None);
+    assert_eq!(
+        feeds[3].next_fetch_at,
+        Some(feeds[2].next_fetch_at.unwrap() + 1)
+    );
+}
+
+#[test]
+fn import_reports_bad_urls_and_continues_without_printing_credentials() {
+    let tmp = tempdir().unwrap();
+    let output = success(fft(tmp.path()).args(["import", "tests/fixtures/reader.opml", "--json"]));
+    assert!(!output.contains("secret"));
+    let report: serde_json::Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(report["invalid"].as_array().unwrap().len(), 5);
+    assert_eq!(report["invalid"][0]["outline"], 2);
+    assert_eq!(report["added"][0], "https://archive.example/feed");
+    assert!(success(fft(tmp.path()).arg("list")).contains("Éditions"));
+}
+
+#[test]
+fn incomplete_or_unrelated_documents_do_not_import_any_feeds() {
+    let tmp = tempdir().unwrap();
+    let file = tmp.path().join("broken.opml");
+    for xml in [
+        "<opml><body><outline xmlUrl='https://lost.example/'/>",
+        "<opml><body></opml>",
+        "<html><body/></html>",
+        "<opml/>",
+        "<opml><body><outline xmlUrl='https://lost.example/'/></body></opml><![CDATA[extra]]>",
+        "&amp;<opml><body/></opml>",
+        "<opml><body/></opml><?xml version='1.0'?>",
+        "<opml><body/></opml><!DOCTYPE opml>",
+    ] {
+        fs::write(&file, xml).unwrap();
+        let result = fft(tmp.path()).arg("import").arg(&file).output().unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        assert!(String::from_utf8(result.stderr).unwrap().contains("OPML"));
+    }
+    assert_eq!(
+        success(fft(tmp.path()).args(["list", "--json"])).trim(),
+        "[]"
+    );
+}
+
+#[tokio::test]
+async fn import_recovers_attributes_and_uses_children_to_recognize_folders() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let file = root.join("oddities.opml");
+    fs::write(
+        &file,
+        r#"<opml><body>
+    <outline text="News" xmlUrl=" ">
+      <outline type="rss" text="Q & A">
+        <outline text="Caf&eacute; &amp; Co" text="Second" xmlUrl="feed://news.example/f?a=1&b=2"/>
+        <outline text="Q&nbsp;A" xmlUrl="feed:https://notes.example/rss"/>
+      </outline>
+    </outline>
+    <outline text="Lost" title="No feed" xmlUrl=bad />
+    <outline text="Final" xmlUrl="FEED:http://last.example/rss"/>
+    </body></opml>"#,
+    )
+    .unwrap();
+    let output = success(fft(root).args(["import", "--json"]).arg(&file));
+    let report: serde_json::Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(
+        report["added"],
+        serde_json::json!([
+            "http://news.example/f?a=1&b=2",
+            "https://notes.example/rss",
+            "http://last.example/rss"
+        ])
+    );
+    assert_eq!(
+        report["invalid"],
+        serde_json::json!([{
+            "outline":5,"line":8,"title":"No feed","reason":"missing xmlUrl"
+        }])
+    );
+    let db = fft_core::storage::Storage::open(&root.join("data"))
+        .await
+        .unwrap();
+    let folders = db.folders().await.unwrap();
+    assert_eq!(folders.len(), 1);
+    assert_eq!(folders[0].name, "News / Q & A");
+    let feeds = db.feeds().await.unwrap();
+    assert_eq!(feeds[0].folder_id, Some(folders[0].id));
+    assert_eq!(feeds[0].details.title.as_deref(), Some("Caf&eacute; & Co"));
+    assert_eq!(feeds[1].details.title.as_deref(), Some("Q&nbsp;A"));
+    assert_eq!(feeds[2].folder_id, None);
+    assert!(
+        success(fft(root).arg("import").arg(&file))
+            .contains("Invalid outline 5 (line 8) No feed: missing xmlUrl")
+    );
+}
+
+#[test]
+fn import_decodes_declared_latin1_and_utf16_bom() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let file = root.join("legacy.opml");
+    fs::write(&file, b"<?xml version='1.0' encoding='ISO-8859-1'?><opml><body><outline text='Caf\xe9' xmlUrl='https://coffee.example/feed'/></body></opml>").unwrap();
+    success(fft(root).arg("import").arg(&file));
+    let document = "\u{feff}<?xml version='1.0' encoding='UTF-16'?><opml><body><outline text='東京' xmlUrl='https://tokyo.example/feed'/></body></opml>";
+    fs::write(
+        &file,
+        document
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    success(fft(root).arg("import").arg(&file));
+    let feeds = success(fft(root).arg("list"));
+    assert!(feeds.contains("Café") && feeds.contains("東京"), "{feeds}");
+}
+
+#[test]
+fn import_reports_the_line_and_cause_of_structural_errors() {
+    let tmp = tempdir().unwrap();
+    let file = tmp.path().join("mismatch.opml");
+    fs::write(
+        &file,
+        "<opml>\r<body>\r\n<outline xmlUrl='https://ok.example/'/>\n</wrong>\n</opml>",
+    )
+    .unwrap();
+    let result = fft(tmp.path()).arg("import").arg(file).output().unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    let error = String::from_utf8(result.stderr).unwrap();
+    assert!(
+        error.contains("line 4") && error.contains("wrong") && error.contains("body"),
+        "{error}"
+    );
+    assert_eq!(
+        success(fft(tmp.path()).args(["list", "--json"])).trim(),
+        "[]"
+    );
+}
+
+#[test]
+fn import_diagnostics_do_not_echo_credentials_or_terminal_escapes() {
+    let tmp = tempdir().unwrap();
+    let file = tmp.path().join("diagnostics.opml");
+    fs::write(&file, r#"<opml><body>
+      <outline text="https://reader:secret@private.example/" xmlUrl="https://reader:secret@private.example/"/>
+      <outline title="Private news" xmlUrl="feed://reader:secret@private.example/"/>
+    </body></opml>"#).unwrap();
+    for json in [false, true] {
+        let mut command = fft(tmp.path());
+        command.arg("import").arg(&file);
+        if json {
+            command.arg("--json");
+        }
+        let output = success(&mut command);
+        assert!(!output.contains("secret"));
+        assert!(output.contains("Private news"));
+    }
+    fs::write(&file, "<opml><body></bad\x1b[31m></opml>").unwrap();
+    let result = fft(tmp.path()).arg("import").arg(file).output().unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    assert!(!result.stderr.contains(&0x1b));
+}
+
+#[test]
+fn import_keeps_bad_attribute_data_local_and_does_not_repair_damaged_urls() {
+    let tmp = tempdir().unwrap();
+    let file = tmp.path().join("damaged.opml");
+    fs::write(
+        &file,
+        b"<opml><body>
+        <outline text='\x00'>
+          <outline xmlUrl='https://valid.example/feed'/>
+        </outline>
+        <outline xmlUrl='http:broken.example/?next=https://other.example'/>
+        <outline xmlUrl='https://broken.example/caf\xe9'/>
+        <outline xmlUrl='https://broken.example/&#10;feed'/>
+        <outline xmlUrl='https://valid.example/?next=https://other.example'/>
+    </body></opml>",
+    )
+    .unwrap();
+    let output = success(fft(tmp.path()).args(["import", "--json"]).arg(&file));
+    let report: serde_json::Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(report["invalid"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        report["added"],
+        serde_json::json!([
+            "https://valid.example/feed",
+            "https://valid.example/?next=https://other.example"
+        ])
+    );
 }

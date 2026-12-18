@@ -1,0 +1,138 @@
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+use std::time::{Duration, Instant};
+
+use mlua::{ChunkMode, Lua, LuaOptions, StdLib, Value, VmState};
+
+use super::{Hook, Manifest};
+
+const HEAP: usize = 16 * 1024 * 1024;
+const TIME: Duration = Duration::from_millis(500);
+
+fn sandbox(line: Arc<AtomicUsize>, deadline: Instant) -> mlua::Result<Lua> {
+    let libraries = StdLib::TABLE | StdLib::STRING | StdLib::MATH | StdLib::UTF8 | StdLib::BIT;
+    let lua = Lua::new_with(libraries, LuaOptions::default())?;
+    // mlua installs a filesystem-backed require even without the package library.
+    for key in [
+        "require",
+        "loadstring",
+        "collectgarbage",
+        "print",
+        "getfenv",
+        "setfenv",
+    ] {
+        lua.globals().raw_set(key, Value::Nil)?;
+    }
+    lua.sandbox(true)?;
+    lua.set_memory_limit(HEAP)?;
+    lua.set_interrupt(move |lua| {
+        if let Some(n) = lua.inspect_stack(0, |frame| frame.current_line()).flatten() {
+            line.store(n, Ordering::Relaxed);
+        }
+        if Instant::now() >= deadline {
+            return Err(mlua::Error::runtime("plugin time limit exceeded"));
+        }
+        Ok(VmState::Continue)
+    });
+    Ok(lua)
+}
+
+pub(super) fn execute(
+    name: &str,
+    source: &str,
+    hook: Option<Hook>,
+    line: Arc<AtomicUsize>,
+) -> Result<Manifest, String> {
+    // Luau treats a literal NUL as end of input and ignores the remaining code.
+    if let Some((before, _)) = source.split_once('\0') {
+        let number = 1 + before.bytes().filter(|&b| b == b'\n').count();
+        return Err(format!("{number}: unexpected NUL byte in plugin source"));
+    }
+    let deadline = Instant::now() + TIME;
+    let run = || -> mlua::Result<Manifest> {
+        let lua = sandbox(line.clone(), deadline)?;
+        let value = lua
+            .load(source)
+            .set_name(format!("@{name}.lua"))
+            .set_mode(ChunkMode::Text)
+            .call::<Value>(())?;
+        let Value::Table(table) = value else {
+            return Err(mlua::Error::runtime("plugin must return a table"));
+        };
+        let manifest = Manifest::parse(name, &table)?;
+        if let Some(hook) = hook {
+            let function = table
+                .raw_get::<mlua::Function>(hook.key())
+                .map_err(|_| mlua::Error::runtime(format!("missing {} hook", hook.key())))?;
+            let ctx = lua.create_table()?;
+            match hook {
+                Hook::Fetch => function.call::<()>(ctx)?,
+                Hook::Transform => function.call::<()>((ctx, lua.create_table()?))?,
+            }
+        }
+        Ok(manifest)
+    };
+    let result = run();
+    // Protected calls can catch an interrupt or replace its error object.
+    if Instant::now() >= deadline {
+        return Err(format!(
+            "{}: plugin time limit exceeded",
+            line.load(Ordering::Relaxed)
+        ));
+    }
+    result.map_err(|error| {
+        let mut message = match error {
+            mlua::Error::MemoryError(_) => "plugin memory limit exceeded".to_owned(),
+            _ => error.to_string(),
+        };
+        // Plugin error text and field names may themselves contain file:line
+        // strings. Only trust the compiler prefix or Luau's appended stack.
+        let prefix = format!("{name}.lua:");
+        let parse_line = |text: &str| {
+            text.strip_prefix(&prefix)?
+                .split_once(':')?
+                .0
+                .parse::<usize>()
+                .ok()
+        };
+        let location = if let Some(syntax) = message.strip_prefix("syntax error: ") {
+            parse_line(syntax)
+        } else {
+            message
+                .rsplit_once("\nstack traceback:\n")
+                .and_then(|(_, stack)| {
+                    stack
+                        .lines()
+                        .find_map(|frame| parse_line(frame.trim_start()))
+                })
+        }
+        .unwrap_or_else(|| line.load(Ordering::Relaxed));
+        message.truncate(message.floor_char_boundary(4096));
+        format!("{location}: {message}")
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restricted_globals() {
+        let lua = sandbox(Arc::new(AtomicUsize::new(1)), Instant::now() + TIME).unwrap();
+        lua.load(
+            r#"
+            assert(io == nil and os == nil and debug == nil and package == nil)
+            assert(require == nil and dofile == nil and loadfile == nil and loadstring == nil)
+            assert(_G.require == nil and getfenv == nil and setfenv == nil)
+            assert(print == nil and collectgarbage == nil and coroutine == nil)
+            assert(not pcall(error, "caught"))
+            assert(not xpcall(error, tostring, "caught"))
+            assert(table.isfrozen(string))
+        "#,
+        )
+        .exec()
+        .unwrap();
+    }
+}

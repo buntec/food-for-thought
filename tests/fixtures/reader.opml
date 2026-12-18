@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<opml version="1.0">
+  <head><title>Reader subscriptions</title></head>
+  <body>
+    <outline TEXT="Archive">
+      <outline TYPE="RSS" TEXT="Missing"/>
+      <outline XMLURL="  "/>
+      <outline XMLURL="bad url"/>
+      <outline XMLURL="file:///tmp/rss"/>
+      <outline XMLURL="https://alice:secret@private.example/feed"/>
+      <outline XMLURL=" https://archive.example/feed " TITLE=" " TEXT="Éditions"/>
+    </outline>
+  </body>
+</opml>

@@ -16,7 +16,7 @@ Every food-for-thought epic holds a copy of this file. Epic E26 commits it to th
 ## Backend
 - `tokio` and `axum`; `feed-rs` for parsing RSS, Atom and JSON Feed; `rust-embed` for the frontend.
 - The CLI and server share one core library. CLI commands work on the database directly, with or without a server running.
-- Built-in feeds and plugins implement the same internal `Source` interface.
+- Built-in feeds and plugins implement the same internal `Source` interface. [Feed ingestion](ingestion.md) has the details.
 
 ## Persistence
 - SQLite through `rusqlite` with bundled SQLite (includes FTS5). No database abstraction layer.
@@ -26,6 +26,7 @@ Every food-for-thought epic holds a copy of this file. Epic E26 commits it to th
 - Embedded migrations run at startup, after an automatic backup.
 - Rough schema:
   - `feeds`: URL, source type, plugin config (JSON), folder, ETag/Last-Modified, `next_fetch_at`, error state
+  - `feed_urls`: former URLs after permanent redirects, scoped to the subscription and removed on unsubscribe
   - `entry_identities` and `entry_keys` map publisher IDs and fallback keys to stable integers within a feed
   - `entries`: identity, feed, URL, title, author, dates, original content
   - `entry_state`: read, starred, timestamps. Separate, so that feed updates never touch it
@@ -36,7 +37,10 @@ Every food-for-thought epic holds a copy of this file. Epic E26 commits it to th
 - Images are not stored in the database.
 
 ## Plugins
-- Luau through `mlua`. Plugins are `.lua` files in a config directory; only their config and state are in the database.
+- Luau through `mlua`. Read `plugins/<name>.lua` under the config directory on each invocation. Only config and state live in the database.
+- API v1 returns a table with numeric `api_version = 1`, filename stem `name`, exact `hosts` and one or both of `fetch(ctx)` and `transform(ctx, entry)`. Returning nil from a transform drops the item.
+- Keep ordered per-feed transforms separate from subscription identity. Apply them to new and publisher-changed entries without backfill. Track tag assignment origin so plugin updates preserve manual tags.
+- Run each evaluation in a fresh sandbox in a child of the same fft binary. Up to four workers run concurrently per process. Limit source to 256 KiB and VM heap to 16 MiB. Check a 500 ms deadline at VM interrupts and on return, including protected calls. The worker independently stops execution after 1.5 seconds even inside native code. The parent enforces a two-second timeout including startup and compilation.
 - Plugins return data and the host does the rest: HTTP, HTML parsing, caching, rate limits.
 - Users are expected to install only plugins they trust. The sandbox, declared hosts, and time and memory limits are enforced anyway.
 

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<opml version="1.0">
+  <head><title>Feedly subscriptions</title></head>
+  <body>
+    <outline text="Science &amp; Tech" title="Science &amp; Tech">
+      <outline type="rss" text="Lab" title="Lab notes" xmlUrl="https://LAB.example:443/rss#today" htmlUrl="https://lab.example/"/>
+      <outline type="rss" text="Orbit" xmlUrl="https://orbit.example/feed?a=1&amp;b=2"/>
+    </outline>
+    <outline text="Favorites">
+      <outline type="rss" title="Lab again" xmlUrl="https://lab.example/rss"/>
+    </outline>
+  </body>
+</opml>
