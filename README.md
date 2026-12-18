@@ -10,14 +10,15 @@ A modern and extensible self-hosted feed reader.
 
 ## What works today
 
+- A reader in the browser, for desktop and phone, with keyboard shortcuts and live updates
 - RSS, Atom and JSON Feed, found from a site's address
 - [Luau source plugins](docs/cli.md#use-a-source-plugin) for sites without feeds
 - [Luau transforms](docs/cli.md#transforms) to edit, tag or drop entries from any feed
 - OPML import from other readers, with folders
 - Scheduled refreshes that back off when a site has problems
-- An HTTP API with live updates, and password sign-in for remote access
+- An HTTP API, and password sign-in for remote access
 
-Planned next are the web reader, full-text search, and access from your phone over Tailscale.
+Planned next are full-text search and access over Tailscale.
 
 ## Install
 
@@ -58,8 +59,8 @@ The server only accepts connections from your own computer unless you
 
 ## Development
 
-`just dev` starts fft with hot reload and opens the browser. `just` lists the other recipes, and `just ci`
-runs everything CI checks. See [Development](docs/development.md).
+`just dev` starts fft with hot reload and opens the browser. `just` lists the other recipes. `just ci`
+and `just test-browser` run everything CI checks. See [Development](docs/development.md).
 
 ## License
 

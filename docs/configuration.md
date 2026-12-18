@@ -56,3 +56,9 @@ Add a [listener](#listeners) with `password` access and set the password with `f
 fft speaks plain HTTP. Use a TLS reverse proxy with an HTTPS origin and restrict the backend
 port to that proxy for remote access. Direct HTTP exposes credentials and session cookies
 to network observers. HTTPS origins enable the Secure cookie flag.
+
+## Phone
+
+With [remote access](#remote-access) set up, open the reader in your phone's browser. To give it an icon and its own
+window, choose Add to Home Screen in Safari's share menu, or Install app in Chrome's menu. Chrome only offers this over
+HTTPS.

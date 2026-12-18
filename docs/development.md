@@ -18,10 +18,11 @@ React changes show up without a reload. Rust changes rebuild and restart the bac
 | `just dev-backend`, `just dev-frontend` | Run one half of `just dev`, for separate terminals |
 | `just run <args>` | Run any `fft` command, such as `just run config` |
 | `just test` | Run all tests. `just test-rust` and `just test-frontend` take a filter |
+| `just test-browser` | Test the reader in Chromium at desktop, phone and tablet sizes. Also takes a filter |
 | `just fmt` | Format the Rust code |
 | `just api-types` | Regenerate the frontend's API types after changing the Rust ones |
 | `just lint` | Check formatting, lints and types |
-| `just ci` | Run everything CI checks, including the release build. Run it before pushing |
+| `just ci` | Run what CI checks, including the release build but not `just test-browser`. Run both before pushing |
 | `just build` | Build the standalone binary |
 | `just serve` | Build and run the standalone binary |
 | `just install` | Install `fft` into Cargo's bin directory |
@@ -37,6 +38,19 @@ Vite serves the page, normally at http://127.0.0.1:5173, and proxies `/api` to t
 to check the connection. The debug backend serves only the API. `just dev` runs it on port 3100, so that an
 installed fft can keep port 3000. Use `just dev_port=4000 dev` for another port. Without just, set
 `FFT_BACKEND_PORT` to tell Vite where the backend is.
+
+## Frontend
+
+Install Chromium once for `just test-browser`, with `npx playwright install chromium` in `frontend/`. There,
+`npm run browser -- --project=phone` runs the tests for one size. `playwright.config.ts` lists which tests run at which
+size. The tests answer API requests themselves, so they need no backend.
+
+Some files in the repository are generated. Run these in `frontend/` after changing their source:
+
+| Command | Source | Result |
+| --- | --- | --- |
+| `npm run theme` | `src/themes/reader/readerTheme.ts` | The theme's styles beside it. `just lint` checks that they are current |
+| `npm run icons` | `public/icon.svg` | The PNG icons for home screens |
 
 ## Standalone release
 
