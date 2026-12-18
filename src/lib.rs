@@ -1,0 +1,105 @@
+//! Shared configuration and diagnostics for fft commands and the server.
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Deserializer};
+use thiserror::Error;
+use tracing::level_filters::LevelFilter;
+
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    #[error("cannot locate the {0} directory, specify --{0}-dir")]
+    MissingDirectory(&'static str),
+    #[error("cannot read {}: {source}", path.display())]
+    Read { path: PathBuf, source: io::Error },
+    #[error("invalid configuration in {}: {source}", path.display())]
+    Parse {
+        path: PathBuf,
+        source: toml::de::Error,
+    },
+}
+
+#[derive(Debug)]
+pub struct Paths {
+    pub config_dir: PathBuf,
+    pub data_dir: PathBuf,
+}
+
+impl Paths {
+    /// Overrides replace the entire application directory. No directories are created.
+    pub fn resolve(config: Option<PathBuf>, data: Option<PathBuf>) -> Result<Self, ConfigError> {
+        Ok(Self {
+            config_dir: config
+                .or_else(|| dirs::config_dir().map(|base| base.join("fft")))
+                .filter(|path| !path.as_os_str().is_empty())
+                .ok_or(ConfigError::MissingDirectory("config"))?,
+            data_dir: data
+                .or_else(|| dirs::data_local_dir().map(|base| base.join("fft")))
+                .filter(|path| !path.as_os_str().is_empty())
+                .ok_or(ConfigError::MissingDirectory("data"))?,
+        })
+    }
+
+    pub fn config_file(&self) -> PathBuf {
+        self.config_dir.join("config.toml")
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    #[serde(deserialize_with = "parse_level")]
+    pub log_level: LevelFilter,
+}
+
+fn parse_level<'de, D: Deserializer<'de>>(deserializer: D) -> Result<LevelFilter, D::Error> {
+    match String::deserialize(deserializer)?.as_str() {
+        "off" => Ok(LevelFilter::OFF),
+        "error" => Ok(LevelFilter::ERROR),
+        "warn" => Ok(LevelFilter::WARN),
+        "info" => Ok(LevelFilter::INFO),
+        "debug" => Ok(LevelFilter::DEBUG),
+        "trace" => Ok(LevelFilter::TRACE),
+        value => Err(serde::de::Error::unknown_variant(
+            value,
+            &["off", "error", "warn", "info", "debug", "trace"],
+        )),
+    }
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            log_level: LevelFilter::INFO,
+        }
+    }
+}
+
+impl Config {
+    /// Missing files use defaults. Surface all other I/O and parsing errors.
+    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+        match fs::read_to_string(path) {
+            Ok(text) => toml::from_str(&text).map_err(|source| ConfigError::Parse {
+                path: path.to_owned(),
+                source,
+            }),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(source) => Err(ConfigError::Read {
+                path: path.to_owned(),
+                source,
+            }),
+        }
+    }
+}
+
+/// Call once at server startup. Commands keep stderr for human-readable errors.
+pub fn init_server_logging(
+    config: &Config,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    tracing_subscriber::fmt()
+        .json()
+        .with_writer(io::stderr)
+        .with_max_level(config.log_level)
+        .try_init()
+}

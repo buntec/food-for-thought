@@ -1,0 +1,55 @@
+# Architecture decisions shared by all food-for-thought epics
+
+Every food-for-thought epic holds a copy of this file. Epic E26 commits it to the repository as `docs/architecture.md`; from then on the repository's copy is the one to follow and update.
+
+## Product
+- food-for-thought is a feed reader; its CLI and only binary is `fft`.
+- Single user, running locally or self-hosted. No accounts and no per-user tables.
+- Rust backend; React/Vite frontend in TypeScript, fully embedded in the binary.
+
+## Backend
+- `tokio` and `axum`; `feed-rs` for parsing RSS, Atom and JSON Feed; `rust-embed` for the frontend.
+- The CLI and server share one core library. CLI commands work on the database directly, with or without a server running.
+- Built-in feeds and plugins implement the same internal `Source` interface.
+
+## Persistence
+- SQLite through `rusqlite` with bundled SQLite (includes FTS5). No database abstraction layer.
+- One dedicated writer and a small pool of readers behind an async wrapper.
+- WAL mode and a busy timeout, so the CLI and server can share the file. It must be on a local disk.
+- Embedded migrations run at startup, after an automatic backup.
+- Rough schema:
+  - `feeds`: URL, source type, plugin config (JSON), folder, ETag/Last-Modified, `next_fetch_at`, error state
+  - `entries`: feed, stable identity key, URL, title, author, dates, original content
+  - `entry_state`: read, starred, timestamps. Separate, so that feed updates never touch it
+  - `folders`, `tags`, `entry_tags`, `plugin_kv`, `entries_fts`
+- Entries have stable integer IDs, which keeps a Google Reader-compatible API possible later.
+- Store original HTML and sanitize it when serving, so sanitizer fixes apply to old entries.
+- Deleted entries leave a tombstone, or those still in the feed would come back as unread. Starred entries never expire.
+- Images are not stored in the database.
+
+## Plugins
+- Luau through `mlua`. Plugins are `.lua` files in a config directory; only their config and state are in the database.
+- Plugins return data and the host does the rest: HTTP, HTML parsing, caching, rate limits.
+- Users are expected to install only plugins they trust. The sandbox, declared hosts, and time and memory limits are enforced anyway.
+
+## Access
+- The server listens on localhost only by default, where no password is needed. Listening on any other address requires a password.
+- Tailscale traffic arrives through `tailscale serve`, which proxies from localhost, so it would look local. It gets its own local listener, where a Tailscale identity is always required.
+
+## Not in v1
+Multi-user support, a Google Reader-compatible API, JavaScript-rendered pages, an embedded Tailscale node, and alternative databases.
+
+## Epics
+| Epic | Needs |
+|---|---|
+| E26 Foundation | – |
+| E27 Feed ingestion | E26 |
+| E28 Server API | E27 |
+| E29 Reader UI | E28 |
+| E30 Luau plugins | E27 |
+| E31 Scraping and plugin tooling | E30 |
+| E32 Library management | E29, E30 |
+| E33 Tailscale access | E29 |
+| E34 Release | E31, E32, E33 |
+
+Epics E26 to E29 make the first usable version. The API and UI epics can run in parallel with the plugin epics once ingestion is done.
