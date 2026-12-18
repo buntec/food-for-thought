@@ -46,7 +46,7 @@ pub(super) struct Batch {
     pub result: FetchResult,
     pub plan: identity::Plan,
     warning: Option<String>,
-    retry: Option<u64>,
+    retry: Option<i64>,
 }
 
 impl Batch {
@@ -56,7 +56,7 @@ impl Batch {
                 "UPDATE feeds SET last_error=?1,
                 retry_after_until=last_success_at+?2,
                 next_fetch_at=max(next_fetch_at,last_success_at+coalesce(?2,0)) WHERE id=?3",
-                params![message, self.retry.map(|s| s as i64 + 1), feed],
+                params![message, self.retry, feed],
             )?;
         }
         Ok(())
@@ -141,7 +141,7 @@ pub(super) async fn prepare(
                     let message = format!("entry {}: {error}", item.index + 1);
                     tracing::warn!(?feed, "{message}");
                     batch.warning.get_or_insert(message);
-                    batch.retry = batch.retry.max(error.retry_after_seconds());
+                    batch.retry = batch.retry.max(error.retry_delay());
                     continue 'entries;
                 }
             }

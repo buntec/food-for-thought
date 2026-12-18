@@ -164,7 +164,8 @@ impl Scheduler {
                 let changed = db.execute(
                     "UPDATE feeds SET fetch_interval_seconds=?1,
                 next_fetch_at=CASE WHEN last_success_at IS NOT NULL AND error_count=0
-                    AND next_fetch_at IS NOT NULL THEN last_success_at + coalesce(?1, ?2)
+                    AND next_fetch_at IS NOT NULL THEN
+                    max(last_success_at + coalesce(?1, ?2), coalesce(retry_after_until, last_success_at))
                     ELSE next_fetch_at END WHERE id=?3",
                     (seconds.map(NonZeroU32::get), default, id),
                 )?;
@@ -466,12 +467,15 @@ impl FetchError {
             .saturating_add(u64::from(delay.subsec_nanos() != 0));
         Some(seconds.min(MAX_RETRY_SECONDS))
     }
+
+    pub(super) fn retry_delay(&self) -> Option<i64> {
+        // Integer timestamps truncate receipt time. Allow one extra second.
+        Some((self.retry_after_seconds()? + 1).min(MAX_RETRY_SECONDS) as i64)
+    }
 }
 
 fn retry_after_until(now: i64, error: &FetchError) -> Option<i64> {
-    // Integer timestamps truncate receipt time. Allow one extra second.
-    let seconds = (error.retry_after_seconds()? + 1).min(MAX_RETRY_SECONDS);
-    Some(now.saturating_add(seconds as i64))
+    Some(now.saturating_add(error.retry_delay()?))
 }
 
 fn backoff(now: i64, count: i64) -> i64 {

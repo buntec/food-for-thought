@@ -846,7 +846,7 @@ mod subscriptions {
             "/limited",
             get(move || {
                 count.fetch_add(1, Ordering::SeqCst);
-                async { (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "7200")]) }
+                async { (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "900000")]) }
             }),
         ))
         .await;
@@ -880,7 +880,20 @@ mod subscriptions {
         let feed = db.feed(1).await.unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert!(feed.last_error.unwrap().contains("429"));
-        assert!(feed.retry_after_until.unwrap() >= feed.last_success_at.unwrap() + 7200);
+        let scheduler = fft_core::feeds::Scheduler::new(
+            db.clone(),
+            fft_core::feeds::FeedSource::new(fft_core::http::HttpClient::new().unwrap()),
+        );
+        scheduler
+            .set_interval(1, std::num::NonZeroU32::new(30))
+            .await
+            .unwrap();
+        let updated = db.feed(1).await.unwrap();
+        assert_eq!(updated.next_fetch_at, feed.retry_after_until);
+        assert_eq!(
+            feed.retry_after_until.unwrap(),
+            feed.last_success_at.unwrap() + 7 * 86400
+        );
         assert_eq!(feed.next_fetch_at, feed.retry_after_until);
         let entries = db.entries(1).await.unwrap();
         assert_eq!(entries.len(), 2);
