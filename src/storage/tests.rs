@@ -390,3 +390,28 @@ async fn reader_migration_preserves_flags_and_cascades() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn folder_upgrade_keeps_assignments_and_prevents_id_reuse() {
+    let dir = tempdir().unwrap();
+    let old = Storage::initialize(dir.path(), &MIGRATIONS[..6]).unwrap();
+    old.write(|conn| {
+        conn.execute_batch(
+            "INSERT INTO folders(id,name) VALUES(42,'News');
+         INSERT INTO feeds(id,url,source,config,folder_id)
+         VALUES(1,'https://example.org','feed','null',42);",
+        )
+    })
+    .await
+    .unwrap();
+    drop(old);
+
+    let db = Storage::open(dir.path()).await.unwrap();
+    assert_eq!(db.feed(1).await.unwrap().folder_id, Some(42));
+    assert_eq!(db.folders().await.unwrap()[0].name, "News");
+    db.write(|conn| conn.execute("DELETE FROM folders WHERE id=42", []))
+        .await
+        .unwrap();
+    assert_eq!(db.feed(1).await.unwrap().folder_id, None);
+    assert!(db.ensure_folder("New".into()).await.unwrap() > 42);
+}

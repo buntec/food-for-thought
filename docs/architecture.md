@@ -30,7 +30,8 @@ Every food-for-thought epic holds a copy of this file. Epic E26 commits it to th
   - `entry_identities` and `entry_keys` map publisher IDs and fallback keys to stable integers within a feed
   - `entries`: identity, feed, URL, title, author, dates, original content
   - `entry_state`: immutable feed ID for filtered indexes, read and starred timestamps. Separate, so that feed updates never touch it
-  - `folders`, `tags`, `entry_tags`, `plugin_kv`, `entries_fts`
+  - `folders` use non-reusable IDs so stale requests cannot target a replacement folder
+  - `tags`, `entry_tags`, `plugin_kv`, `entries_fts`
 - Entries have stable integer IDs, which keeps a Google Reader-compatible API possible later. Reader pages and mark-read operations use the maximum arrival ID from the initial list as an inclusive cutoff.
 - Store original HTML and sanitize it when serving, so sanitizer fixes apply to old entries.
 - Deleting an entry keeps its identity and keys as a tombstone so refresh cannot bring it back as unread. Starred entries never expire.
