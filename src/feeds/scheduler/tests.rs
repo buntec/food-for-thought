@@ -457,3 +457,29 @@ async fn rejected_write_still_consumes_the_tick() {
     tick(&mut s, 101, Some(Ok(FetchResult::default())), &mut requests).await;
     assert_eq!(db.feed(b).await.unwrap().last_success_at, Some(101));
 }
+
+#[tokio::test]
+async fn panicking_source_does_not_monopolize_the_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Storage::open(dir.path()).await.unwrap();
+    let a = add(&db, "a").await;
+    let b = add(&db, "b").await;
+    let (mut s, mut requests) = scheduler(db.clone());
+    let worker = s.clone();
+    let job = tokio::spawn(async move {
+        let (stop, _receiver) = watch::channel(());
+        worker.tick(&stop).await
+    });
+    // Dropping the reply makes the stub panic while fetching the oldest feed.
+    drop(requests.recv().await.unwrap());
+    assert!(job.await.unwrap_err().is_panic());
+    tick(
+        &mut s,
+        10001,
+        Some(Ok(FetchResult::default())),
+        &mut requests,
+    )
+    .await;
+    assert_eq!(db.feed(b).await.unwrap().last_success_at, Some(10001));
+    assert_eq!(db.feed(a).await.unwrap().last_success_at, None);
+}

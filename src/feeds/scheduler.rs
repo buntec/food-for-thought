@@ -65,6 +65,21 @@ pub struct Scheduler {
     now: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
+// JoinSet observes panics after the job has lost its feed ID. Remember
+// which subscription to defer while the job unwinds.
+struct DeferOnPanic<'a> {
+    scheduler: &'a Scheduler,
+    id: i64,
+}
+
+impl Drop for DeferOnPanic<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.scheduler.defer(self.id, "fetch panicked");
+        }
+    }
+}
+
 impl Scheduler {
     /// Schedules subscriptions with source "feed".
     pub fn new(db: Storage, source: impl Source<Error = FetchError> + 'static) -> Self {
@@ -190,6 +205,10 @@ impl Scheduler {
                 if self.cooldowns.lock().unwrap().contains_key(&id) {
                     continue;
                 }
+                let _guard = DeferOnPanic {
+                    scheduler: self,
+                    id,
+                };
                 match self.claim(id, Mode::Scheduled).await {
                     Ok(Claim::Skipped(_)) => continue,
                     Err(error) => self.defer(id, error),
@@ -210,8 +229,8 @@ impl Scheduler {
         Ok(())
     }
 
-    fn defer(&self, id: i64, error: StorageError) {
-        tracing::error!(id, %error, "feed refresh storage failure");
+    fn defer(&self, id: i64, error: impl std::fmt::Display) {
+        tracing::error!(id, %error, "deferring feed refresh");
         self.cooldowns
             .lock()
             .unwrap()
