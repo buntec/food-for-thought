@@ -139,6 +139,10 @@ async fn verified(
 
 // A broken feed is not a site. Never silently substitute a different subscription.
 fn feed_document(body: &str) -> bool {
+    // JSON Feed uses a top-level object. Even truncated JSON can contain HTML links.
+    if body.trim_start().starts_with(['{', '[']) {
+        return true;
+    }
     let mut reader = Reader::from_str(body);
     loop {
         match reader.read_event() {

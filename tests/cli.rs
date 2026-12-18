@@ -626,4 +626,26 @@ mod subscriptions {
             format!("{site}/posts")
         );
     }
+
+    #[tokio::test]
+    async fn invalid_json_feed_does_not_subscribe_to_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let site = serve_fixture(
+            Router::new()
+                .route(
+                    "/broken.json",
+                    get(|| async { r#"{"version":"https://jsonfeed.org/version/1","items":["# }),
+                )
+                .route("/feed", get(|| async { RSS })),
+        )
+        .await;
+        let error = run(tmp.path(), &["add", &format!("{site}/broken.json")], 1).await;
+        assert!(
+            error["error"]
+                .as_str()
+                .unwrap()
+                .contains("not a valid feed")
+        );
+        assert_eq!(run(tmp.path(), &["list"], 0).await, json!([]));
+    }
 }
