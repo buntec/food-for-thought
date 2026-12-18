@@ -295,7 +295,17 @@ impl Policy {
         })
     }
 
-    async fn authenticated(&self, headers: &HeaderMap) -> bool {
+    async fn current_hash(&self) -> Result<String, StatusCode> {
+        tokio::fs::read_to_string(&self.path)
+            .await
+            .map_err(|error| {
+                tracing::error!(address = %self.config.bind, path = %self.path.display(), %error,
+                "cannot read password file");
+                StatusCode::SERVICE_UNAVAILABLE
+            })
+    }
+
+    async fn authenticated(&self, headers: &HeaderMap) -> Result<bool, StatusCode> {
         let Some(token) = headers
             .get_all(header::COOKIE)
             .iter()
@@ -304,22 +314,20 @@ impl Policy {
             .filter_map(|s| s.trim().split_once('='))
             .find_map(|(name, value)| (name == self.cookie).then_some(value))
         else {
-            return false;
+            return Ok(false);
         };
         let hash = {
             let sessions = self.sessions.lock().unwrap();
             let Some(session) = sessions.get(token) else {
-                return false;
+                return Ok(false);
             };
             if session.issued.elapsed() >= LIFETIME {
-                return false;
+                return Ok(false);
             }
             session.hash.clone()
         };
         // A fresh salt on every CLI rotation revokes even same-password sessions.
-        tokio::fs::read_to_string(&self.path)
-            .await
-            .is_ok_and(|current| current == hash)
+        Ok(self.current_hash().await? == hash)
     }
 
     async fn login(&self, req: Request) -> Response {
@@ -335,17 +343,29 @@ impl Policy {
         let Some(slot) = self.attempts.reserve(peer.ip().to_canonical()) else {
             return (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, "60")]).into_response();
         };
-        let path = self.path.clone();
+        let hash = match self.current_hash().await {
+            Ok(hash) => hash,
+            Err(status) => return status.into_response(),
+        };
         let verified = spawn_blocking(move || {
-            let hash = fs::read_to_string(path).ok()?;
-            Argon2::default()
-                .verify_password(&password, &parse_hash(&hash)?)
-                .ok()?;
-            Some(hash)
+            let parsed = parse_hash(&hash).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+            match Argon2::default().verify_password(&password, &parsed) {
+                Ok(()) => Ok(hash),
+                Err(argon2::password_hash::Error::Password) => Err(StatusCode::UNAUTHORIZED),
+                Err(_) => Err(StatusCode::SERVICE_UNAVAILABLE),
+            }
         })
-        .await;
-        let Ok(Some(hash)) = verified else {
-            return StatusCode::UNAUTHORIZED.into_response();
+        .await
+        .unwrap_or(Err(StatusCode::INTERNAL_SERVER_ERROR));
+        let hash = match verified {
+            Ok(hash) => hash,
+            Err(status) => {
+                if status.is_server_error() {
+                    tracing::error!(address = %self.config.bind, path = %self.path.display(),
+                        "password verification unavailable, check password file");
+                }
+                return status.into_response();
+            }
         };
         self.attempts.release(&slot);
         let Ok(bytes) = random::<32>() else {
@@ -398,8 +418,10 @@ impl Policy {
             if path == "/api/login" {
                 return self.login(req).await;
             }
-            if !self.authenticated(req.headers()).await {
-                return StatusCode::UNAUTHORIZED.into_response();
+            match self.authenticated(req.headers()).await {
+                Ok(true) => {}
+                Ok(false) => return StatusCode::UNAUTHORIZED.into_response(),
+                Err(status) => return status.into_response(),
             }
         }
         next.run(req).await
@@ -505,6 +527,27 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn password_file_failures_are_not_bad_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let config: Listener = toml::from_str("bind='127.0.0.1:3000'\nauth='password'").unwrap();
+        let policy = config
+            .policy(([127, 0, 0, 1], 3000).into(), dir.path())
+            .unwrap();
+        let login = || {
+            Request::builder()
+                .method("POST")
+                .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 4567))))
+                .body(Body::from("example"))
+                .unwrap()
+        };
+        assert_eq!(policy.login(login()).await.status(), 503);
+        fs::write(&policy.path, "broken").unwrap();
+        assert_eq!(policy.login(login()).await.status(), 503);
+        save_password(dir.path(), "example").unwrap();
+        assert_eq!(policy.login(login()).await.status(), 204);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn expired_cookie_cannot_be_replayed() {
         let dir = tempfile::tempdir().unwrap();
@@ -522,9 +565,15 @@ mod tests {
         );
         let mut headers = HeaderMap::new();
         headers.insert(header::COOKIE, "fft_session_3000=token".parse().unwrap());
-        assert!(policy.authenticated(&headers).await);
+        assert!(policy.authenticated(&headers).await.unwrap());
+        fs::remove_file(&policy.path).unwrap();
+        assert_eq!(
+            policy.authenticated(&headers).await,
+            Err(StatusCode::SERVICE_UNAVAILABLE)
+        );
+        fs::write(&policy.path, "current").unwrap();
         tokio::time::advance(LIFETIME).await;
-        assert!(!policy.authenticated(&headers).await);
+        assert!(!policy.authenticated(&headers).await.unwrap());
     }
 
     #[tokio::test(start_paused = true)]
