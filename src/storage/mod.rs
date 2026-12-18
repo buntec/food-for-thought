@@ -2,6 +2,7 @@
 
 use std::fs::{self, File};
 use std::io;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -130,7 +131,16 @@ async fn run<T: Send + 'static>(
     operation: impl FnOnce(&mut Connection) -> rusqlite::Result<T> + Send + 'static,
 ) -> Result<T> {
     spawn_blocking(move || {
-        let result = operation(&mut conn);
+        // Tokio keeps the pool alive after a worker panic. Release any raw SQL
+        // transaction before passing the panic on to the task's JoinHandle.
+        let result = panic::catch_unwind(AssertUnwindSafe(|| operation(&mut conn))).unwrap_or_else(
+            |payload| {
+                if !conn.is_autocommit() {
+                    let _ = conn.execute_batch("ROLLBACK");
+                }
+                panic::resume_unwind(payload)
+            },
+        );
         if !conn.is_autocommit() {
             conn.execute_batch("ROLLBACK")?;
             result?;

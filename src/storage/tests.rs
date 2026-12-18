@@ -291,3 +291,21 @@ async fn unfinished_transactions_are_rolled_back_before_reuse() {
         .unwrap();
     assert_eq!(values(&live).unwrap().1, 44);
 }
+
+#[tokio::test]
+async fn panicking_operation_releases_the_writer() {
+    let dir = tempdir().unwrap();
+    let live = seed(dir.path());
+    let storage = Storage::open(dir.path()).await.unwrap();
+    let failure = storage
+        .write::<()>(|conn| {
+            conn.execute_batch("BEGIN IMMEDIATE; DELETE FROM items")?;
+            panic!("operation panicked");
+        })
+        .await;
+    assert!(matches!(failure, Err(StorageError::Worker(err)) if err.is_panic()));
+    live.busy_timeout(Duration::ZERO).unwrap();
+    live.execute("UPDATE items SET value = value + 1", [])
+        .unwrap();
+    assert_eq!(storage.write(|conn| values(conn)).await.unwrap().1, 43);
+}
