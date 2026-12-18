@@ -27,73 +27,197 @@ fn fallback(entry: &Entry) -> String {
     key
 }
 
-fn matches(tx: &Transaction<'_>, feed: i64, key: &str) -> Result<Vec<i64>> {
-    tx.prepare_cached("SELECT entry_id FROM entry_keys WHERE feed_id=? AND key=?")?
-        .query_map((feed, key), |row| row.get(0))?
-        .collect()
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+struct Keys {
+    id: Option<String>,
+    fallback: String,
+    title_date: Option<[u8; 32]>,
+    body: Option<[u8; 32]>,
 }
 
-fn unique(ids: &[i64]) -> Option<i64> {
-    match ids {
-        [id] => Some(*id),
-        _ => None,
+impl Keys {
+    fn new(entry: &Entry) -> Self {
+        let title = nonempty(&entry.title);
+        Self {
+            id: nonempty(&entry.source_id).map(|id| format!("id:{id}")),
+            fallback: fallback(entry),
+            title_date: (title.is_some() || entry.published_at.is_some()).then(|| {
+                Sha256::digest(serde_json::json!([title, entry.published_at]).to_string()).into()
+            }),
+            body: nonempty(&entry.content).map(|body| Sha256::digest(body).into()),
+        }
     }
 }
 
-// Detect collisions across the whole response before the first upsert.
-// Exact repeats of the same pair are harmless.
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+enum Strength {
+    Fallback,
+    PublisherId,
+    Both,
+}
+
+struct Candidate {
+    key: i64,
+    strength: Strength,
+    title_date: bool,
+    body: bool,
+    live: bool,
+}
+
+fn best_match(
+    tx: &Transaction<'_>,
+    feed: i64,
+    keys: &Keys,
+    repeated_id: bool,
+) -> Result<Option<Candidate>> {
+    let mut query = tx.prepare_cached(
+        "SELECT k.entry_id, max(k.key=?2), max(k.key=?3),
+                i.title_date IS ?4, i.body IS ?5, e.id IS NOT NULL
+         FROM entry_keys k JOIN entry_identities i ON i.id=k.entry_id
+         LEFT JOIN entries e ON e.id=i.id
+         WHERE k.feed_id=?1 AND k.key IN (?2,?3)
+         GROUP BY k.entry_id",
+    )?;
+    let mut candidates = query
+        .query_map(
+            params![feed, keys.id, keys.fallback, keys.title_date, keys.body],
+            |row| {
+                let id = row.get::<_, Option<bool>>(1)?.unwrap_or(false);
+                let alt = row.get::<_, bool>(2)?;
+                Ok(Candidate {
+                    key: row.get(0)?,
+                    strength: match (id, alt) {
+                        (true, true) => Strength::Both,
+                        (true, false) => Strength::PublisherId,
+                        _ => Strength::Fallback,
+                    },
+                    title_date: row.get(3)?,
+                    body: row.get(4)?,
+                    live: row.get(5)?,
+                })
+            },
+        )?
+        .collect::<Result<Vec<_>>>()?;
+
+    // A known repeated GUID alone must never absorb a new article.
+    let ambiguous_id = repeated_id
+        || candidates
+            .iter()
+            .filter(|c| c.strength != Strength::Fallback)
+            .count()
+            > 1;
+    candidates.retain(|c| match c.strength {
+        Strength::Both => true,
+        Strength::PublisherId => !ambiguous_id,
+        Strength::Fallback => {
+            c.live
+                || (keys.title_date.is_some() && c.title_date)
+                || (keys.body.is_some() && c.body)
+                || (keys.id.is_none() && c.title_date && c.body)
+        }
+    });
+    // A previous alias can remain on two identities after they split.
+    // Prefer the newer allocation on an otherwise identical double match.
+    candidates.sort_by_key(|c| (c.strength, c.title_date, c.body, c.key));
+    let Some(best) = candidates.pop() else {
+        return Ok(None);
+    };
+    if best.strength == Strength::Fallback
+        && keys.id.is_some()
+        && candidates
+            .last()
+            .is_some_and(|other| (other.title_date, other.body) == (best.title_date, best.body))
+    {
+        return Ok(None);
+    }
+    Ok(Some(best))
+}
+
+fn remember(tx: &Transaction<'_>, feed: i64, key: i64, keys: &Keys) -> Result<()> {
+    tx.prepare_cached(
+        "UPDATE entry_identities SET title_date=?1,body=?2
+        WHERE id=?3 AND (title_date,body) IS NOT (?1,?2)",
+    )?
+    .execute(params![keys.title_date, keys.body, key])?;
+    for alias in keys.id.iter().chain([&keys.fallback]) {
+        tx.prepare_cached(
+            "INSERT INTO entry_keys(feed_id,key,entry_id,seen)
+            VALUES(?1,?2,?3,(SELECT coalesce(max(seen),0)+1 FROM entry_keys WHERE entry_id=?3))
+            ON CONFLICT DO UPDATE SET seen=excluded.seen",
+        )?
+        .execute(params![feed, alias, key])?;
+    }
+    // Bound both kinds of alias independently, even for tombstones.
+    for pattern in ["id:*", "url:*", "hash:*"] {
+        tx.prepare_cached(
+            "DELETE FROM entry_keys WHERE entry_id=?1 AND key IN (
+            SELECT key FROM entry_keys WHERE entry_id=?1 AND key GLOB ?2
+            ORDER BY seen DESC,key LIMIT -1 OFFSET 4)",
+        )?
+        .execute((key, pattern))?;
+    }
+    Ok(())
+}
+
 pub(super) fn store(tx: &Transaction<'_>, feed: i64, entries: &[Entry]) -> Result<usize> {
-    let keys: Vec<_> = entries
-        .iter()
-        .map(|e| {
-            (
-                nonempty(&e.source_id).map(|id| format!("id:{id}")),
-                fallback(e),
-            )
-        })
-        .collect();
-    let mut partners = HashMap::new();
+    // Collapse only exact identity repeats, keeping the last payload.
+    let mut distinct = HashMap::new();
+    for (index, entry) in entries.iter().enumerate() {
+        distinct.insert(Keys::new(entry), index);
+    }
+    let mut ids = HashSet::new();
     let mut repeated = HashSet::new();
-    for (id, alt) in &keys {
-        if let Some(id) = id {
-            for (key, other) in [(id, alt), (alt, id)] {
-                if partners
-                    .insert(key, other)
-                    .is_some_and(|previous| previous != other)
-                {
-                    repeated.insert(key);
-                }
-            }
+    for id in distinct.keys().filter_map(|k| k.id.as_ref()) {
+        if !ids.insert(id) {
+            repeated.insert(id);
         }
     }
 
-    let mut added = 0;
-    for (entry, (id, alt)) in entries.iter().zip(&keys) {
-        let by_alt = matches(tx, feed, alt)?;
-        let existing = if let Some(id) = id {
-            let by_id = matches(tx, feed, id)?;
-            // A repeated ID is useful only together with its fallback.
-            by_id
-                .iter()
-                .find(|n| by_alt.contains(n))
-                .copied()
-                .or_else(|| {
-                    if repeated.contains(id) {
-                        None
-                    } else {
-                        unique(&by_id)
-                    }
-                })
-                .or_else(|| {
-                    if repeated.contains(alt) {
-                        None
-                    } else {
-                        unique(&by_alt)
-                    }
-                })
-        } else {
-            by_alt.into_iter().min()
+    // Resolve against one snapshot. Reserve stronger matches before weaker
+    // ones, with a deterministic tie break independent of response order.
+    let mut matches = Vec::new();
+    for (keys, &index) in &distinct {
+        let repeated_id = keys.id.as_ref().is_some_and(|id| repeated.contains(id));
+        let candidate = best_match(tx, feed, keys, repeated_id)?;
+        matches.push((keys, index, candidate));
+    }
+    matches.sort_by_key(|(keys, _, c)| {
+        (
+            std::cmp::Reverse(c.as_ref().map(|c| (c.strength, c.title_date, c.body))),
+            *keys,
+        )
+    });
+    let mut claimed = HashSet::new();
+    let mut plan = Vec::new();
+    let mut stale_ids = Vec::new();
+    for (keys, index, candidate) in matches {
+        let existing = match candidate {
+            Some(c) if claimed.insert(c.key) => Some(c.key),
+            Some(c) => {
+                // Former aliases are now separate articles. Leaving this ID
+                // on both would make a later link move ambiguous.
+                if c.strength != Strength::Fallback
+                    && let Some(id) = &keys.id
+                    && !repeated.contains(id)
+                {
+                    stale_ids.push((c.key, id));
+                }
+                None
+            }
+            None => None,
         };
+        plan.push((index, keys, existing));
+    }
+    for (key, id) in stale_ids {
+        tx.execute(
+            "DELETE FROM entry_keys WHERE entry_id=? AND key=?",
+            (key, id),
+        )?;
+    }
+    plan.sort_by_key(|(index, _, _)| *index);
+    let mut added = 0;
+    for (index, keys, existing) in plan {
+        let entry = &entries[index];
         let key = match existing {
             Some(key) => key,
             None => {
@@ -105,12 +229,7 @@ pub(super) fn store(tx: &Transaction<'_>, feed: i64, entries: &[Entry]) -> Resul
                 )?
             }
         };
-        for alias in id.iter().chain([alt]) {
-            tx.prepare_cached(
-                "INSERT INTO entry_keys(feed_id,key,entry_id) VALUES(?,?,?) ON CONFLICT DO NOTHING",
-            )?
-            .execute(params![feed, alias, key])?;
-        }
+        remember(tx, feed, key, keys)?;
         let fields = params![
             key,
             feed,

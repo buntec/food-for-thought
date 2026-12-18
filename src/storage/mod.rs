@@ -17,6 +17,7 @@ use tokio::task::spawn_blocking;
 const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/001_init.sql"),
     include_str!("../../migrations/002_feeds.sql"),
+    include_str!("../../migrations/003_entry_matching.sql"),
 ];
 const TEMP_PREFIX: &str = ".fft-backup-";
 const KEEP_BACKUPS: usize = 3;

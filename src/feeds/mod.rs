@@ -108,13 +108,72 @@ fn feed(row: &Row<'_>) -> rusqlite::Result<Feed> {
     })
 }
 
+#[derive(Debug, PartialEq)]
+pub struct Folder {
+    pub id: i64,
+    pub name: String,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct StoredEntry {
+    pub id: i64,
+    pub url: Option<String>,
+    pub title: Option<String>,
+    pub author: Option<String>,
+    pub published_at: Option<i64>,
+    pub updated_at: Option<i64>,
+    pub content: Option<String>,
+    pub fetched_at: i64,
+    pub read_at: Option<i64>,
+    pub starred_at: Option<i64>,
+}
+
 impl Storage {
+    pub async fn folders(&self) -> Result<Vec<Folder>, StorageError> {
+        self.read(|db| {
+            db.prepare("SELECT id,name FROM folders ORDER BY name")?
+                .query_map([], |row| {
+                    Ok(Folder {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                    })
+                })?
+                .collect()
+        })
+        .await
+    }
+
+    pub async fn entries(&self, feed_id: i64) -> Result<Vec<StoredEntry>, StorageError> {
+        self.read(move |db| {
+            db.prepare(
+                "SELECT e.*,s.read_at,s.starred_at FROM entries e
+            JOIN entry_state s ON s.entry_id=e.id WHERE e.feed_id=? ORDER BY e.id",
+            )?
+            .query_map([feed_id], |row| {
+                Ok(StoredEntry {
+                    id: row.get("id")?,
+                    url: row.get("url")?,
+                    title: row.get("title")?,
+                    author: row.get("author")?,
+                    published_at: row.get("published_at")?,
+                    updated_at: row.get("updated_at")?,
+                    content: row.get("content")?,
+                    fetched_at: row.get("fetched_at")?,
+                    read_at: row.get("read_at")?,
+                    starred_at: row.get("starred_at")?,
+                })
+            })?
+            .collect()
+        })
+        .await
+    }
+
     pub async fn ensure_folder(&self, name: String) -> Result<i64, StorageError> {
         self.write(move |db| {
             db.query_row(
-                "INSERT INTO folders(name) VALUES(trim(?))
+                "INSERT INTO folders(name) VALUES(?)
                 ON CONFLICT(name) DO UPDATE SET name=excluded.name RETURNING id",
-                [name],
+                [name.trim()],
                 |row| row.get(0),
             )
         })
@@ -178,10 +237,9 @@ impl Storage {
             let tx = db.transaction()?;
             let state = result.state;
             let n = tx.execute(
-                "UPDATE feeds SET url=coalesce(?,url), etag=?, last_modified=?, source_state=?,
+                "UPDATE feeds SET etag=?, last_modified=?, source_state=?,
                 last_success_at=unixepoch(), error_count=0, last_error=NULL WHERE id=?",
                 params![
-                    result.permanent_url,
                     state.etag,
                     state.last_modified,
                     state.source_state.to_string(),
@@ -190,6 +248,15 @@ impl Storage {
             )?;
             if n == 0 {
                 return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+            if let Some(url) = result.permanent_url {
+                // Keep both subscriptions when the redirect target is already taken.
+                tx.execute(
+                    "UPDATE feeds SET url=?1 WHERE id=?2 AND NOT EXISTS (
+                    SELECT 1 FROM feeds other WHERE other.url=?1 AND other.source=feeds.source
+                    AND other.config=feeds.config)",
+                    (url, id),
+                )?;
             }
             if let Some(details) = result.details {
                 tx.execute(

@@ -69,21 +69,16 @@ fn item(id: &str, url: &str) -> Entry {
     }
 }
 
-async fn rows(db: &Storage) -> Vec<(i64, Option<String>, Option<i64>, Option<i64>)> {
-    db.read(|db|db.prepare("SELECT id,content,read_at,starred_at FROM entries JOIN entry_state ON entry_id=id ORDER BY id")?
-        .query_map([],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?.collect()).await.unwrap()
-}
-
 #[tokio::test]
 async fn edits_and_changing_ids_preserve_state_across_restart() {
     let (dir, db, id) = setup().await;
     assert_eq!(fetch(&db, id, vec![item(" a ", "old")]).await, 1);
-    let key = rows(&db).await[0].0;
+    let key = db.entries(id).await.unwrap()[0].id;
     db.set_entry_state(key, Some(true), Some(true))
         .await
         .unwrap();
-    let mut expected = rows(&db).await;
-    assert!(expected[0].2.is_some() && expected[0].3.is_some());
+    let mut expected = db.entries(id).await.unwrap();
+    assert!(expected[0].read_at.is_some() && expected[0].starred_at.is_some());
     drop(db);
     let db = Storage::open(dir.path()).await.unwrap();
     for (guid, url) in [
@@ -95,9 +90,10 @@ async fn edits_and_changing_ids_preserve_state_across_restart() {
     ] {
         let mut entry = item(guid, url);
         entry.content = Some(format!("<script>{guid}</script>"));
-        expected[0].1 = entry.content.clone();
+        expected[0].url = entry.url.clone();
+        expected[0].content = entry.content.clone();
         assert_eq!(fetch(&db, id, vec![entry]).await, 0);
-        assert_eq!(rows(&db).await, expected);
+        assert_eq!(db.entries(id).await.unwrap(), expected);
     }
     let feed = db.feed(id).await.unwrap();
     assert_eq!(feed.details.title.as_deref(), Some("page 6"));
@@ -113,8 +109,8 @@ async fn edits_and_changing_ids_preserve_state_across_restart() {
     .unwrap();
     assert_eq!(db.feed(id).await.unwrap().details, feed.details);
     db.set_entry_state(key, Some(false), None).await.unwrap();
-    expected[0].2 = None;
-    assert_eq!(rows(&db).await, expected);
+    expected[0].read_at = None;
+    assert_eq!(db.entries(id).await.unwrap(), expected);
 }
 
 #[tokio::test]
@@ -137,8 +133,11 @@ async fn collisions_survive_reordering_partial_responses_and_exact_duplicates() 
     assert_eq!(fetch(&db, id, vec![d, c, b.clone(), a]).await, 0);
     assert_eq!(fetch(&db, id, vec![b, item("same", "three")]).await, 1);
     assert_eq!(fetch(&db, id, vec![item("same", "four")]).await, 1);
-    assert_eq!(rows(&db).await[1].1.as_deref(), Some("edited"));
-    assert_eq!(rows(&db).await.len(), 6);
+    assert_eq!(
+        db.entries(id).await.unwrap()[1].content.as_deref(),
+        Some("edited")
+    );
+    assert_eq!(db.entries(id).await.unwrap().len(), 6);
 }
 
 #[tokio::test]
@@ -166,7 +165,10 @@ async fn linkless_title_and_date_or_content() {
     a.updated_at = Some(42);
     a.source_id = Some("now has id".into());
     assert_eq!(fetch(&db, id, vec![a, c]).await, 0);
-    assert_eq!(rows(&db).await[0].1.as_deref(), Some("changed"));
+    assert_eq!(
+        db.entries(id).await.unwrap()[0].content.as_deref(),
+        Some("changed")
+    );
 }
 
 #[tokio::test]
@@ -175,16 +177,31 @@ async fn tombstones_and_aliases_are_feed_local() {
     let mut config = db.feed(id).await.unwrap().config;
     config.url.push_str("/other");
     let other = db.add_feed(config, None).await.unwrap();
-    assert_eq!(fetch(&db, id, vec![item("a", "url")]).await, 1);
+    let original = Entry {
+        title: Some("story".into()),
+        ..item("a", "url")
+    };
+    assert_eq!(fetch(&db, id, vec![original.clone()]).await, 1);
     db.write(|db| db.execute_batch("DELETE FROM entries"))
         .await
         .unwrap();
-    assert_eq!(fetch(&db, id, vec![item("new", "url")]).await, 0);
+    assert_eq!(
+        fetch(
+            &db,
+            id,
+            vec![Entry {
+                source_id: Some("new".into()),
+                ..original
+            }]
+        )
+        .await,
+        0
+    );
     assert_eq!(fetch(&db, id, vec![item("new", "changed")]).await, 0);
-    assert!(rows(&db).await.is_empty());
+    assert!(db.entries(id).await.unwrap().is_empty());
     assert_eq!(fetch(&db, other, vec![item("a", "url")]).await, 1);
     assert!(db.remove_feed(id).await.unwrap());
-    assert_eq!(rows(&db).await.len(), 1);
+    assert_eq!(db.entries(other).await.unwrap().len(), 1);
     db.remove_feed(other).await.unwrap();
     assert_eq!(
         db.read(
@@ -214,9 +231,215 @@ async fn late_failure_rolls_back_metadata_entries_and_keys() {
         .await
         .unwrap();
     assert!(db.store_fetch(id, result).await.is_err());
-    assert!(rows(&db).await.is_empty());
+    assert!(db.entries(id).await.unwrap().is_empty());
     let after = db.feed(id).await.unwrap();
     assert_eq!(after.state, feed.state);
     assert_eq!(after.details, feed.details);
     assert_eq!(fetch(&db, id, vec![item("a", "ok")]).await, 1);
+}
+
+#[tokio::test]
+async fn folders_normalize_whitespace() {
+    let (_dir, db, id) = setup().await;
+    let folder = db.ensure_folder("News\n".into()).await.unwrap();
+    assert_eq!(db.feed(id).await.unwrap().folder_id, Some(folder));
+    assert!(db.ensure_folder("\t".into()).await.is_err());
+    assert_eq!(
+        db.folders().await.unwrap(),
+        vec![Folder {
+            id: folder,
+            name: "News".into()
+        }]
+    );
+}
+
+#[tokio::test]
+async fn reused_url_cannot_claim_a_moving_story() {
+    for moved in [false, true] {
+        for reverse in [false, true] {
+            let (_dir, db, id) = setup().await;
+            fetch(&db, id, vec![item("a", "latest")]).await;
+            let key = db.entries(id).await.unwrap()[0].id;
+            db.set_entry_state(key, Some(true), Some(true))
+                .await
+                .unwrap();
+            let a = item("a", "archive/a");
+            if moved {
+                fetch(&db, id, vec![a.clone()]).await;
+            }
+            let mut batch = vec![a, item("b", "latest")];
+            if reverse {
+                batch.reverse();
+            }
+            assert_eq!(fetch(&db, id, batch.clone()).await, 1);
+            batch.reverse();
+            assert_eq!(fetch(&db, id, batch).await, 0);
+            let rows = db.entries(id).await.unwrap();
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0].id, key);
+            assert_eq!(rows[0].url.as_deref(), Some("archive/a"));
+            assert!(rows[0].read_at.is_some() && rows[0].starred_at.is_some());
+            assert_eq!(rows[1].url.as_deref(), Some("latest"));
+            assert!(rows[1].read_at.is_none() && rows[1].starred_at.is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn previously_aliased_ids_split_once() {
+    for reverse in [false, true] {
+        let (_dir, db, id) = setup().await;
+        let mut batch = vec![item("a", "home"), item("b", "home")];
+        assert_eq!(fetch(&db, id, vec![batch[0].clone()]).await, 1);
+        assert_eq!(fetch(&db, id, vec![batch[1].clone()]).await, 0);
+        if reverse {
+            batch.reverse();
+        }
+        assert_eq!(fetch(&db, id, batch.clone()).await, 1);
+        batch.reverse();
+        assert_eq!(fetch(&db, id, batch).await, 0);
+        for guid in ["b", "a"] {
+            let article = Entry {
+                title: Some(guid.into()),
+                ..item(guid, "home")
+            };
+            assert_eq!(fetch(&db, id, vec![article]).await, 0);
+        }
+        let rows = db.entries(id).await.unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].title.as_deref(), Some("a"));
+        assert_eq!(rows[1].title.as_deref(), Some("b"));
+        assert_eq!(fetch(&db, id, vec![item("b", "moved")]).await, 0);
+        assert_eq!(
+            db.entries(id).await.unwrap()[1].url.as_deref(),
+            Some("moved")
+        );
+    }
+}
+
+#[tokio::test]
+async fn shared_keys_keep_distinct_articles_on_partial_fetches() {
+    for (guid, url, same_title) in [
+        ("", "home", false),
+        ("same", "home", false),
+        ("", "", true),
+        ("same", "home", true),
+    ] {
+        let (_dir, db, id) = setup().await;
+        let mut batch: Vec<_> = ["one", "two", "three"]
+            .into_iter()
+            .map(|name| Entry {
+                title: Some(if same_title { "Update" } else { name }.into()),
+                content: same_title.then(|| name.into()),
+                ..item(guid, url)
+            })
+            .collect();
+        assert_eq!(fetch(&db, id, batch.clone()).await, 3);
+        let before = db.entries(id).await.unwrap();
+        batch.reverse();
+        assert_eq!(fetch(&db, id, batch.clone()).await, 0);
+        for article in batch {
+            assert_eq!(fetch(&db, id, vec![article]).await, 0);
+            assert_eq!(db.entries(id).await.unwrap(), before);
+        }
+    }
+}
+
+#[tokio::test]
+async fn link_alone_cannot_hide_a_new_id_after_retention() {
+    let (_dir, db, id) = setup().await;
+    fetch(&db, id, vec![item("a", "home")]).await;
+    db.write(|db| db.execute_batch("DELETE FROM entries"))
+        .await
+        .unwrap();
+    let b = Entry {
+        title: Some("B".into()),
+        ..item("b", "home")
+    };
+    assert_eq!(fetch(&db, id, vec![b.clone()]).await, 1);
+    assert_eq!(fetch(&db, id, vec![item("a", "home"), b]).await, 0);
+    let rows = db.entries(id).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title.as_deref(), Some("B"));
+}
+
+#[tokio::test]
+async fn conflicting_permanent_redirect_keeps_both_subscriptions() {
+    let (_dir, db, target) = setup().await;
+    let mut config = db.feed(target).await.unwrap().config;
+    let https = config.url.clone();
+    config.url = "http://example.org".into();
+    let id = db.add_feed(config.clone(), None).await.unwrap();
+    let mut result = Fake(vec![item("a", "home")])
+        .fetch(&config, &FetchState::default())
+        .await
+        .unwrap();
+    result.permanent_url = Some(https);
+    let state = result.state.clone();
+    assert_eq!(db.store_fetch(id, result).await.unwrap(), 1);
+    let after = db.feed(id).await.unwrap();
+    assert_eq!(after.config, config);
+    assert_eq!(after.state, state);
+    assert!(after.last_success_at.is_some());
+    assert_eq!(db.entries(id).await.unwrap().len(), 1);
+    assert!(db.entries(target).await.unwrap().is_empty());
+    db.store_fetch(
+        id,
+        FetchResult {
+            permanent_url: Some("https://new".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(db.feed(id).await.unwrap().config.url, "https://new");
+}
+
+#[tokio::test]
+async fn unstable_ids_have_bounded_history() {
+    let (_dir, db, id) = setup().await;
+    for n in 0..50 {
+        assert_eq!(
+            fetch(&db, id, vec![item(&n.to_string(), "home")]).await,
+            usize::from(n == 0)
+        );
+    }
+    assert_eq!(
+        db.read(
+            |db| db.query_row("SELECT count(*) FROM entry_keys", [], |r| r
+                .get::<_, i64>(0))
+        )
+        .await
+        .unwrap(),
+        5
+    );
+    assert_eq!(fetch(&db, id, vec![item("46", "moved")]).await, 0);
+}
+
+#[tokio::test]
+async fn absence_of_content_can_distinguish_shared_titles() {
+    let (_dir, db, id) = setup().await;
+    let a = Entry {
+        title: Some("Update".into()),
+        ..Default::default()
+    };
+    let b = Entry {
+        content: Some("details".into()),
+        ..a.clone()
+    };
+    assert_eq!(fetch(&db, id, vec![a.clone(), b.clone()]).await, 2);
+    let before = db.entries(id).await.unwrap();
+    assert_eq!(fetch(&db, id, vec![b, a]).await, 0);
+    assert_eq!(db.entries(id).await.unwrap(), before);
+}
+
+#[tokio::test]
+async fn bare_link_without_id_stays_deleted() {
+    let (_dir, db, id) = setup().await;
+    fetch(&db, id, vec![item("", "home")]).await;
+    db.write(|db| db.execute_batch("DELETE FROM entries"))
+        .await
+        .unwrap();
+    assert_eq!(fetch(&db, id, vec![item("", "home")]).await, 0);
+    assert!(db.entries(id).await.unwrap().is_empty());
 }
