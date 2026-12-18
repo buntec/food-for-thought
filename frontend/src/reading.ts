@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useInfiniteQuery, useMutation, useMutationState, useQueryClient, type InfiniteData } from '@tanstack/react-query'
-import type { Entry, EntryDetail, EntryPage, EntryQuery, Feed, MarkRead, StateChange, Updated } from './api.generated'
+import type { Entry, EntryDetail, EntryPage, EntryQuery, Feed, MarkRead, RefreshResult, StateChange, Updated } from './api.generated'
 
 export class RequestError extends Error {
   readonly status: number
@@ -141,5 +141,27 @@ export function useReading() {
     mutate, marking: pending.some(change => 'list' in change), error, dismiss: () => setError(false),
     project: (entry: Entry) => pending.reduce(apply, entry),
     feeds: (feeds: Feed[]) => pending.reduce(counts, feeds),
+  }
+}
+
+export function useRefresh(onRefreshed: (added: number) => void) {
+  const client = useQueryClient()
+  const { mutate, isPending, data, isError, reset } = useMutation({
+    mutationKey: ['refresh'],
+    mutationFn: async (path: string) => {
+      const result = await api<RefreshResult | RefreshResult[]>(path, { method: 'POST' })
+      return Array.isArray(result) ? result : [result]
+    },
+    onSuccess(results) {
+      // Asking for a refresh also asks for a fresh queue.
+      for (const key of ['feeds', 'folders', 'entries']) void client.invalidateQueries({ queryKey: [key] })
+      onRefreshed(results.reduce((sum, result) => sum + result.added, 0))
+    },
+  })
+  const failed = data?.filter(result => result.error).length ?? 0
+  return {
+    refresh: mutate, isPending, dismiss: reset,
+    error: isError ? 'Couldn’t refresh.'
+      : failed ? `Couldn’t refresh ${failed} ${failed === 1 ? 'feed' : 'feeds'}.` : null,
   }
 }

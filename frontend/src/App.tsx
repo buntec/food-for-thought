@@ -1,7 +1,7 @@
 // Adapted from Astryx table-inbox, copyright Meta Platforms, Inc. and affiliates.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { useVirtualizer, type VirtualItem } from '@tanstack/react-virtual'
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { defaultRangeExtractor, useVirtualizer, type Range, type VirtualItem } from '@tanstack/react-virtual'
 import { AppShell } from '@astryxdesign/core/AppShell'
 import { SideNav, SideNavItem } from '@astryxdesign/core/SideNav'
 import { HStack, Layout, LayoutContent, LayoutHeader, LayoutPanel, VStack } from '@astryxdesign/core/Layout'
@@ -11,13 +11,22 @@ import { EmptyState } from '@astryxdesign/core/EmptyState'
 import { List, ListItem } from '@astryxdesign/core/List'
 import { TabList, Tab } from '@astryxdesign/core/TabList'
 import { Heading, Text } from '@astryxdesign/core/Text'
-import type { Entry, Feed, Folder } from './api.generated'
-import { Article, date } from './Article'
-import { api, useEntries, useReading } from './reading'
+import { useAnnounce } from '@astryxdesign/core/hooks'
+import type { Entry, EntryDetail, Feed, Folder } from './api.generated'
+import { Article, date, originalUrl } from './Article'
+import { api, RequestError, useEntries, useReading, useRefresh } from './reading'
+import { ShortcutHelp } from './ShortcutHelp'
+import { useShortcuts, useShortcutSetting } from './shortcuts'
+
+const route = /^#(library|feed-\d+|folder-\d+)\/(unread|all|starred)(?:\/(\d+))?$/
 
 function subscribe(update: () => void) {
   window.addEventListener('hashchange', update)
   return () => window.removeEventListener('hashchange', update)
+}
+
+function go(hash: string) {
+  location.hash = hash
 }
 
 function name(feed: Feed) {
@@ -30,7 +39,12 @@ function total(feeds: Feed[]) {
 
 type Positions = Map<string, { offset: number, measurements: VirtualItem[] }>
 
-function Rows({ entries, names, selected, url, more, load, positions, status }: {
+// The entry that shortcuts act on. It is the open one unless the user has
+// moved to another row since, so it only holds for the address it was set at.
+type Cursor = { at: string, id: number, takesFocus: boolean }
+
+function Rows({ entries, names, selected, cursor, request, onFocus, url, more, load, positions, status }: {
+  cursor: number | undefined, request: Cursor | undefined, onFocus: (id: number) => void,
   positions: Positions, status: React.ReactNode,
   entries: Entry[], names: Map<number, string>, selected: number, url: string,
   more: boolean, load: () => void,
@@ -38,17 +52,36 @@ function Rows({ entries, names, selected, url, more, load, positions, status }: 
   const [saved] = useState(() => positions.get(url))
   const ref = useRef<HTMLDivElement>(null)
   const getItemKey = useCallback((index: number) => entries[index].id, [entries])
+  const cursorIndex = entries.findIndex(entry => entry.id === cursor)
+  // Scrolling away must not unmount the focused row.
+  const rangeExtractor = useCallback((range: Range) => {
+    const indexes = defaultRangeExtractor(range)
+    return cursorIndex < 0 || indexes.includes(cursorIndex) ? indexes
+      : [...indexes, cursorIndex].sort((a, b) => a - b)
+  }, [cursorIndex])
   // eslint-disable-next-line react-hooks/incompatible-library -- read the virtual range on each scroll render
   const rows = useVirtualizer({
     initialOffset: saved?.offset, initialMeasurementsCache: saved?.measurements,
     count: entries.length, getScrollElement: () => ref.current,
-    getItemKey, estimateSize: () => 60, useAnimationFrameWithResizeObserver: true, overscan: 8,
+    getItemKey, rangeExtractor, estimateSize: () => 60, useAnimationFrameWithResizeObserver: true, overscan: 8,
   })
   useLayoutEffect(() => {
     return () => {
       positions.set(url, { offset: rows.scrollOffset ?? 0, measurements: rows.takeSnapshot() })
     }
   }, [positions, rows, url])
+  const handled = useRef(request)
+  const followCursor = useEffectEvent(() => {
+    const isRequested = request !== handled.current && request?.takesFocus
+    handled.current = request
+    const row = ref.current?.querySelector(`[data-index="${cursorIndex}"]`)
+    const active = document.activeElement
+    // Back and Forward move focus too, but only if it is already in the list.
+    if (!row || !(isRequested || (ref.current?.contains(active) && !row.contains(active)))) return
+    row.scrollIntoView({ block: 'nearest' })
+    row.querySelector('a')?.focus({ preventScroll: true })
+  })
+  useLayoutEffect(() => followCursor(), [cursor, request])
   const visible = rows.getVirtualItems()
   const last = visible.at(-1)
   const nearEnd = last && last.index >= entries.length - 5
@@ -61,8 +94,11 @@ function Rows({ entries, names, selected, url, more, load, positions, status }: 
       {visible.map(row => {
         const entry = entries[row.index]
         return <section key={entry.id} data-index={row.index} ref={rows.measureElement}
-          style={{ position: 'absolute', insetInline: 0, top: row.start }}>
-          <List>
+          onFocus={() => onFocus(entry.id)}
+          style={{ position: 'absolute', insetInline: 0, top: row.start, scrollMarginBlock: 'var(--spacing-4)',
+            zIndex: entry.id === cursor ? 1 : undefined }}>
+          {/* Neither the list nor the next row may cut off the focus ring. */}
+          <List style={{ overflow: 'visible' }}>
             <ListItem href={url + '/' + entry.id} isSelected={selected === entry.id}
               label={<Text weight={entry.read ? 'normal' : 'bold'} maxLines={2} wordBreak="break-word">
                 {entry.starred && '★ '}{entry.title || 'Untitled'}
@@ -79,8 +115,7 @@ function Rows({ entries, names, selected, url, more, load, positions, status }: 
 export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
   const [positions] = useState<Positions>(() => new Map())
   const hash = useSyncExternalStore(subscribe, () => location.hash)
-  const [, scope = 'library', filter = 'unread', id] =
-    /^#(library|feed-\d+|folder-\d+)\/(unread|all|starred)(?:\/(\d+))?$/.exec(hash) ?? []
+  const [, scope = 'library', filter = 'unread', id] = route.exec(hash) ?? []
   const url = '#' + scope + '/' + filter
   const scopeId = Number(scope.split('-')[1])
   const constraints = {
@@ -107,20 +142,124 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
     return <SideNavItem key={key} label={label} href={'#' + key + '/' + filter}
       isSelected={scope === key} endContent={<Badge label={count} />}>{children}</SideNavItem>
   }
-  const feedItem = (feed: Feed) => nav('feed-' + feed.id, name(feed), feed.unread)
   const first = pages.data?.pages[0]
+  const [moved, setMoved] = useState<Cursor>()
+  const cursor = moved?.at === hash ? moved.id : id ? Number(id) : undefined
+  const scroller = useRef<HTMLDivElement>(null)
+  const tabs = useRef<Record<string, HTMLButtonElement | null>>({})
+  const client = useQueryClient()
+  const announce = useAnnounce()
+  const { refresh, isPending: isRefreshing, ...refreshing } = useRefresh(added =>
+    announce(added ? `${added} new ${added === 1 ? 'entry' : 'entries'}` : 'No new entries'))
+  const refreshList = () => {
+    if (!isRefreshing) refresh((scope === 'library' ? 'feeds' : scope.replace('-', 's/')) + '/refresh')
+  }
+  const canMarkAll = first && !reading.marking && subscriptions.data
+    && (pages.hasNextPage || entries.some(entry => !entry.read))
+  const markAll = () => {
+    if (canMarkAll) reading.mutate({ list: { ...constraints, snapshot: first.snapshot }, feeds, entries })
+  }
+
+  function select(entry: number, opens: boolean) {
+    const at = opens ? url + '/' + entry : hash
+    setMoved({ at, id: entry, takesFocus: true })
+    if (opens) go(at)
+  }
+  // Lists run from the newest ID down. Comparing IDs also works when the
+  // current entry has left the list, such as after unstarring it.
+  function step(direction: 1 | -1, opens: boolean) {
+    const target = cursor === undefined ? (direction > 0 ? entries[0] : undefined)
+      : direction > 0 ? entries.find(entry => entry.id < cursor) : entries.findLast(entry => entry.id > cursor)
+    if (target) select(target.id, opens)
+    else if (direction > 0 && hasNextPage && !isFetching) void fetchNextPage()
+  }
+  function open() {
+    const target = cursor ?? entries[0]?.id
+    if (target !== undefined) select(target, true)
+  }
+  function page(direction: 1 | -1, event: KeyboardEvent) {
+    if (cursor === undefined || cursor !== Number(id)) {
+      if (direction > 0 && !event.repeat) open()
+      return
+    }
+    const pane = scroller.current
+    if (pane) {
+      const before = pane.scrollTop
+      pane.scrollBy({ top: direction * pane.clientHeight * 0.9, behavior: 'instant' })
+      if (Math.abs(pane.scrollTop - before) >= 1) return
+    } else if (client.getQueryState(['entry', cursor])?.status === 'pending') return
+    // Holding Space stops at the end instead of racing through the queue.
+    if (!event.repeat) step(direction, true)
+  }
+  function current() {
+    const opened = cursor === Number(id) ? client.getQueryState<EntryDetail>(['entry', cursor]) : undefined
+    if (opened?.error instanceof RequestError && opened.error.status === 404) return
+    const entry = opened?.data?.entry ?? entries.find(item => item.id === cursor)
+    return entry && reading.project(entry)
+  }
+  function toggle(flag: 'read' | 'starred') {
+    const entry = current()
+    if (!entry) return
+    const next = !entry[flag]
+    reading.mutate({ entry, patch: flag === 'read' ? { read: next } : { starred: next } })
+    announce(flag === 'read' ? (next ? 'Marked read' : 'Marked unread') : next ? 'Starred' : 'Unstarred')
+  }
+  // Step through the sidebar as shown, leaving out feeds in collapsed folders.
+  function stepList(direction: 1 | -1) {
+    const links = [...document.querySelectorAll<HTMLAnchorElement>('nav a[href^="#"]')]
+      .filter(link => route.test(link.hash))
+    const at = links.findIndex(link => link.hasAttribute('aria-current'))
+    const rest = direction > 0 ? links.slice(at + 1) : links.slice(0, Math.max(at, 0)).reverse()
+    const link = rest.find(item => !item.closest('[aria-hidden="true"], [inert]'))
+    if (!link) return
+    link.focus()
+    go(link.hash)
+  }
+  function show(next: string) {
+    go('#' + scope + '/' + next)
+    tabs.current[next]?.focus()
+  }
+  // Undefined until first opened, so that the dialog costs nothing before.
+  const [isHelpOpen, setHelpOpen] = useState<boolean>()
+  const [hasShortcuts, setHasShortcuts] = useShortcutSetting()
+  useShortcuts({
+    next: () => step(1, true), previous: () => step(-1, true),
+    selectNext: () => step(1, false), selectPrevious: () => step(-1, false),
+    open, pageDown: event => page(1, event), pageUp: event => page(-1, event),
+    read: () => toggle('read'), star: () => toggle('starred'),
+    original() {
+      const entry = current()
+      const original = entry && originalUrl(entry)
+      if (original) window.open(original, '_blank', 'noopener,noreferrer')
+    },
+    markAll, refresh: refreshList,
+    nextList: () => stepList(1), previousList: () => stepList(-1),
+    unread: () => show('unread'), all: () => show('all'), starred: () => show('starred'),
+    help: () => setHelpOpen(true),
+  }, hasShortcuts)
+
+  const problems = [
+    reading.error && { message: 'Couldn’t save the change.', dismiss: reading.dismiss },
+    refreshing.error && { message: refreshing.error, dismiss: refreshing.dismiss },
+  ].filter(problem => !!problem)
+  const feedItem = (feed: Feed) => nav('feed-' + feed.id, name(feed), feed.unread)
   const status = pages.isError
     ? <EmptyState title="Couldn’t load entries" actions={
       <Button label="Retry" onClick={() => pages.isFetchNextPageError ? pages.fetchNextPage() : pages.refetch()} />
     } />
     : pages.isFetching ? <EmptyState isCompact title="Loading entries…" /> : null
-  return <AppShell contentPadding={0} mobileNav={false}
-    banner={reading.error && <HStack padding={2} vAlign="center" gap={3}>
-      <strong role="alert">Couldn’t save the change.</strong>
-      <Button variant="ghost" label="Dismiss" onClick={reading.dismiss} />
-    </HStack>}
+  return <><AppShell contentPadding={0} mobileNav={false}
+    banner={problems.length > 0 && <VStack gap={0}>
+      {problems.map(({ message, dismiss }) => <HStack key={message} padding={2} vAlign="center" gap={3}>
+        <strong role="alert">{message}</strong>
+        <Button variant="ghost" label="Dismiss" onClick={dismiss} />
+      </HStack>)}
+    </VStack>}
     sideNav={<SideNav header={<Heading level={3}>food-for-thought</Heading>}
-      footer={<Button variant="secondary" label={'Appearance · ' + mode} onClick={cycle} />}>
+      footer={<VStack gap={2}>
+        <Button variant="secondary" label="Keyboard shortcuts" onClick={() => setHelpOpen(true)} />
+        <Button variant="secondary" label={'Appearance · ' + mode} onClick={cycle} />
+      </VStack>}>
       {nav('library', 'All feeds', total(feeds))}
       {subscriptions.isPending || folders.isPending ? <Text>Loading feeds…</Text>
         : subscriptions.isError || folders.isError
@@ -138,26 +277,32 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
       <VStack gap={0}>
         <HStack gap={3} vAlign="center" hAlign="between" wrap="wrap" padding={4}>
           <Heading level={2} maxLines={1}>{title ?? 'Entries'}</Heading>
-          <Button size="sm" variant="secondary" label="Mark all read"
-            isDisabled={!first || reading.marking || !subscriptions.data || (!pages.hasNextPage && !entries.some(e => !e.read))}
-            onClick={() => first && reading.mutate({ list: { ...constraints, snapshot: first.snapshot }, feeds, entries })} />
+          <HStack gap={2}>
+            <Button size="sm" variant="secondary" label="Refresh" isLoading={isRefreshing} onClick={refreshList} />
+            <Button size="sm" variant="secondary" label="Mark all read" isDisabled={!canMarkAll} onClick={markAll} />
+          </HStack>
         </HStack>
         <TabList value={filter} onChange={value => { location.hash = scope + '/' + value }}>
-          <Tab value="unread" label="Unread" />
-          <Tab value="all" label="All" />
-          <Tab value="starred" label="Starred" />
+          <Tab value="unread" label="Unread" ref={tab => { tabs.current.unread = tab }} />
+          <Tab value="all" label="All" ref={tab => { tabs.current.all = tab }} />
+          <Tab value="starred" label="Starred" ref={tab => { tabs.current.starred = tab }} />
         </TabList>
       </VStack>
     </LayoutHeader>}
       content={entries.length
         ? <Rows key={url} positions={positions} status={status} entries={entries} names={names} url={url} selected={Number(id)}
+          cursor={cursor} request={moved}
+          onFocus={entry => { if (entry !== cursor) setMoved({ at: hash, id: entry, takesFocus: false }) }}
           more={pages.hasNextPage && !pages.isFetching && !pages.isError} load={pages.fetchNextPage} />
         : <LayoutContent padding={6}>{status ?? <EmptyState title={
           filter === 'unread' ? 'All caught up' : filter === 'starred' ? 'No starred entries' : 'No entries'
         } />}</LayoutContent>}
       end={<LayoutPanel width="58%" padding={0} hasDivider label="Reading pane">
-        {id ? <Article key={id} id={Number(id)} reading={reading} />
+        {id ? <Article key={id} id={Number(id)} reading={reading} scroller={scroller} />
           : <VStack padding={6}><EmptyState title="Select an entry" description="Choose an article from the list to read it here." /></VStack>}
       </LayoutPanel>} />
   </AppShell>
+  {isHelpOpen !== undefined && <ShortcutHelp isOpen={isHelpOpen} onOpenChange={setHelpOpen}
+    isEnabled={hasShortcuts} onEnabledChange={setHasShortcuts} />}
+  </>
 }

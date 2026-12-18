@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useRef } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, type Ref } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { HStack, Layout, LayoutContent, LayoutHeader, VStack } from '@astryxdesign/core/Layout'
 import { EmptyState } from '@astryxdesign/core/EmptyState'
@@ -10,6 +10,10 @@ import { api, RequestError, type useReading } from './reading'
 export function date(entry: Entry) {
   return new Date((entry.published_at ?? entry.fetched_at) * 1000).toLocaleDateString(undefined,
     { month: 'short', day: 'numeric', year: 'numeric' })
+}
+
+export function originalUrl(entry: Entry) {
+  return entry.url && /^https?:\/\//i.test(entry.url) ? entry.url : undefined
 }
 
 // Publisher markup has no Astryx component props. Apply the theme to the
@@ -44,7 +48,9 @@ const Body = memo(function Body({ html }: { html: string }) {
   }} dangerouslySetInnerHTML={{ __html: html }} />
 })
 
-export function Article({ id, reading }: { id: number, reading: ReturnType<typeof useReading> }) {
+export function Article({ id, reading, scroller }: {
+  id: number, reading: ReturnType<typeof useReading>, scroller: Ref<HTMLDivElement>,
+}) {
   const detail = useQuery({
     queryKey: ['entry', id],
     // Keep the list for navigation, but release potentially large article
@@ -69,6 +75,7 @@ export function Article({ id, reading }: { id: number, reading: ReturnType<typeo
     />
   </VStack>
 
+  const original = originalUrl(entry)
   return <Layout contentWidth={640} header={
     <LayoutHeader hasDivider padding={4}>
       <HStack gap={2} wrap="wrap">
@@ -76,12 +83,12 @@ export function Article({ id, reading }: { id: number, reading: ReturnType<typeo
           onClick={() => mutate({ entry, patch: { read: !entry.read } })} />
         <Button variant="secondary" label={entry.starred ? 'Unstar' : 'Star'}
           onClick={() => mutate({ entry, patch: { starred: !entry.starred } })} />
-        {entry.url && /^https?:\/\//i.test(entry.url) &&
-          <Button variant="ghost" href={entry.url} target="_blank" rel="noopener noreferrer" label="Open original ↗" />}
+        {original &&
+          <Button variant="ghost" href={original} target="_blank" rel="noopener noreferrer" label="Open original ↗" />}
       </HStack>
     </LayoutHeader>
   }>
-    <LayoutContent isScrollable padding={6}>
+    <LayoutContent ref={scroller} isScrollable padding={6}>
       <VStack gap={4}>
         <Heading level={1} wordBreak="break-word">{entry.title || 'Untitled'}</Heading>
         <Text color="secondary" wordBreak="break-word">{[entry.author, date(entry)].filter(Boolean).join(' · ')}</Text>
