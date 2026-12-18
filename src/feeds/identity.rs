@@ -1,0 +1,300 @@
+use super::Entry;
+use rusqlite::{Result, Transaction, params};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+
+fn nonempty(value: &Option<String>) -> Option<&str> {
+    value.as_deref().map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn fallback(entry: &Entry) -> String {
+    if let Some(url) = nonempty(&entry.url) {
+        return format!("url:{url}");
+    }
+    let title = nonempty(&entry.title);
+    let content = if title.is_none() {
+        nonempty(&entry.content)
+    } else {
+        None
+    };
+    let data = serde_json::json!([title, entry.published_at, content]);
+    let digest = Sha256::digest(data.to_string());
+    use std::fmt::Write;
+    let mut key = String::from("hash:");
+    for byte in digest {
+        write!(key, "{byte:02x}").unwrap();
+    }
+    key
+}
+
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+struct Keys {
+    id: Option<String>,
+    fallback: String,
+    title_date: Option<[u8; 32]>,
+    body: Option<[u8; 32]>,
+}
+
+impl Keys {
+    fn new(entry: &Entry) -> Self {
+        let title = nonempty(&entry.title);
+        Self {
+            id: nonempty(&entry.source_id).map(|id| format!("id:{id}")),
+            fallback: fallback(entry),
+            title_date: (title.is_some() || entry.published_at.is_some()).then(|| {
+                Sha256::digest(serde_json::json!([title, entry.published_at]).to_string()).into()
+            }),
+            body: nonempty(&entry.content).map(|body| Sha256::digest(body).into()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+enum Strength {
+    Fallback,
+    PublisherId,
+    Both,
+}
+
+struct Candidate {
+    key: i64,
+    strength: Strength,
+    title_date: bool,
+    body: bool,
+    live: bool,
+}
+
+enum Match {
+    Found(Candidate),
+    Ambiguous,
+    Missing,
+}
+
+fn best_match(
+    tx: &Transaction<'_>,
+    feed: i64,
+    keys: &Keys,
+    repeated_id: bool,
+    claimed: &HashSet<i64>,
+) -> Result<Match> {
+    let mut query = tx.prepare_cached(
+        "SELECT k.entry_id, max(k.key=?2), max(k.key=?3),
+                i.title_date IS ?4, i.body IS ?5, e.id IS NOT NULL
+         FROM entry_keys k JOIN entry_identities i ON i.id=k.entry_id
+         LEFT JOIN entries e ON e.id=i.id
+         WHERE k.feed_id=?1 AND k.key IN (?2,?3)
+         GROUP BY k.entry_id",
+    )?;
+    let mut candidates = query
+        .query_map(
+            params![feed, keys.id, keys.fallback, keys.title_date, keys.body],
+            |row| {
+                let id = row.get::<_, Option<bool>>(1)?.unwrap_or(false);
+                let alt = row.get::<_, bool>(2)?;
+                Ok(Candidate {
+                    key: row.get(0)?,
+                    strength: match (id, alt) {
+                        (true, true) => Strength::Both,
+                        (true, false) => Strength::PublisherId,
+                        _ => Strength::Fallback,
+                    },
+                    title_date: row.get(3)?,
+                    body: row.get(4)?,
+                    live: row.get(5)?,
+                })
+            },
+        )?
+        .collect::<Result<Vec<_>>>()?;
+
+    // A known repeated GUID alone must never absorb a new article.
+    let ambiguous_id = repeated_id
+        || candidates
+            .iter()
+            .filter(|c| c.strength != Strength::Fallback)
+            .count()
+            > 1;
+    // Count GUID collisions before excluding reserved rows. A repeated
+    // publisher ID remains ambiguous even if only one row is left.
+    candidates.retain(|c| {
+        !claimed.contains(&c.key)
+            && match c.strength {
+                Strength::Both => true,
+                Strength::PublisherId => !ambiguous_id,
+                Strength::Fallback => {
+                    c.live
+                        || (keys.title_date.is_some() && c.title_date)
+                        || (keys.body.is_some() && c.body)
+                        || (keys.id.is_none() && c.title_date && c.body)
+                }
+            }
+    });
+    // A previous alias can remain on two identities after they split.
+    // Prefer the newer allocation on an otherwise identical double match.
+    candidates.sort_by_key(|c| (c.strength, c.title_date, c.body, c.key));
+    let Some(best) = candidates.pop() else {
+        return Ok(Match::Missing);
+    };
+    if best.strength == Strength::Fallback
+        && keys.id.is_some()
+        && candidates
+            .last()
+            .is_some_and(|other| (other.title_date, other.body) == (best.title_date, best.body))
+    {
+        return Ok(Match::Ambiguous);
+    }
+    Ok(Match::Found(best))
+}
+
+fn remember(tx: &Transaction<'_>, feed: i64, key: i64, keys: &Keys) -> Result<()> {
+    tx.prepare_cached(
+        "UPDATE entry_identities SET title_date=?1,body=?2
+        WHERE id=?3 AND (title_date,body) IS NOT (?1,?2)",
+    )?
+    .execute(params![keys.title_date, keys.body, key])?;
+    let fallback_kind = if keys.fallback.starts_with("url:") {
+        "url:*"
+    } else {
+        "hash:*"
+    };
+    let aliases = keys
+        .id
+        .iter()
+        .map(|id| (id, "id:*"))
+        .chain([(&keys.fallback, fallback_kind)]);
+    for (alias, pattern) in aliases {
+        // Each kind has its own recency order. Seeing the newest key
+        // again changes neither that order nor the eviction decision.
+        let changed = tx
+            .prepare_cached(
+                "INSERT INTO entry_keys(feed_id,key,entry_id,seen)
+            VALUES(?1,?2,?3,(SELECT coalesce(max(seen),0)+1 FROM entry_keys
+                             WHERE entry_id=?3 AND key GLOB ?4))
+            ON CONFLICT DO UPDATE SET seen=excluded.seen
+            WHERE seen=0 OR seen < excluded.seen-1",
+            )?
+            .execute(params![feed, alias, key, pattern])?;
+        if changed == 0 {
+            continue;
+        }
+        tx.prepare_cached(
+            "DELETE FROM entry_keys WHERE entry_id=?1 AND key IN (
+            SELECT key FROM entry_keys WHERE entry_id=?1 AND key GLOB ?2
+            ORDER BY seen DESC,key LIMIT -1 OFFSET 4)",
+        )?
+        .execute((key, pattern))?;
+    }
+    Ok(())
+}
+
+pub(super) fn store(tx: &Transaction<'_>, feed: i64, entries: &[Entry]) -> Result<usize> {
+    // Collapse only exact identity repeats, keeping the last payload.
+    let mut distinct = HashMap::new();
+    for (index, entry) in entries.iter().enumerate() {
+        distinct.insert(Keys::new(entry), index);
+    }
+    let mut ids = HashSet::new();
+    let mut repeated = HashSet::new();
+    for id in distinct.keys().filter_map(|k| k.id.as_ref()) {
+        if !ids.insert(id) {
+            repeated.insert(id);
+        }
+    }
+
+    // Resolve against one snapshot. Reserve stronger matches before weaker
+    // ones, with a deterministic tie break independent of response order.
+    let mut claimed = HashSet::new();
+    let mut matches = Vec::new();
+    for (keys, &index) in &distinct {
+        let repeated_id = keys.id.as_ref().is_some_and(|id| repeated.contains(id));
+        let candidate = best_match(tx, feed, keys, repeated_id, &claimed)?;
+        matches.push((keys, index, candidate));
+    }
+    matches.sort_by_key(|(keys, _, candidate)| {
+        let rank = match candidate {
+            Match::Found(c) => Some((c.strength, c.title_date, c.body)),
+            _ => None,
+        };
+        (std::cmp::Reverse(rank), *keys)
+    });
+    let mut plan = Vec::new();
+    let mut retry = Vec::new();
+    let mut stale_ids = Vec::new();
+    for (keys, index, candidate) in matches {
+        match candidate {
+            Match::Found(c) if claimed.insert(c.key) => plan.push((index, keys, Some(c.key))),
+            Match::Found(c) => {
+                // Split former aliases so a later link move follows the right ID.
+                if c.strength != Strength::Fallback
+                    && let Some(id) = &keys.id
+                    && !repeated.contains(id)
+                {
+                    stale_ids.push((c.key, id));
+                }
+                retry.push((index, keys));
+            }
+            Match::Ambiguous => retry.push((index, keys)),
+            Match::Missing => plan.push((index, keys, None)),
+        }
+    }
+    // Reserve all first choices before considering alternatives. Re-query
+    // only collisions so a shared link doesn't require a matrix of matches.
+    for (index, keys) in retry {
+        let repeated_id = keys.id.as_ref().is_some_and(|id| repeated.contains(id));
+        let existing = match best_match(tx, feed, keys, repeated_id, &claimed)? {
+            Match::Found(c) => {
+                claimed.insert(c.key);
+                Some(c.key)
+            }
+            Match::Ambiguous | Match::Missing => None,
+        };
+        plan.push((index, keys, existing));
+    }
+    for (key, id) in stale_ids {
+        tx.execute(
+            "DELETE FROM entry_keys WHERE entry_id=? AND key=?",
+            (key, id),
+        )?;
+    }
+    plan.sort_by_key(|(index, _, _)| *index);
+    let mut added = 0;
+    for (index, keys, existing) in plan {
+        let entry = &entries[index];
+        let key = match existing {
+            Some(key) => key,
+            None => {
+                added += 1;
+                tx.query_row(
+                    "INSERT INTO entry_identities(feed_id) VALUES(?) RETURNING id",
+                    [feed],
+                    |r| r.get(0),
+                )?
+            }
+        };
+        remember(tx, feed, key, keys)?;
+        let fields = params![
+            key,
+            feed,
+            entry.url,
+            entry.title,
+            entry.author,
+            entry.published_at,
+            entry.updated_at,
+            entry.content
+        ];
+        if existing.is_none() {
+            tx.prepare_cached(
+                "INSERT INTO entries(id,feed_id,url,title,author,published_at,updated_at,content)
+                VALUES(?,?,?,?,?,?,?,?)",
+            )?
+            .execute(fields)?;
+            tx.prepare_cached("INSERT INTO entry_state(entry_id) VALUES(?)")?
+                .execute([key])?;
+        } else {
+            // UPDATE only. A missing payload is a tombstone.
+            tx.prepare_cached("UPDATE entries SET url=?3,title=?4,author=?5,published_at=?6,updated_at=?7,content=?8
+                WHERE id=?1 AND feed_id=?2 AND (url,title,author,published_at,updated_at,content)
+                IS NOT (?3,?4,?5,?6,?7,?8)")?.execute(fields)?;
+        }
+    }
+    Ok(added)
+}

@@ -25,12 +25,13 @@ Every food-for-thought epic holds a copy of this file. Epic E26 commits it to th
 - Embedded migrations run at startup, after an automatic backup.
 - Rough schema:
   - `feeds`: URL, source type, plugin config (JSON), folder, ETag/Last-Modified, `next_fetch_at`, error state
-  - `entries`: feed, stable identity key, URL, title, author, dates, original content
+  - `entry_identities` and `entry_keys` map publisher IDs and fallback keys to stable integers within a feed
+  - `entries`: identity, feed, URL, title, author, dates, original content
   - `entry_state`: read, starred, timestamps. Separate, so that feed updates never touch it
   - `folders`, `tags`, `entry_tags`, `plugin_kv`, `entries_fts`
 - Entries have stable integer IDs, which keeps a Google Reader-compatible API possible later.
 - Store original HTML and sanitize it when serving, so sanitizer fixes apply to old entries.
-- Deleted entries leave a tombstone, or those still in the feed would come back as unread. Starred entries never expire.
+- Deleting an entry keeps its identity and keys as a tombstone so refresh cannot bring it back as unread. Starred entries never expire.
 - Images are not stored in the database.
 
 ## Plugins
