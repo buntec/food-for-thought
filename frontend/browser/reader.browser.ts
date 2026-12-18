@@ -243,3 +243,15 @@ test('Back restores list position across filters and feeds', async ({ page }) =>
   await expect(page.getByText('Article text')).toBeVisible()
   await expect.poll(top).toBe(position)
 })
+
+test('appearance stays usable when the browser blocks storage', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'localStorage', {
+      get() { throw new DOMException('Storage blocked', 'SecurityError') },
+    })
+  })
+  await page.reload()
+  await page.getByRole('button', { name: 'Appearance · system' }).click()
+  await expect(page.getByRole('button', { name: 'Appearance · light' })).toBeVisible()
+  await expect(page.getByText('Story 150')).toBeVisible()
+})

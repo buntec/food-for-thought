@@ -12,11 +12,22 @@ const SignIn = lazy(() => import('./SignIn'))
 const modes = ['system', 'light', 'dark'] as const
 
 export function Reader() {
-  const [mode, setMode] = useState(() => modes.find(m => m === localStorage.getItem('appearance')) ?? 'system')
+  const [mode, setMode] = useState(() => {
+    try {
+      const stored = localStorage.getItem('appearance')
+      return modes.find(m => m === stored) ?? 'system'
+    } catch {
+      return 'system'
+    }
+  })
   function cycle() {
     const next = modes[(modes.indexOf(mode) + 1) % modes.length]
-    localStorage.setItem('appearance', next)
     setMode(next)
+    try {
+      localStorage.setItem('appearance', next)
+    } catch {
+      // The override still applies to this tab when storage is unavailable.
+    }
   }
   return <Theme theme={themes[defaultThemeSlug]} mode={mode}>
     <Session mode={mode} cycle={cycle} />
