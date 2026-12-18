@@ -1,5 +1,5 @@
+use std::ffi::OsString;
 use std::io::{self, Write};
-use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
@@ -10,11 +10,11 @@ use fft_core::{Config, ConfigError, Paths};
 struct Cli {
     /// Directory containing config.toml
     #[arg(long, global = true, env = "FFT_CONFIG_DIR", hide_env_values = true)]
-    config_dir: Option<PathBuf>,
+    config_dir: Option<OsString>,
 
     /// Directory for local application data
     #[arg(long, global = true, env = "FFT_DATA_DIR", hide_env_values = true)]
-    data_dir: Option<PathBuf>,
+    data_dir: Option<OsString>,
 
     #[command(subcommand)]
     command: Command,
@@ -35,7 +35,8 @@ enum CliError {
 }
 
 fn run(cli: Cli) -> Result<(), CliError> {
-    let paths = Paths::resolve(cli.config_dir, cli.data_dir)?;
+    // Validate paths after clap has resolved global flags over environment values.
+    let paths = Paths::resolve(cli.config_dir.map(Into::into), cli.data_dir.map(Into::into))?;
     let file = paths.config_file();
     let config = Config::load(&file)?;
 

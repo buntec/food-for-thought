@@ -32,9 +32,11 @@ impl Paths {
         Ok(Self {
             config_dir: config
                 .or_else(|| dirs::config_dir().map(|base| base.join("fft")))
+                .filter(|path| !path.as_os_str().is_empty())
                 .ok_or(ConfigError::MissingDirectory("config"))?,
             data_dir: data
                 .or_else(|| dirs::data_local_dir().map(|base| base.join("fft")))
+                .filter(|path| !path.as_os_str().is_empty())
                 .ok_or(ConfigError::MissingDirectory("data"))?,
         })
     }

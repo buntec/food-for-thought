@@ -58,6 +58,30 @@ fn flags_override_environment_on_either_side_of_subcommand() {
 }
 
 #[test]
+fn empty_directory_overrides_fail_unless_superseded_by_flags() {
+    let tmp = tempdir().unwrap();
+    for (var, flag) in [
+        ("FFT_CONFIG_DIR", "--config-dir"),
+        ("FFT_DATA_DIR", "--data-dir"),
+    ] {
+        let invalid = fft(tmp.path()).env(var, "").arg("config").output().unwrap();
+        assert!(!invalid.status.success());
+        assert!(String::from_utf8(invalid.stderr).unwrap().contains(flag));
+        let invalid = fft(tmp.path()).args(["config", flag, ""]).output().unwrap();
+        assert!(!invalid.status.success());
+    }
+    success(
+        fft(tmp.path())
+            .env("FFT_CONFIG_DIR", "")
+            .env("FFT_DATA_DIR", "")
+            .arg("--config-dir")
+            .arg(tmp.path())
+            .args(["config", "--data-dir"])
+            .arg(tmp.path()),
+    );
+}
+
+#[test]
 fn bad_config_reports_path_and_fails() {
     let tmp = tempdir().unwrap();
     fs::create_dir(tmp.path().join("config")).unwrap();
