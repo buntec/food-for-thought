@@ -4,6 +4,8 @@ mod subscriptions;
 pub use subscriptions::{EntrySummary, FeedSummary, FeedUrlError};
 mod discovery;
 pub use discovery::{Candidate, Discovery, DiscoveryError, discover};
+mod plugin;
+pub use plugin::PluginSource;
 mod builtin;
 pub use builtin::{FeedSource, FetchError, TemporaryError};
 mod identity;

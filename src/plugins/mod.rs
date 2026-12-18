@@ -52,6 +52,9 @@ fn files(directory: &Path) -> io::Result<Vec<PathBuf>> {
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 pub enum Hook {
     Fetch,
+    /// Run fetch with subscription config validation in the same VM.
+    #[doc(hidden)]
+    Source,
     Transform,
 }
 
@@ -59,6 +62,7 @@ impl Hook {
     fn key(self) -> &'static str {
         match self {
             Self::Fetch => "fetch",
+            Self::Source => "source",
             Self::Transform => "transform",
         }
     }
@@ -79,6 +83,12 @@ pub struct Plugins {
     executable: PathBuf,
 }
 
+struct Evaluation {
+    manifest: Manifest,
+    value: serde_json::Value,
+    rate_limit: Option<crate::http::RateLimit>,
+}
+
 impl Plugins {
     /// Pass the path of the fft binary (std::env::current_exe in fft).
     pub fn new(config_dir: &Path, executable: PathBuf) -> Self {
@@ -93,7 +103,7 @@ impl Plugins {
         let directory = self.directory.clone();
         let paths = tokio::task::spawn_blocking(move || files(&directory)).await??;
         Ok(stream::iter(paths)
-            .map(|path| self.evaluate(path, None, None).map_ok(|x| x.0))
+            .map(|path| self.evaluate(path, None, None).map_ok(|x| x.manifest))
             .buffered(worker::MAX_WORKERS)
             .collect()
             .await)
@@ -103,14 +113,14 @@ impl Plugins {
     pub async fn load(&self, name: &str) -> Result<Manifest, PluginError> {
         self.evaluate(self.path(name)?, None, None)
             .await
-            .map(|x| x.0)
+            .map(|x| x.manifest)
     }
 
     /// Exercise a hook with empty inputs. Network and storage are unavailable.
     pub async fn test_hook(&self, name: &str, hook: Hook) -> Result<Manifest, PluginError> {
         self.evaluate(self.path(name)?, Some(hook), None)
             .await
-            .map(|x| x.0)
+            .map(|x| x.manifest)
     }
 
     /// Invoke one fresh hook with JSON inputs and the shared parent services.
@@ -132,7 +142,46 @@ impl Plugins {
             }),
         )
         .await
-        .map(|x| x.1)
+        .map(|x| x.value)
+    }
+
+    pub(crate) async fn fetch<T>(
+        &self,
+        host: &Host,
+        name: &str,
+        config: &crate::feeds::FeedConfig,
+        validate: impl FnOnce(serde_json::Value) -> Result<T, String>,
+    ) -> Result<T, PluginError> {
+        let path = self.path(name)?;
+        let mut options = config.config.clone();
+        let invalid = |detail: &str| PluginError {
+            path: path.clone(),
+            rate_limit: None,
+            detail: format!("1: {detail}"),
+        };
+        let fields = options
+            .as_object_mut()
+            .ok_or_else(|| invalid("config must be a JSON object"))?;
+        if fields.contains_key("url") {
+            return Err(invalid("config.url is supplied by the subscription URL"));
+        }
+        fields.insert("url".into(), config.url.clone().into());
+        let output = self
+            .evaluate(
+                path.clone(),
+                Some(Hook::Source),
+                Some(worker::Input {
+                    host,
+                    config: &options,
+                    entry: &serde_json::Value::Null,
+                }),
+            )
+            .await?;
+        validate(output.value).map_err(|message| PluginError {
+            path,
+            rate_limit: output.rate_limit,
+            detail: format!("{}: {message}", output.manifest.fetch_line),
+        })
     }
 
     fn path(&self, name: &str) -> Result<PathBuf, PluginError> {
@@ -151,7 +200,7 @@ impl Plugins {
         path: PathBuf,
         hook: Option<Hook>,
         input: Option<worker::Input<'_>>,
-    ) -> Result<(Manifest, serde_json::Value), PluginError> {
+    ) -> Result<Evaluation, PluginError> {
         let error = |detail| PluginError {
             path: path.clone(),
             rate_limit: None,
@@ -177,7 +226,11 @@ impl Plugins {
             &mut rate_limit,
         )
         .await
-        .map(|(manifest, data)| (manifest, data.0))
+        .map(|(manifest, data)| Evaluation {
+            manifest,
+            value: data.0,
+            rate_limit,
+        })
         .map_err(|detail| PluginError {
             rate_limit,
             ..error(detail)

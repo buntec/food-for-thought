@@ -82,6 +82,9 @@ fn run(cli: Cli) -> Result<(), CliError> {
     }
     // Validate paths after clap has resolved global flags over environment values.
     let paths = Paths::resolve(cli.config_dir.map(Into::into), cli.data_dir.map(Into::into))?;
+    let plugins = || {
+        std::env::current_exe().map(|exe| fft_core::plugins::Plugins::new(&paths.config_dir, exe))
+    };
     let file = paths.config_file();
     let config = Config::load(&file)?;
 
@@ -91,7 +94,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
             let runtime = tokio::runtime::Runtime::new().map_err(CliError::Runtime)?;
             return runtime.block_on(async {
                 let storage = fft_core::storage::Storage::open(&paths.data_dir).await?;
-                command.run(storage, cli.json).await
+                command.run(storage, cli.json, plugins()?).await
             });
         }
         Command::Serve { port } => {
@@ -110,7 +113,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
             let runtime = tokio::runtime::Runtime::new().map_err(CliError::Runtime)?;
             return runtime.block_on(async {
                 let storage = fft_core::storage::Storage::open(&paths.data_dir).await?;
-                fft_core::server::serve(listeners, storage).await?;
+                fft_core::server::serve(listeners, storage, plugins()?).await?;
                 Ok(())
             });
         }

@@ -7,6 +7,7 @@ pub struct Manifest {
     pub api_version: u32,
     pub hosts: Vec<String>,
     pub fetch: bool,
+    pub(super) fetch_line: usize,
     pub transform: bool,
 }
 
@@ -111,8 +112,26 @@ impl Manifest {
             name: name.into(),
             api_version: 1,
             hosts: hosts(table.raw_get("hosts")?)?,
+            fetch_line: table
+                .raw_get::<Option<mlua::Function>>("fetch")?
+                .and_then(|f| f.info().line_defined)
+                .unwrap_or(1),
             fetch,
             transform,
         })
+    }
+}
+
+impl Manifest {
+    pub(super) fn check_config(&self, config: &serde_json::Value) -> Result<()> {
+        let fields = config
+            .as_object()
+            .ok_or_else(|| Error::runtime("expected config object"))?;
+        for key in fields.keys() {
+            if key != "url" {
+                return Err(Error::runtime(format!("undeclared config field {key:?}")));
+            }
+        }
+        Ok(())
     }
 }

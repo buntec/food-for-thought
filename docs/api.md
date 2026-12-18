@@ -26,7 +26,10 @@ The Rust test suite checks the file byte for byte.
 
 Use `custom_title ?? title ?? url` for display. Publisher updates preserve custom titles.
 The CLI uses the same preference for list and entry summaries.
-A subscription URL identifies its source. Subscribe separately to change sources.
+The `source` field is `feed` for built-in feeds or `plugin:NAME` for Luau feeds.
+The same URL can have several subscriptions with different sources or options.
+Add plugin subscriptions through the CLI. The API supports listing, organizing,
+refreshing and deleting them. Plugin options stay private to the host and plugin.
 
 Submit a feed or site URL. A missing folder returns 404 before discovery.
 Both the CLI and API default bare hosts to HTTPS and remove fragments. A single match subscribes

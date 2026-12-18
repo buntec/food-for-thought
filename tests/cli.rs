@@ -343,6 +343,59 @@ mod serve {
         child.kill().await.unwrap();
     }
 
+    #[tokio::test]
+    async fn plugin_feeds_use_server_plugins_and_shared_refresh_routes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut child, _logs, addr) = start(tmp.path()).await;
+        let dir = tmp.path().join("config/plugins");
+        std::fs::create_dir(&dir).unwrap();
+        let plugin = dir.join("example.lua");
+        let source = r#"return {api_version=1,name="example",hosts={},fetch=function()
+            return {entries={{id="1",title="One"}}}
+        end}"#;
+        std::fs::write(&plugin, source).unwrap();
+        super::success(super::fft(tmp.path()).args([
+            "add",
+            "https://example.org",
+            "--plugin",
+            "example",
+        ]));
+        let origin = format!("http://{addr}");
+        let client = reqwest::Client::new();
+        let call = async |method, path: &str| {
+            let response = client
+                .request(method, format!("{origin}/api/feeds{path}"))
+                .header("Origin", &origin)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+            serde_json::from_str::<serde_json::Value>(&response.text().await.unwrap()).unwrap()
+        };
+        use reqwest::Method;
+        let feeds = call(Method::GET, "").await;
+        assert_eq!(feeds[0]["source"], "plugin:example");
+        assert!(feeds[0].get("config").is_none());
+        std::fs::remove_file(&plugin).unwrap();
+        assert!(call(Method::POST, "/1/refresh").await["error"].is_object());
+        let feeds = call(Method::GET, "").await;
+        assert_eq!(feeds[0]["unread"], 1);
+        assert!(
+            feeds[0]["last_error"]
+                .as_str()
+                .unwrap()
+                .contains("example.lua")
+        );
+        std::fs::write(
+            &plugin,
+            source.replace("id=\"1\"", "id=\"2\"").replace("One", "Two"),
+        )
+        .unwrap();
+        assert_eq!(call(Method::POST, "/refresh").await[0]["added"], 1);
+        child.kill().await.unwrap();
+    }
+
     #[cfg(unix)]
     async fn stalled_request(second_signal: bool) {
         let tmp = tempfile::tempdir().unwrap();
@@ -882,6 +935,163 @@ mod subscriptions {
         run(root, &["remove", "1", "-y"], 0).await;
         assert_eq!(run(root, &["add", &old], 0).await["created"], true);
         assert_eq!(run(root, &import, 0).await["skipped"], json!([old]));
+    }
+
+    #[tokio::test]
+    async fn plugin_source_refresh_and_recovery() {
+        use fft_core::storage::Storage;
+        use std::fs;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let dir = root.join("config/plugins");
+        fs::create_dir_all(&dir).unwrap();
+        let plugin = dir.join("news.lua");
+        let site = serve_fixture(
+            Router::new()
+                .route("/", get(|| async { "<a href='/story'>First</a>" }))
+                .route(
+                    "/limited",
+                    get(|| async { (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "600")]) }),
+                ),
+        )
+        .await;
+        let source = r#"return {api_version=1, name="news", hosts={"127.0.0.1"},
+            fetch=function(ctx)
+                local a = ctx.http.get(ctx.config.url):html():select_one("a")
+                return {title="News", site_url=ctx.config.url, entries={{
+                    id="story", title=a:text(), url=a:link("href"), author="Test",
+                    content="<b>body</b>", published_at=ctx.date("2024-01-01T00:00:00Z")
+                }}}
+            end}"#;
+        fs::write(&plugin, source).unwrap();
+        let args = ["add", &site, "--plugin", "news"];
+        assert_eq!(run(root, &args, 0).await["created"], true);
+        assert_eq!(run(root, &args, 0).await["created"], false);
+        assert_eq!(run(root, &["list"], 0).await[0]["source"], "plugin:news");
+        assert!(super::success(super::fft(root).arg("list")).contains("plugin:news"));
+        let db = Storage::open(&root.join("data")).await.unwrap();
+        let first = db.entries(1).await.unwrap().pop().unwrap();
+        assert_eq!(first.url, Some(format!("{site}/story")));
+        assert_eq!(first.published_at, Some(1704067200));
+        assert_eq!(first.content.as_deref(), Some("<b>body</b>"));
+        db.set_entry_state(first.id, Some(true), Some(true))
+            .await
+            .unwrap();
+        let saved = db.entries(1).await.unwrap();
+        for (code, hint) in [
+            (
+                Some(source.replace("id=\"story\"", "title=\"partial\"},{id=5")),
+                "entries[2]: id",
+            ),
+            (Some("return {".into()), "news.lua:"),
+            (
+                Some(source.replace("fetch=", "transform=")),
+                "missing fetch",
+            ),
+            (None, "news.lua:"),
+        ] {
+            match code {
+                Some(code) => fs::write(&plugin, code).unwrap(),
+                None => fs::remove_file(&plugin).unwrap(),
+            }
+            let row = &run(root, &["refresh"], 3).await[0];
+            let feed = db.feed(1).await.unwrap();
+            assert_eq!(row["error"], json!(feed.last_error));
+            assert!(row["error"].as_str().unwrap().contains(hint), "{row}");
+            assert!(feed.next_fetch_at > feed.last_success_at);
+            assert_eq!(db.entries(1).await.unwrap(), saved);
+        }
+        fs::write(
+            &plugin,
+            source
+                .replace("a:text()", "\"Edited\"")
+                .replace("a:link(\"href\")", "ctx.config.url"),
+        )
+        .unwrap();
+        assert_eq!(run(root, &["refresh", "1"], 0).await[0]["added"], 0);
+        let entries = db.entries(1).await.unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, first.id);
+        assert_eq!(entries[0].title.as_deref(), Some("Edited"));
+        assert!(entries[0].read_at.is_some() && entries[0].starred_at.is_some());
+        let feed = db.feed(1).await.unwrap();
+        assert_eq!(feed.error_count, 0);
+        assert_eq!(
+            feed.next_fetch_at,
+            Some(feed.last_success_at.unwrap() + 3600)
+        );
+        fs::write(
+            plugin,
+            source.replace("get(ctx.config.url)", "get(ctx.config.url..'limited')"),
+        )
+        .unwrap();
+        let row = &run(root, &["refresh"], 3).await[0];
+        assert!(
+            row["error"].as_str().unwrap().contains("news.lua:"),
+            "{row}"
+        );
+        let feed = db.feed(1).await.unwrap();
+        assert!(feed.retry_after_until.unwrap() >= feed.last_success_at.unwrap() + 600);
+        assert_eq!(
+            run(root, &["refresh", "1"], 3).await[0]["skipped"],
+            "retry_at"
+        );
+    }
+
+    #[tokio::test]
+    async fn scheduler_picks_up_due_plugin_subscriptions() {
+        use fft_core::{
+            feeds::{FeedConfig, FeedSource, PluginSource, Scheduler},
+            http::HttpClient,
+            plugins::Plugins,
+            storage::Storage,
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let dir = root.join("plugins");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(
+            dir.join("daily.lua"),
+            r#"return {name="daily",api_version=1,hosts={},
+            fetch=function(ctx) return {entries={{title=ctx.config.url}}} end}"#,
+        )
+        .unwrap();
+        let db = Storage::open(root.join("data")).await.unwrap();
+        let id = db
+            .add_feed(
+                FeedConfig {
+                    source: "plugin:daily".into(),
+                    config: json!({}),
+                    url: "https://example.org/".into(),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        let http = HttpClient::new().unwrap();
+        let plugins = Plugins::new(root, env!("CARGO_BIN_EXE_fft").into());
+        let scheduler = Scheduler::new(db.clone(), FeedSource::new(http.clone()))
+            .with_plugins(PluginSource::new(plugins, http, db.clone()));
+        timeout(
+            Duration::from_secs(10),
+            scheduler.run(async {
+                while db.feed(id).await.unwrap().next_fetch_at == Some(0) {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let feed = db.feed(id).await.unwrap();
+        assert_eq!(
+            feed.next_fetch_at,
+            Some(feed.last_success_at.unwrap() + 3600)
+        );
+        assert_eq!(
+            db.entries(id).await.unwrap()[0].title.as_ref(),
+            Some(&feed.config.url)
+        );
     }
 
     async fn serve_fixture(app: Router) -> String {

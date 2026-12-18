@@ -6,6 +6,7 @@ use serde::Serialize;
 
 #[derive(Serialize)]
 pub struct FeedSummary {
+    pub source: String,
     pub id: i64,
     pub url: String,
     pub title: Option<String>,
@@ -125,10 +126,11 @@ impl Storage {
             db.prepare(
                 "SELECT f.id,f.url,coalesce(f.custom_title,f.title),f.last_error,
             (SELECT count(*) FROM entries e JOIN entry_state s ON s.entry_id=e.id
-             WHERE e.feed_id=f.id AND s.read_at IS NULL) FROM feeds f ORDER BY f.id",
+             WHERE e.feed_id=f.id AND s.read_at IS NULL), f.source FROM feeds f ORDER BY f.id",
             )?
             .query_map([], |row| {
                 Ok(FeedSummary {
+                    source: row.get(5)?,
                     id: row.get(0)?,
                     url: row.get(1)?,
                     title: row.get(2)?,

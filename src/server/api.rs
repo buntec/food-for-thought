@@ -1,7 +1,6 @@
 use crate::{
     feeds::{
-        Discovery, DiscoveryError, FeedConfig, FeedSource, FetchError, Refresh, Scheduler, Skip,
-        discover,
+        Discovery, DiscoveryError, FeedConfig, FetchError, Refresh, Scheduler, Skip, discover,
     },
     http::HttpClient,
     storage::{Storage, StorageError},
@@ -168,7 +167,8 @@ impl From<FetchError> for ApiError {
         let retry_after_seconds = err.retry_after_seconds();
         let code = match err {
             FetchError::NotFeed => Code::NotFeed,
-            FetchError::Temporary(_) => Code::FetchFailed,
+            FetchError::Plugin(e) if e.rate_limit.is_some() => Code::RateLimited,
+            FetchError::Plugin(_) | FetchError::Temporary(_) => Code::FetchFailed,
             FetchError::RateLimited { .. } => Code::RateLimited,
             FetchError::Gone(_) => Code::Gone,
         };
@@ -186,6 +186,7 @@ type Http = Extension<HttpClient>;
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 struct Feed {
+    source: String,
     id: i64,
     url: String,
     title: Option<String>,
@@ -200,7 +201,7 @@ struct Feed {
 }
 
 async fn feeds(Extension(db): Db) -> Reply<Vec<Feed>> {
-    const SQL: &str = "SELECT f.id,f.url,f.title,f.custom_title,f.site_url,f.folder_id,
+    const SQL: &str = "SELECT f.source,f.id,f.url,f.title,f.custom_title,f.site_url,f.folder_id,
         f.last_error,f.last_success_at,f.retry_after_until,f.gone_at,
         (SELECT count(*) FROM entry_state WHERE feed_id=f.id AND read_at IS NULL) AS unread
         FROM feeds f ORDER BY id";
@@ -209,6 +210,7 @@ async fn feeds(Extension(db): Db) -> Reply<Vec<Feed>> {
             db.prepare(SQL)?
                 .query_map([], |r| {
                     Ok(Feed {
+                        source: r.get("source")?,
                         id: r.get("id")?,
                         url: r.get("url")?,
                         title: r.get("title")?,
@@ -462,29 +464,33 @@ fn outcome(feed_id: i64, r: Refresh) -> RefreshResult {
     result
 }
 async fn refresh(
-    Extension(db): Db,
-    Extension(http): Http,
+    Extension(scheduler): Extension<Scheduler>,
     Path(id): Path<i64>,
 ) -> Reply<RefreshResult> {
-    let r = Scheduler::new(db, FeedSource::new(http))
-        .refresh(id)
-        .await?;
+    let r = scheduler.refresh(id).await?;
     if matches!(r, Refresh::Skipped(Skip::Missing)) {
         return Err(Code::NotFound);
     }
     Ok(Json(outcome(id, r)))
 }
-async fn refresh_all(Extension(db): Db, Extension(http): Http) -> Reply<Vec<RefreshResult>> {
-    batch(db, http, None).await
+async fn refresh_all(
+    Extension(db): Db,
+    Extension(scheduler): Extension<Scheduler>,
+) -> Reply<Vec<RefreshResult>> {
+    batch(db, scheduler, None).await
 }
 async fn refresh_folder(
     Extension(db): Db,
-    Extension(http): Http,
+    Extension(scheduler): Extension<Scheduler>,
     Path(id): Path<i64>,
 ) -> Reply<Vec<RefreshResult>> {
-    batch(db, http, Some(id)).await
+    batch(db, scheduler, Some(id)).await
 }
-async fn batch(db: Storage, http: HttpClient, folder: Option<i64>) -> Reply<Vec<RefreshResult>> {
+async fn batch(
+    db: Storage,
+    scheduler: Scheduler,
+    folder: Option<i64>,
+) -> Reply<Vec<RefreshResult>> {
     check_folder(&db, folder).await?;
     let ids = if let Some(folder) = folder {
         db.read(move |db| {
@@ -496,7 +502,7 @@ async fn batch(db: Storage, http: HttpClient, folder: Option<i64>) -> Reply<Vec<
     } else {
         db.feed_ids().await?
     };
-    let scheduler = Scheduler::new(db, FeedSource::new(http));
+
     // Refill slots as soon as any feed finishes, even if the first is slow.
     let scheduler = &scheduler;
     let mut results = stream::iter(ids)

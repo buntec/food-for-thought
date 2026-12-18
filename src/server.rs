@@ -41,8 +41,19 @@ pub enum ServerError {
     Serve(#[source] io::Error),
 }
 
-pub async fn serve(listeners: Vec<Listener>, storage: Storage) -> Result<(), ServerError> {
+pub async fn serve(
+    listeners: Vec<Listener>,
+    storage: Storage,
+    plugins: crate::plugins::Plugins,
+) -> Result<(), ServerError> {
     let http = crate::http::HttpClient::new()?;
+    let scheduler =
+        crate::feeds::Scheduler::new(storage.clone(), crate::feeds::FeedSource::new(http.clone()))
+            .with_plugins(crate::feeds::PluginSource::new(
+                plugins,
+                http.clone(),
+                storage.clone(),
+            ));
     let mut bound = Vec::new();
     for config in &listeners {
         config.validate()?;
@@ -61,6 +72,7 @@ pub async fn serve(listeners: Vec<Listener>, storage: Storage) -> Result<(), Ser
         let app = router()
             .layer(Extension(storage.clone()))
             .layer(Extension(http.clone()))
+            .layer(Extension(scheduler.clone()))
             .layer(axum::middleware::from_fn_with_state(policy, access::guard));
         bound.push((address, listener, app));
     }

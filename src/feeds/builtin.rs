@@ -27,6 +27,8 @@ pub enum TemporaryError {
 #[derive(Debug, thiserror::Error)]
 pub enum FetchError {
     #[error(transparent)]
+    Plugin(#[from] crate::plugins::PluginError),
+    #[error(transparent)]
     Temporary(#[from] TemporaryError),
     #[error("rate limited: {status}")]
     RateLimited {

@@ -1,0 +1,173 @@
+use super::{
+    Entry, FeedConfig, FeedDetails, FetchError, FetchFuture, FetchResult, FetchState, Source,
+};
+use crate::{
+    http::HttpClient,
+    plugins::{Host, Plugins},
+    storage::Storage,
+};
+use serde_json::{Map, Value};
+
+#[derive(Clone)]
+pub struct PluginSource {
+    plugins: Plugins,
+    host: Host,
+}
+
+impl PluginSource {
+    pub fn new(plugins: Plugins, http: HttpClient, db: Storage) -> Self {
+        Self {
+            plugins,
+            host: Host::new(http, db),
+        }
+    }
+}
+
+impl Source for PluginSource {
+    type Error = FetchError;
+
+    fn fetch<'a>(
+        &'a self,
+        config: &'a FeedConfig,
+        _: &'a FetchState,
+    ) -> FetchFuture<'a, FetchError> {
+        Box::pin(async move {
+            let name = config.source.strip_prefix("plugin:").unwrap_or_default();
+            self.plugins
+                .fetch(&self.host, name, config, result)
+                .await
+                .map_err(Into::into)
+        })
+    }
+}
+
+type Fields = Map<String, Value>;
+
+fn string(fields: &mut Fields, key: &str) -> Result<Option<String>, String> {
+    match fields.remove(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) if !s.trim().is_empty() => Ok(Some(s)),
+        _ => Err(format!("{key} must be a nonblank string")),
+    }
+}
+
+fn link(fields: &mut Fields, key: &str) -> Result<Option<String>, String> {
+    let Some(value) = string(fields, key)? else {
+        return Ok(None);
+    };
+    let url = reqwest::Url::parse(&value)
+        .ok()
+        .filter(|u| {
+            matches!(u.scheme(), "http" | "https")
+                && u.username().is_empty()
+                && u.password().is_none()
+        })
+        .ok_or_else(|| format!("{key} must be an absolute HTTP(S) URL without credentials"))?;
+    Ok(Some(url.into()))
+}
+
+fn date(fields: &mut Fields, key: &str) -> Result<Option<i64>, String> {
+    match fields.remove(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_i64()
+            .filter(|&n| chrono::DateTime::from_timestamp(n, 0).is_some())
+            .map(Some)
+            .ok_or_else(|| format!("{key} must be integer Unix seconds (use ctx.date)")),
+    }
+}
+
+fn check_keys(fields: Fields) -> Result<(), String> {
+    if let Some(key) = fields.keys().next() {
+        return Err(format!(
+            "unknown field {:?}",
+            &key[..key.floor_char_boundary(80)]
+        ));
+    }
+    Ok(())
+}
+
+fn entry(value: Value) -> Result<Entry, String> {
+    let Value::Object(mut fields) = value else {
+        return Err("expected an entry table".into());
+    };
+    let item = Entry {
+        source_id: string(&mut fields, "id")?,
+        url: link(&mut fields, "url")?,
+        title: string(&mut fields, "title")?,
+        author: string(&mut fields, "author")?,
+        published_at: date(&mut fields, "published_at")?,
+        updated_at: date(&mut fields, "updated_at")?,
+        content: string(&mut fields, "content")?,
+    };
+    check_keys(fields)?;
+    if item.url.is_none() && item.title.is_none() && item.content.is_none() {
+        return Err("expected at least one of url, title or content".into());
+    }
+    Ok(item)
+}
+
+fn result(value: Value) -> Result<FetchResult, String> {
+    let Value::Object(mut fields) = value else {
+        return Err("fetch must return a table with entries".into());
+    };
+    let items = match fields.remove("entries") {
+        Some(Value::Array(items)) => items,
+        Some(Value::Object(map)) if map.is_empty() => vec![],
+        _ => return Err("fetch.entries must be a dense array".into()),
+    };
+    let details = FeedDetails {
+        title: string(&mut fields, "title")?,
+        site_url: link(&mut fields, "site_url")?,
+    };
+    check_keys(fields)?;
+    let entries = items
+        .into_iter()
+        .enumerate()
+        .map(|(i, v)| entry(v).map_err(|e| format!("fetch.entries[{}]: {e}", i + 1)))
+        .collect::<Result<_, _>>()?;
+    Ok(FetchResult {
+        entries,
+        details: Some(details),
+        ..Default::default()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn checks_the_entire_response_and_reports_one_based_positions() {
+        for invalid in [
+            Value::Null,
+            json!([]),
+            json!({}),
+            json!({"entries":{"key":{}}}),
+            json!({"entries":[],"site_url":"bad"}),
+            json!({"entries":[],"extra":1}),
+        ] {
+            assert!(result(invalid).is_err());
+        }
+        for (item, hint) in [
+            (json!({}), "url, title or content"),
+            (json!({"id":5}), "id"),
+            (json!({"url":"javascript:alert(1)"}), "url"),
+            (json!({"url":"https://user@example.org/"}), "url"),
+            (json!({"title":" "}), "title"),
+            (json!({"author":true}), "author"),
+            (json!({"published_at":"today"}), "published_at"),
+            (json!({"updated_at":1.2}), "updated_at"),
+            (json!({"content":[]}), "content"),
+            (json!({"headline":"wrong"}), "headline"),
+        ] {
+            let error = result(json!({"entries":[{"title":"ok"},item]})).unwrap_err();
+            assert!(
+                error.contains("entries[2]") && error.contains(hint),
+                "{error}"
+            );
+        }
+        assert!(result(json!({"entries":{}})).unwrap().entries.is_empty());
+    }
+}

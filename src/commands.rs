@@ -1,7 +1,10 @@
 use crate::CliError;
 use fft_core::{
-    feeds::{Discovery, FeedConfig, FeedSource, Refresh, Scheduler, Skip, discover},
+    feeds::{
+        Discovery, FeedConfig, FeedSource, PluginSource, Refresh, Scheduler, Skip, Source, discover,
+    },
     http::HttpClient,
+    plugins::Plugins,
     storage::Storage,
 };
 use reqwest::Url;
@@ -21,6 +24,12 @@ pub enum Command {
         /// Choose a discovered feed by URL or 1-based number
         #[arg(long)]
         select: Option<String>,
+        /// Use the named Luau source instead of feed discovery
+        #[arg(long, conflicts_with = "select")]
+        plugin: Option<String>,
+        /// JSON object of plugin options
+        #[arg(long, requires = "plugin", value_name = "JSON")]
+        config: Option<String>,
     },
     /// Import subscriptions from an OPML file without fetching them
     Import { file: std::path::PathBuf },
@@ -72,7 +81,7 @@ fn prompt(question: &str) -> Result<String> {
 }
 
 impl Command {
-    pub async fn run(self, db: Storage, json: bool) -> Result<()> {
+    pub async fn run(self, db: Storage, json: bool, plugins: Plugins) -> Result<()> {
         let interactive = !json && io::stdin().is_terminal() && io::stderr().is_terminal();
         match self {
             Self::Import { file } => {
@@ -114,11 +123,16 @@ impl Command {
             }
             Self::List => print_rows(json, &db.feed_summaries().await?, |f| {
                 format!(
-                    "{}  {} unread  {}  {}{}",
+                    "{}  {} unread  {}  {}{}{}",
                     f.id,
                     f.unread,
                     f.title.as_deref().unwrap_or("(untitled)"),
                     f.url,
+                    if f.source == "feed" {
+                        String::new()
+                    } else {
+                        format!("  {}", f.source)
+                    },
                     f.last_error
                         .as_ref()
                         .map(|e| format!("  error: {e}"))
@@ -137,8 +151,33 @@ impl Command {
                     e.url.as_deref().unwrap_or("")
                 )
             }),
-            Self::Refresh { ids } => refresh(db, ids, json).await,
-            Self::Add { url, select } => add(db, url, select, interactive, json).await,
+            Self::Refresh { ids } => refresh(db, ids, json, plugins).await,
+            Self::Add {
+                url,
+                select,
+                plugin,
+                config,
+            } => {
+                let Some(name) = plugin else {
+                    return add(db, url, select, interactive, json).await;
+                };
+                let config = FeedConfig {
+                    url: parse_url(&url)?.into(),
+                    source: format!("plugin:{name}"),
+                    config: serde_json::from_str(config.as_deref().unwrap_or("{}"))
+                        .map_err(|e| CliError::Message(format!("invalid --config JSON: {e}")))?,
+                };
+                if let Some(id) = db.subscription_id(config.clone()).await? {
+                    return added(&db, id, false, json).await;
+                }
+                let source = PluginSource::new(plugins, HttpClient::new()?, db.clone());
+                let result = source
+                    .fetch(&config, &Default::default())
+                    .await
+                    .map_err(|e| CliError::Message(plain(&e.to_string())))?;
+                let (id, created) = db.subscribe(config, result).await?;
+                added(&db, id, created, json).await
+            }
             Self::Remove { id, yes } => {
                 let feed = match db.feed(id).await {
                     Err(fft_core::storage::StorageError::Sql(
@@ -356,7 +395,7 @@ impl Outcome {
     }
 }
 
-async fn refresh(db: Storage, mut ids: Vec<i64>, json: bool) -> Result<()> {
+async fn refresh(db: Storage, mut ids: Vec<i64>, json: bool, plugins: Plugins) -> Result<()> {
     let batch = ids.is_empty();
     if batch {
         ids = db.feed_ids().await?;
@@ -364,7 +403,9 @@ async fn refresh(db: Storage, mut ids: Vec<i64>, json: bool) -> Result<()> {
         ids.sort_unstable();
         ids.dedup();
     }
-    let scheduler = Scheduler::new(db, FeedSource::new(HttpClient::new()?));
+    let http = HttpClient::new()?;
+    let source = PluginSource::new(plugins, http.clone(), db.clone());
+    let scheduler = Scheduler::new(db, FeedSource::new(http)).with_plugins(source);
     let mut queue = ids.into_iter();
     let mut jobs = JoinSet::new();
     let mut pending = HashMap::new();

@@ -52,6 +52,10 @@ use tower::ServiceExt;
 fn app(db: &Storage) -> Router {
     super::super::router()
         .layer(Extension(db.clone()))
+        .layer(Extension(Scheduler::new(
+            db.clone(),
+            crate::feeds::FeedSource::new(HttpClient::new().unwrap()),
+        )))
         .layer(Extension(HttpClient::new().unwrap()))
 }
 
