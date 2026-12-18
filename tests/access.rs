@@ -43,6 +43,16 @@ fn rejects_invalid_listeners_before_opening_storage() {
         ("127.0.0.1:3001", "auth='proxy'", "origin and identity"),
         (
             "127.0.0.1:3001",
+            "auth='proxy'\norigin='https://proxy.example'\nidentity='山田'",
+            "ASCII HTTP header",
+        ),
+        (
+            "127.0.0.1:3001",
+            "auth='proxy'\norigin='https://proxy.example'\nidentity=\"a\\nb\"",
+            "ASCII HTTP header",
+        ),
+        (
+            "127.0.0.1:3001",
             "auth='local'\nidentity='alice'",
             "proxy authentication",
         ),

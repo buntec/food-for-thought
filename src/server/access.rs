@@ -101,13 +101,17 @@ impl Listener {
             ));
         }
         if self.auth == Auth::Proxy {
-            if self
-                .identity
-                .as_ref()
-                .is_none_or(|s| s.is_empty() || s.contains(',') || s.trim() != s)
-                || self.origin.is_none()
-            {
+            let (Some(identity), Some(_)) = (&self.identity, &self.origin) else {
                 return Err(self.invalid("proxy listener requires origin and identity"));
+            };
+            if identity.is_empty()
+                || identity.contains(',')
+                || identity.trim() != identity
+                || !identity.is_ascii()
+                || axum::http::HeaderValue::from_str(identity).is_err()
+            {
+                return Err(self
+                    .invalid("proxy identity must be a single nonempty ASCII HTTP header value"));
             }
         } else if self.identity.is_some() {
             return Err(self.invalid("identity requires proxy authentication"));
