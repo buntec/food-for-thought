@@ -61,7 +61,8 @@ for the item itself, for example `--item 'ul.news a' --link :scope --title :scop
   Dates start at midnight and missing zones mean UTC. Preview shows Unix seconds.
 
 Preview reports missing fields and invalid dates. With `--json` it returns
-`entries` and `warnings`. If no items or no usable links remain, setup fails.
+`entries` and `warnings`. When subscribing, the JSON result also includes
+`warnings` if the initial fetch produced any. If no items or no usable links remain, setup fails.
 On refresh, check `fft list` for the error. Existing articles stay available.
 
 ### Use a source plugin

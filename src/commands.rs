@@ -196,7 +196,7 @@ impl Command {
                         .map_err(|e| CliError::Message(format!("invalid --config JSON: {e}")))?,
                 };
                 if let Some(id) = db.subscription_id(config.clone()).await? {
-                    return added(&db, id, false, json).await;
+                    return added(&db, id, false, json, &[]).await;
                 }
                 let source = PluginSource::new(plugins, HttpClient::new()?, db.clone());
                 let result = source
@@ -204,7 +204,7 @@ impl Command {
                     .await
                     .map_err(|e| CliError::Message(plain(&e.to_string())))?;
                 let (id, created) = db.subscribe(config, result).await?;
-                added(&db, id, created, json).await
+                added(&db, id, created, json, &[]).await
             }
             Self::Remove { id, yes } => {
                 let feed = match db.feed(id).await {
@@ -267,7 +267,7 @@ async fn add_css(db: Storage, url: String, css: CssArgs, json: bool) -> Result<(
     if !css.preview
         && let Some(id) = db.subscription_id(config.clone()).await?
     {
-        return added(&db, id, false, json).await;
+        return added(&db, id, false, json, &[]).await;
     }
     let (result, warnings) = FeedSource::new(HttpClient::new()?)
         .fetch_css(&config, &Default::default())
@@ -306,19 +306,25 @@ async fn add_css(db: Storage, url: String, css: CssArgs, json: bool) -> Result<(
         return Ok(());
     }
     let (id, created) = db.subscribe(config, result).await?;
-    added(&db, id, created, json).await
+    added(&db, id, created, json, &warnings).await
 }
 
-async fn added(db: &Storage, id: i64, created: bool, json: bool) -> Result<()> {
+async fn added(
+    db: &Storage,
+    id: i64,
+    created: bool,
+    json: bool,
+    warnings: &[String],
+) -> Result<()> {
     let feed = db.feed(id).await?;
     let title = feed.details.title;
     let url = feed.config.url;
     if json {
-        writeln!(
-            io::stdout(),
-            "{}",
-            json!({"id":id,"created":created,"title":title,"url":url})
-        )?
+        let mut result = json!({"id":id,"created":created,"title":title,"url":url});
+        if !warnings.is_empty() {
+            result["warnings"] = json!(warnings);
+        }
+        writeln!(io::stdout(), "{result}")?
     } else {
         let status = if created {
             format!("Added feed {id}")
@@ -390,7 +396,7 @@ async fn add(
     let (id, created) = db
         .subscribe_discovered(candidate.config, result, None)
         .await?;
-    added(&db, id, created, json).await
+    added(&db, id, created, json, &[]).await
 }
 
 #[derive(Serialize)]

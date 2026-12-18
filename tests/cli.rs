@@ -1527,7 +1527,9 @@ mod subscriptions {
             assert!(error.to_string().contains(message), "{error}");
         }
         assert_eq!(run(root, &["list"], 0).await, json!([]));
-        assert_eq!(run(root, &args, 0).await["created"], true);
+        let added = run(root, &args, 0).await;
+        assert_eq!(added["created"], true);
+        assert_eq!(added["warnings"], preview["warnings"]);
         let mut args = args;
         args[3] = "  article ";
         args[5] = "h2 a ";
