@@ -24,6 +24,19 @@ const FILE: &str = "password.phc";
 const SET_PASSWORD: &str = "password required or invalid, run `fft set-password` first";
 const LIFETIME: Duration = Duration::from_secs(12 * 3600);
 
+// PHC parsing alone accepts parameters, versions and salts that Argon2 rejects.
+fn parse_hash(encoded: &str) -> Option<PasswordHash<'_>> {
+    let hash = PasswordHash::new(encoded).ok()?;
+    if hash.algorithm.as_str() != "argon2id" || hash.hash.is_none() {
+        return None;
+    }
+    argon2::Version::try_from(hash.version?).ok()?;
+    argon2::Params::try_from(&hash).ok()?;
+    let mut salt = [0; argon2::password_hash::Salt::MAX_LENGTH];
+    let decoded = hash.salt?.decode_b64(&mut salt).ok()?;
+    (decoded.len() >= argon2::MIN_SALT_LEN).then_some(hash)
+}
+
 fn random<const N: usize>() -> io::Result<[u8; N]> {
     let mut bytes = [0; N];
     getrandom::fill(&mut bytes).map_err(|e| io::Error::other(e.to_string()))?;
@@ -172,11 +185,7 @@ impl Listener {
                 });
             }
         };
-        let parsed = PasswordHash::new(&hash).map_err(|_| self.invalid(SET_PASSWORD))?;
-        if parsed.algorithm.as_str() != "argon2id" || parsed.hash.is_none() || parsed.salt.is_none()
-        {
-            return Err(self.invalid(SET_PASSWORD).into());
-        }
+        parse_hash(&hash).ok_or_else(|| self.invalid(SET_PASSWORD))?;
         Ok(())
     }
 
@@ -330,7 +339,7 @@ impl Policy {
         let verified = spawn_blocking(move || {
             let hash = fs::read_to_string(path).ok()?;
             Argon2::default()
-                .verify_password(&password, &PasswordHash::new(&hash).ok()?)
+                .verify_password(&password, &parse_hash(&hash)?)
                 .ok()?;
             Some(hash)
         })
@@ -426,6 +435,26 @@ pub(super) async fn guard(State(policy): State<Arc<Policy>>, req: Request, next:
 mod tests {
     use super::*;
     use axum::body::Body;
+
+    #[test]
+    fn reject_phc_records_unusable_by_argon2() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener: Listener = toml::from_str("bind='127.0.0.1:0'\nauth='password'").unwrap();
+        let path = dir.path().join(FILE);
+        save_password(dir.path(), "example").unwrap();
+        listener.check_password(dir.path()).unwrap();
+        let hash = fs::read_to_string(&path).unwrap();
+        let salt = hash.split('$').nth(4).unwrap();
+        for bad in [
+            hash.replace("v=19", "v=42"),
+            hash.replace("t=2", "t=0"),
+            hash.replace(salt, "AAAA"),
+        ] {
+            fs::write(&path, bad).unwrap();
+            let err = listener.check_password(dir.path()).unwrap_err();
+            assert!(err.to_string().contains("fft set-password"));
+        }
+    }
 
     #[test]
     fn scoped_ipv6_needs_a_browser_origin() {
