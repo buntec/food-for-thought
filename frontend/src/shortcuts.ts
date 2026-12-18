@@ -66,7 +66,8 @@ export function useShortcuts(handlers: Handlers, isEnabled: boolean) {
     if (!isEnabled) return
     let prefix = { keys: '', expires: 0 }
     function onKeyDown(event: KeyboardEvent) {
-      if (['Shift', 'CapsLock'].includes(event.key)) return
+      // Autofill sends keydown events without a key.
+      if (!event.key || ['Shift', 'CapsLock'].includes(event.key)) return
       const start = event.timeStamp < prefix.expires ? prefix.keys : ''
       prefix = { keys: '', expires: 0 }
       if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return

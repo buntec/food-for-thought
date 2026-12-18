@@ -442,3 +442,10 @@ test('a short article takes the focus too when its row goes', async ({ page }) =
   await expect(row(page, 80)).toHaveCount(0)
   expect(await page.evaluate(() => !!document.activeElement?.querySelector('article'))).toBe(true)
 })
+
+test('ignores key events without a key, as autofill sends them', async ({ page }) => {
+  const errors: Error[] = []
+  page.on('pageerror', error => errors.push(error))
+  await page.evaluate(() => document.body.dispatchEvent(new Event('keydown', { bubbles: true })))
+  expect(errors).toEqual([])
+})
