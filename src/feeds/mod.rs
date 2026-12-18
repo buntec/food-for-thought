@@ -1,4 +1,5 @@
 //! Feed ingestion. All dates are Unix seconds.
+mod css;
 pub mod opml;
 mod subscriptions;
 pub use subscriptions::{EntrySummary, FeedSummary, FeedUrlError};

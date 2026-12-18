@@ -35,6 +35,32 @@ The first articles are available immediately. The next scheduled fetch is
 due one hour later. Adding the same subscription again leaves it unchanged.
 Both outcomes show the stored URL and title.
 
+### Follow an HTML page with CSS selectors
+
+Choose a repeating element in the page's original HTML. Preview the matches first.
+
+```sh
+fft add https://example.org/news --item 'article' --link 'h2 a' \
+  --title h2 --date time --content '.summary' --preview
+```
+
+Remove `--preview` to fetch again and subscribe. Only `--item` and `--link` are
+required. This skips discovery and works on pages that serve the items without
+JavaScript. Quote selectors containing spaces or shell punctuation.
+
+For each item, fft takes the first descendant matching each field. Use `:scope`
+for the item itself, for example `--item 'ul.news a' --link :scope --title :scope`.
+
+- `--link` reads the element's href, resolving relative links against the page base.
+  Items without a usable HTTP(S) link are skipped.
+- `--title` reads plain text. `--content` keeps the element's inner HTML.
+- `--date` reads datetime if present, otherwise text. Use RFC 3339 or RFC 2822.
+  Preview shows publication times as Unix seconds.
+
+Preview reports missing fields and invalid dates. With `--json` it returns
+`entries` and `warnings`. If no items or no usable links remain, setup fails.
+On refresh, check `fft list` for the error. Existing articles stay available.
+
 ### Use a source plugin
 
 For sites without feeds, install a trusted [Luau](https://luau.org/) plugin in the

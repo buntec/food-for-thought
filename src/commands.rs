@@ -16,6 +16,29 @@ use std::{
 };
 use tokio::task::JoinSet;
 
+#[derive(clap::Args, Serialize)]
+pub struct CssArgs {
+    /// CSS selector for repeating items on an HTML page
+    #[arg(long,requires="link",conflicts_with_all=["select","plugin"])]
+    item: Option<String>,
+    /// Select a link with href inside each item (:scope for the item itself)
+    #[arg(long, requires = "item")]
+    link: Option<String>,
+    /// Select title text inside each item
+    #[arg(long, requires = "item")]
+    title: Option<String>,
+    /// Select a datetime attribute or date text inside each item
+    #[arg(long, requires = "item")]
+    date: Option<String>,
+    /// Select an element whose inner HTML becomes the article
+    #[arg(long, requires = "item")]
+    content: Option<String>,
+    /// Show selector results without subscribing
+    #[serde(skip)]
+    #[arg(long, requires = "item")]
+    preview: bool,
+}
+
 #[derive(clap::Subcommand)]
 pub enum Command {
     /// Subscribe to a feed or discover feeds on a site
@@ -30,6 +53,8 @@ pub enum Command {
         /// JSON object of plugin options
         #[arg(long, requires = "plugin", value_name = "JSON")]
         config: Option<String>,
+        #[command(flatten)]
+        css: Box<CssArgs>,
     },
     /// Import subscriptions from an OPML file without fetching them
     Import { file: std::path::PathBuf },
@@ -157,7 +182,11 @@ impl Command {
                 select,
                 plugin,
                 config,
+                css,
             } => {
+                if css.item.is_some() {
+                    return add_css(db, url, *css, json).await;
+                }
                 let Some(name) = plugin else {
                     return add(db, url, select, interactive, json).await;
                 };
@@ -225,6 +254,57 @@ fn choice(input: &str, urls: &[String]) -> Option<usize> {
     }
     let selected = parse_url(input).ok()?;
     urls.iter().position(|url| url == selected.as_str())
+}
+
+async fn add_css(db: Storage, url: String, css: CssArgs, json: bool) -> Result<()> {
+    let config = FeedConfig {
+        url: parse_url(&url)?.into(),
+        source: "css".into(),
+        config: json!(css),
+    };
+    if !css.preview
+        && let Some(id) = db.subscription_id(config.clone()).await?
+    {
+        return added(&db, id, false, json).await;
+    }
+    let (result, warnings) = FeedSource::new(HttpClient::new()?)
+        .fetch_css(&config, &Default::default())
+        .await
+        .map_err(|e| CliError::Message(plain(&e.to_string())))?;
+    if !json {
+        for warning in &warnings {
+            writeln!(io::stderr(), "Warning: {}", plain(warning))?;
+        }
+    }
+    if css.preview {
+        let mut out = io::stdout().lock();
+        if json {
+            writeln!(
+                out,
+                "{}",
+                json!({"entries":result.entries,"warnings":warnings})
+            )?;
+        } else {
+            writeln!(out, "Found {} entries", result.entries.len())?;
+            for entry in result.entries {
+                writeln!(
+                    out,
+                    "{}  {}",
+                    plain(entry.title.as_deref().unwrap_or("(untitled)")),
+                    plain(entry.url.as_deref().unwrap_or_default())
+                )?;
+                if let Some(date) = entry.published_at {
+                    writeln!(out, "  Published: {date}")?;
+                }
+                if let Some(content) = entry.content {
+                    writeln!(out, "  {}", plain(&content))?;
+                }
+            }
+        }
+        return Ok(());
+    }
+    let (id, created) = db.subscribe(config, result).await?;
+    added(&db, id, created, json).await
 }
 
 async fn added(db: &Storage, id: i64, created: bool, json: bool) -> Result<()> {

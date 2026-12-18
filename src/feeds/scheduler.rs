@@ -93,7 +93,7 @@ impl Drop for DeferOnPanic<'_> {
 }
 
 impl Scheduler {
-    /// Schedules subscriptions with source "feed".
+    /// Schedules subscriptions with source "feed" or "css".
     pub fn new(db: Storage, source: impl Source<Error = FetchError> + 'static) -> Self {
         Self {
             db,
@@ -119,7 +119,7 @@ impl Scheduler {
 
     fn adapter(&self, source: &str) -> Option<&dyn Source<Error = FetchError>> {
         match source {
-            "feed" => Some(self.source.as_ref()),
+            "feed" | "css" => Some(self.source.as_ref()),
             s if s.starts_with("plugin:") => Some(self.plugins.as_ref()?),
             _ => None,
         }
@@ -245,7 +245,7 @@ impl Scheduler {
                 .read(move |db| {
                     db.prepare(
                         "SELECT next_fetch_at,id FROM feeds
-                     WHERE (next_fetch_at,id) > (?,?) AND next_fetch_at <= ? AND (source='feed' OR (? AND source GLOB 'plugin:*'))
+                     WHERE (next_fetch_at,id) > (?,?) AND next_fetch_at <= ? AND (source IN ('feed','css') OR (? AND source GLOB 'plugin:*'))
                      ORDER BY next_fetch_at,id LIMIT 64",
                     )?
                     .query_map((cursor.0, cursor.1, now, plugins), |row| {
