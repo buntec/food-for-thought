@@ -6,11 +6,9 @@
   // Plugins run in a sandbox without these.
   "luau-lsp.types.disabledGlobals": [
     "buffer",
-    "collectgarbage",
     "coroutine",
     "debug",
     "getfenv",
-    "loadstring",
     "os",
     "print",
     "require",

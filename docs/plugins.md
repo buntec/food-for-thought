@@ -297,7 +297,12 @@ rm -r ~/fft-tutorial notices.jsonl
 - `.vscode/settings.json` has settings for VS Code. fft creates it only if there is none
 
 Run `fft plugin types` after updating fft, or to add them to plugins you already have. Type checks come from
-[luau-lsp](https://github.com/JohnnyMorganz/luau-lsp). They help while writing. fft itself ignores the types.
+[luau-lsp](https://github.com/JohnnyMorganz/luau-lsp). They help while writing. fft itself ignores the types. To check all plugins from a terminal, run this in the
+`plugins` folder:
+
+```sh
+luau-lsp analyze --platform=standard --definitions:@fft=fft.d.luau *.lua
+```
 
 **VS Code:** install the [Luau Language Server](https://marketplace.visualstudio.com/items?itemName=JohnnyMorganz.luau-lsp)
 extension and open the `plugins` folder itself, not a file or a parent folder.
@@ -318,7 +323,13 @@ vim.api.nvim_create_autocmd("FileType", {
       name = "fft",
       cmd = { "luau-lsp", "lsp", "--definitions:@fft=" .. dir .. "/fft.d.luau" },
       root_dir = dir,
-      settings = { ["luau-lsp"] = { platform = { type = "standard" } } },
+      settings = {
+        ["luau-lsp"] = {
+          platform = { type = "standard" },
+          -- Not available to plugins
+          types = { disabledGlobals = { "coroutine", "debug", "os", "print", "require" } },
+        },
+      },
     })
   end,
 })
@@ -331,4 +342,5 @@ with the full path of the definitions:
 luau-lsp lsp --definitions:@fft=/path/to/plugins/fft.d.luau
 ```
 
-Set `luau-lsp.platform.type` to `standard`, as the default is Roblox.
+Set `luau-lsp.platform.type` to `standard`, as the default is Roblox. The VS Code settings file shows the other
+useful setting, `disabledGlobals`.
