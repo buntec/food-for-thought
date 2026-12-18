@@ -961,6 +961,8 @@ mod subscriptions {
                 "{error}"
             );
         }
+        let error = set(r#"[["same",{"n":4}]]"#, 1).await;
+        assert_eq!(error["error"], "transform 1 must be an object");
         let list = run(root, &["transforms", "--all"], 0).await;
         assert_eq!(
             list,

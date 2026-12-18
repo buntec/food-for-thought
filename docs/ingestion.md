@@ -130,9 +130,10 @@ Use title then text for names. An outline with children and a missing or blank U
 Use `fft transforms --all --set '[{"name":"clean"}]'` for the global list and
 `fft transforms 12 --set '[{"name":"label","config":{"topic":"news"}}]'` for
 feed 12. Omit `--set` and its argument to inspect just the selected list.
-Add `--json` to reuse the result with `--set`. Repeated fields in an assignment
-or its options are errors. Each command with `--set` replaces one list. Both default to empty. Global transforms
-run first, including on initial subscription. A drop leaves a tombstone unless
+Add `--json` to reuse the result with `--set`. Supply an array of objects with
+a required `name` and optional `config` object. Repeated fields in an assignment
+or its options are errors. Each command with `--set` replaces one list. Both
+default to empty. Global transforms run first, including on initial subscription. A drop leaves a tombstone unless
 the item is starred at commit time. In that case keep its payload, tags and
 reader state and remember the publisher fingerprint to skip repeat processing.
 

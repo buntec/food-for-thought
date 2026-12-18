@@ -38,7 +38,7 @@ pub enum Command {
         id: Option<i64>,
         #[arg(long)]
         all: bool,
-        /// Ordered array of plugin names and optional config objects
+        /// Ordered array of objects with a name and optional config
         #[arg(long, value_name = "JSON")]
         set: Option<String>,
     },
@@ -114,9 +114,21 @@ impl Command {
                         format!("{}  {}", step.name, step.config)
                     });
                 };
-                let steps: Vec<Transform> = serde_json::from_str(&set)
+                // Serde also accepts positional arrays for structs. Require named
+                // fields and keep each raw object intact for duplicate-key checks.
+                let raw: Vec<&serde_json::value::RawValue> = serde_json::from_str(&set)
                     .map_err(|e| CliError::Message(format!("invalid transform list: {e}")))?;
-                for step in &steps {
+                let mut steps = Vec::with_capacity(raw.len());
+                for (index, assignment) in raw.into_iter().enumerate() {
+                    let position = index + 1;
+                    if !assignment.get().starts_with('{') {
+                        return Err(CliError::Message(format!(
+                            "transform {position} must be an object"
+                        )));
+                    }
+                    let step: Transform = serde_json::from_str(assignment.get()).map_err(|e| {
+                        CliError::Message(format!("invalid transform {position}: {e}"))
+                    })?;
                     let manifest = plugins
                         .load(&step.name)
                         .await
@@ -133,6 +145,7 @@ impl Command {
                     manifest.check_config(&step.config).map_err(|e| {
                         CliError::Message(format!("{}: {}", step.name, plain(&e.to_string())))
                     })?;
+                    steps.push(step);
                 }
                 let count = steps.len();
                 db.set_transforms(id, steps)
