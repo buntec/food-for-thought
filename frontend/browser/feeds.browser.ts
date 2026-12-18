@@ -1,0 +1,278 @@
+import { expect, test, type Page, type Route } from '@playwright/test'
+import type { ApiError, Feed, Folder, RefreshResult, Subscription } from '../src/api.generated'
+
+const error = (code: ApiError['code'], problem: ApiError['problem'] = null): ApiError =>
+  ({ code, problem, message: 'technical', retry_after_seconds: null })
+const journal: Feed = {
+  id: 1, source: 'feed', url: 'https://journal.test/feed', title: 'Journal', custom_title: null, site_url: null,
+  folder_id: null, unread: 1, last_error: null, problem: null, fetch_interval_seconds: null,
+  last_success_at: 1700000000, retry_after_until: null, gone_at: null,
+}
+const broken: Feed = { ...journal, id: 2, url: 'https://broken.test/rss', title: 'Broken', unread: 0,
+  last_error: 'temporary HTTP failure: 404 Not Found', problem: 'not_found' }
+
+type Handler = (body: never, route: Route) => unknown
+/** Serves a small library. Handlers are keyed by method and path and can change it. */
+async function open(page: Page, feeds: Feed[], handlers: Record<string, Handler> = {}, path = '/') {
+  const library = { feeds, folders: [{ id: 5, name: 'Science', unread: 0 }] as Folder[], requests: [] as [string, unknown][] }
+  const entry = (feed: Feed, id: number) => ({ id, title: `${feed.title} story ${id}`, feed_id: feed.id,
+    read: false, starred: false, fetched_at: 1700000000, url: null })
+  const stories = new Map(feeds.map(feed => [feed.id, feed.unread]))
+  await page.route('**/api/**', async route => {
+    const request = route.request()
+    const { pathname, searchParams } = new URL(request.url())
+    const key = request.method() + ' ' + pathname.slice(5)
+    if (request.method() !== 'GET') library.requests.push([key, request.postDataJSON()])
+    const handler = handlers[key]
+    if (handler) {
+      const json = await handler(request.postDataJSON() as never, route)
+      if (json === undefined) return route.fulfill({ status: 204 })
+      const code = (json as ApiError).code
+      return route.fulfill({ status: code ? 422 : 200, json })
+    }
+    switch (key) {
+      case 'GET health': return route.fulfill({ json: {} })
+      case 'GET feeds': return route.fulfill({ json: library.feeds })
+      case 'GET folders': return route.fulfill({ json: library.folders })
+      case 'GET entries': {
+        const id = Number(searchParams.get('feed_id'))
+        return route.fulfill({ json: { snapshot: 9, next_before: null, entries: library.feeds
+          .filter(feed => !id || feed.id === id)
+          .flatMap(feed => Array.from({ length: stories.get(feed.id) ?? feed.unread }, (_, i) => entry(feed, feed.id * 10 + i))) } })
+      }
+      default: return route.fulfill({ status: 404, json: error('not_found') })
+    }
+  })
+  await page.goto(path)
+  return { library, stories }
+}
+
+const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
+const address = (page: Page) => page.getByLabel('Website or feed address')
+async function act(page: Page, feed: string, action: string) {
+  await button(page, 'Actions for ' + feed).click()
+  await page.getByRole('menuitem', { name: action }).click()
+}
+
+test('first run adds a feed chosen from a site', async ({ page }) => {
+  const { library } = await open(page, [], {
+    'POST feeds': ({ url }: { url: string }): Subscription | ApiError => {
+      if (url === 'typo.test') return error('fetch_failed', 'unreachable')
+      if (url === 'journal.test') return { kind: 'choices', choices: [
+        { url: 'https://journal.test/broken', title: null, error: error('fetch_failed', 'server_error') },
+        { url: 'https://journal.test/feed', title: 'Journal', error: null },
+        { url: 'https://journal.test/comments', title: 'Comments', error: null },
+      ] }
+      library.feeds = [{ ...journal, id: 3, url, title: 'Comments' }]
+      return { kind: 'subscribed', id: 3, created: true }
+    },
+  })
+  await expect(page.getByRole('heading', { name: 'Add your first feed' })).toBeVisible()
+  await expect(address(page)).toBeFocused()
+  await address(page).fill('typo.test')
+  await address(page).press('Enter')
+  await expect(page.getByText('fft couldn’t reach the site')).toBeVisible()
+  await address(page).fill('journal.test')
+  await expect(page.getByText('fft couldn’t reach the site')).toHaveCount(0)
+  await button(page, 'Find feed').click()
+  await expect(page.getByRole('radio', { name: 'Journal', exact: true })).toBeChecked()
+  await expect(page.getByText(/The site has a problem · /)).toBeVisible()
+  await page.getByRole('radio', { name: 'Comments' }).check()
+  await button(page, 'Add feed').click()
+  await expect(page).toHaveURL(/#feed-3\/unread$/)
+  await expect(page.getByRole('heading', { name: 'Comments', exact: true })).toBeVisible()
+  await expect(page.getByText('Comments story 30')).toBeVisible()
+  expect(library.requests.at(-1)).toEqual(['POST feeds', { url: 'https://journal.test/comments', folder_id: null }])
+})
+
+test('adds a feed to a new folder, created only once the feed is found', async ({ page }) => {
+  const { library } = await open(page, [journal], {
+    'POST feeds': ({ url }: { url: string }) => {
+      if (url === 'empty.test') return error('not_feed')
+      library.feeds = [journal, { ...journal, id: 3, title: 'News' }]
+      return { kind: 'subscribed', id: 3, created: true }
+    },
+    'POST folders': ({ name }: { name: string }) => {
+      library.folders.push({ id: 6, name, unread: 0 })
+      return { id: 6 }
+    },
+    'PUT feeds/3': (settings: object) => { library.feeds = [journal, { ...library.feeds[1], ...settings }] },
+  })
+  await button(page, 'Add feed').click()
+  const dialog = page.getByRole('dialog', { name: 'Add a feed' })
+  await dialog.getByRole('combobox', { name: 'Folder' }).click()
+  await page.getByRole('option', { name: 'New folder…' }).click()
+  await address(page).fill('empty.test')
+  await expect(button(page, 'Find feed')).toBeDisabled()
+  await dialog.getByLabel('Folder name').fill('Daily')
+  await button(page, 'Find feed').click()
+  await expect(dialog.getByText('No feed found')).toBeVisible()
+  await address(page).fill('news.test')
+  await button(page, 'Find feed').click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByRole('link', { name: /^Daily/ })).toBeVisible()
+  await expect(page).toHaveURL(/#feed-3\/unread$/)
+  expect(library.requests).toEqual([
+    ['POST feeds', { url: 'empty.test', folder_id: null }],
+    ['POST feeds', { url: 'news.test', folder_id: null }],
+    ['POST folders', { name: 'Daily' }],
+    ['PUT feeds/3', { custom_title: null, folder_id: 6, fetch_interval_seconds: null }],
+  ])
+})
+
+test('says when a feed is already followed', async ({ page }) => {
+  const { library } = await open(page, [journal], {
+    'POST feeds': () => ({ kind: 'subscribed', id: 1, created: false }),
+  })
+  await button(page, 'Add feed').click()
+  await page.getByRole('combobox', { name: 'Folder' }).click()
+  await page.getByRole('option', { name: 'Science' }).click()
+  await address(page).fill('journal.test/feed')
+  await address(page).press('Enter')
+  await expect(page.getByText('You already follow this feed.')).toBeVisible()
+  await expect(page).toHaveURL(/#feed-1\/unread$/)
+  expect(library.requests).toEqual([['POST feeds', { url: 'journal.test/feed', folder_id: 5 }]])
+})
+
+test('closing the dialog abandons a slow search', async ({ page }) => {
+  let answer!: () => void
+  const gate = new Promise<void>(resolve => { answer = resolve })
+  await open(page, [journal], {
+    'POST feeds': async () => { await gate; return { kind: 'subscribed', id: 1, created: false } },
+  })
+  await button(page, 'Add feed').click()
+  await address(page).fill('slow.test')
+  const aborted = page.waitForEvent('requestfailed')
+  await address(page).press('Enter')
+  await page.keyboard.press('Escape')
+  await aborted
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(button(page, 'Add feed')).toBeFocused()
+  answer()
+  await button(page, 'Add feed').click()
+  await expect(address(page)).toHaveValue('')
+  await expect(page).not.toHaveURL(/#feed/)
+})
+
+test('edits title, folder and interval', async ({ page }) => {
+  let refuse = true
+  const { library } = await open(page, [journal], {
+    'PUT feeds/1': (settings: object) => {
+      if (refuse) return error('internal')
+      library.feeds = [{ ...journal, ...settings }]
+    },
+  })
+  await act(page, 'Journal', 'Edit…')
+  const dialog = page.getByRole('dialog', { name: 'Edit feed' })
+  await dialog.getByLabel('Title').fill(' My journal ')
+  await dialog.getByRole('combobox', { name: 'Folder' }).click()
+  await page.getByRole('option', { name: 'Science' }).click()
+  await dialog.getByRole('combobox', { name: 'Check for new articles' }).click()
+  await page.getByRole('option', { name: 'Every 6 hours' }).click()
+  await button(page, 'Save').click()
+  await expect(dialog.getByText('fft couldn’t do that')).toBeVisible()
+  refuse = false
+  await button(page, 'Save').click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByRole('link', { name: /^My journal/ })).toBeVisible()
+  await expect(button(page, 'Actions for My journal')).toBeFocused()
+  expect(library.requests.at(-1)).toEqual(['PUT feeds/1',
+    { custom_title: 'My journal', folder_id: 5, fetch_interval_seconds: 21600 }])
+  await act(page, 'My journal', 'Edit…')
+  await expect(dialog.getByRole('combobox', { name: 'Check for new articles' })).toContainText('Every 6 hours')
+})
+
+test('removes a feed only after confirmation', async ({ page }) => {
+  const { library } = await open(page, [journal, { ...journal, id: 4, title: 'Other' }], {
+    'DELETE feeds/1': () => { library.feeds = library.feeds.filter(feed => feed.id !== 1) },
+  }, '/#feed-1/all')
+  await act(page, 'Journal', 'Remove…')
+  const dialog = page.getByRole('alertdialog', { name: 'Remove Journal?' })
+  await expect(dialog).toContainText('including starred ones')
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(library.requests).toEqual([])
+  await act(page, 'Journal', 'Remove…')
+  await dialog.getByRole('button', { name: 'Remove' }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page).toHaveURL(/#library\/unread$/)
+  await expect(page.getByText('Other story 40')).toBeVisible()
+  await expect(page.getByText('Journal')).toHaveCount(0)
+})
+
+test('explains a failing feed and lets the user retry, fix or remove it', async ({ page }) => {
+  const { library } = await open(page, [journal, broken], {
+    'POST feeds/2/refresh': () => ({ feed_id: 2, added: 0, retry_at: null, error: error('fetch_failed', 'not_found') }),
+    'PUT feeds/2/url': ({ url }: { url: string }) => {
+      if (url.includes('journal')) return error('conflict')
+      library.feeds = [journal, { ...broken, url, last_error: null, problem: null }]
+      return { kind: 'subscribed', id: 2, created: false }
+    },
+    'DELETE feeds/2': () => undefined,
+  })
+  await page.getByRole('link', { name: /^Broken/ }).click()
+  const problem = page.getByRole('region', { name: 'Problem with Broken' })
+  await expect(problem).toContainText('There’s nothing at this address')
+  await page.getByRole('link', { name: /^Feeds with problems/ }).click()
+  await expect(problem).toContainText('Broken: There’s nothing at this address')
+  await expect(page.getByRole('region', { name: /^Problem/ })).toHaveCount(1)
+  await problem.getByRole('button', { name: 'Retry' }).click()
+  await expect(page.getByText('Couldn’t refresh Broken.')).toBeVisible()
+  await problem.getByRole('button', { name: 'Remove feed' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click()
+  await problem.getByRole('button', { name: 'Change address' }).click()
+  await expect(address(page)).toHaveValue(broken.url)
+  await address(page).fill(journal.url)
+  await address(page).press('Enter')
+  await expect(page.getByText('You already follow this feed')).toBeVisible()
+  await address(page).fill('broken.test')
+  await address(page).press('Enter')
+  await expect(page.getByRole('heading', { name: 'All feeds are working' })).toBeVisible()
+  await expect(page.getByText('Couldn’t refresh Broken.')).toHaveCount(0)
+  await expect(page.getByRole('link', { name: /^Feeds with problems/ })).toHaveCount(0)
+  expect(library.requests.map(([key]) => key)).toEqual(['POST feeds/2/refresh', 'PUT feeds/2/url', 'PUT feeds/2/url'])
+})
+
+test('refreshes all feeds with progress and offers new articles', async ({ page }) => {
+  const feeds = Array.from({ length: 5 }, (_, i): Feed => ({ ...journal, id: i + 1, title: 'Feed ' + (i + 1) }))
+  feeds[4] = { ...feeds[4], gone_at: 1 }
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  let active = 0
+  let most = 0
+  const refresh = (id: number, result: Partial<RefreshResult>, slow = false): Record<string, Handler> => ({
+    [`POST feeds/${id}/refresh`]: async () => {
+      most = Math.max(most, ++active)
+      if (slow) await gate
+      active--
+      if (result.added) stories.set(id, 1 + result.added)
+      return { feed_id: id, added: 0, error: null, retry_at: null, ...result }
+    },
+  })
+  const { library, stories } = await open(page, feeds, {
+    ...refresh(1, { added: 2 }), ...refresh(2, { error: error('fetch_failed', 'timed_out') }),
+    ...refresh(3, { error: error('rate_limited'), retry_at: 4000000000 }), ...refresh(4, {}, true),
+  })
+  await expect(page.getByText('Feed 1 story 10')).toBeVisible()
+  await button(page, 'Refresh all').click()
+  await expect(page.getByText('3 of 4')).toBeVisible()
+  await expect(button(page, 'Refresh all')).toBeDisabled()
+  release()
+  await expect(page.getByText('2 new articles. 1 feed couldn’t be refreshed.')).toBeVisible()
+  // The list stays put until the user asks for the new articles.
+  await expect(page.getByText('Feed 1 story 11')).toHaveCount(0)
+  await button(page, 'Show').click()
+  await expect(page.getByText('Feed 1 story 11')).toBeVisible()
+  expect(library.requests).toHaveLength(4)
+  expect(most).toBeLessThanOrEqual(3)
+})
+
+test('refreshes one feed and respects its publisher’s deadline', async ({ page }) => {
+  await open(page, [journal], {
+    'POST feeds/1/refresh': () => ({ feed_id: 1, added: 0, error: error('rate_limited'), retry_at: 4000000000 }),
+  })
+  await act(page, 'Journal', 'Refresh')
+  await expect(page.getByText(/The site asked fft to wait until/)).toBeVisible()
+  await button(page, 'Dismiss').click()
+  await expect(page.getByText(/The site asked fft to wait until/)).toHaveCount(0)
+})

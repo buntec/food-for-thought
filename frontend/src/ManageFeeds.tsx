@@ -1,0 +1,326 @@
+// Dialogs adapted from Astryx's DialogFormDialog, copyright Meta Platforms, Inc. and affiliates.
+import { useEffect, useRef, useState } from 'react'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { AlertDialog } from '@astryxdesign/core/AlertDialog'
+import { Banner } from '@astryxdesign/core/Banner'
+import { Button } from '@astryxdesign/core/Button'
+import { Center } from '@astryxdesign/core/Center'
+import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog'
+import { DropdownMenu } from '@astryxdesign/core/DropdownMenu'
+import { FormLayout } from '@astryxdesign/core/FormLayout'
+import { Icon } from '@astryxdesign/core/Icon'
+import { HStack, Layout, LayoutContent, VStack } from '@astryxdesign/core/Layout'
+import { ProgressBar } from '@astryxdesign/core/ProgressBar'
+import { RadioList, RadioListItem } from '@astryxdesign/core/RadioList'
+import { Selector } from '@astryxdesign/core/Selector'
+import { Heading, Text } from '@astryxdesign/core/Text'
+import { TextInput } from '@astryxdesign/core/TextInput'
+import type { AddFeed, Choice, Feed, FeedSettings, FeedUrl, Folder, FolderId, FolderName, Subscription } from './api.generated'
+import { advice, explain, name, reload, trouble, type useRefresh } from './management'
+import { RequestError, send } from './reading'
+
+export type Managing = { action: 'add' } | { action: 'edit' | 'url', feed: Feed } | { action: 'remove', feed: Feed }
+type Manage = (managing: Managing) => void
+type Refresh = ReturnType<typeof useRefresh>
+
+function Failure({ error }: { error: Error | null }) {
+  if (!error) return null
+  const { title, help } = explain(error)
+  return <Banner status="error" title={title} description={help} />
+}
+
+// Folder IDs are positive, so these can't clash.
+const NONE = 'none'
+const NEW = 'new'
+type FolderChoice = { value: string, name: string }
+
+function FolderFields({ folders, choice, onChange }: {
+  folders: Folder[], choice: FolderChoice, onChange: (choice: FolderChoice) => void,
+}) {
+  return <>
+    <Selector label="Folder" value={choice.value} onChange={value => onChange({ ...choice, value: value ?? NONE })}
+      options={[
+        { value: NONE, label: 'No folder' },
+        ...folders.map(folder => ({ value: String(folder.id), label: folder.name })),
+        { value: NEW, label: 'New folder…' },
+      ]} />
+    {choice.value === NEW && <TextInput label="Folder name" value={choice.name} isRequired
+      onChange={name => onChange({ ...choice, name })} />}
+  </>
+}
+
+const incomplete = (choice: FolderChoice) => choice.value === NEW && !choice.name.trim()
+
+async function folderId({ value, name }: FolderChoice) {
+  if (value === NEW) {
+    return (await send<FolderId>('POST', 'folders', { name } satisfies FolderName)).id
+  }
+  return value === NONE ? null : Number(value)
+}
+
+/** Takes a feed or site address and offers a choice if the site has several feeds. */
+function FindFeed({ action, initial = '', request, onFound, onClose, isReady = true, children }: {
+  action: string, initial?: string, isReady?: boolean, children?: React.ReactNode,
+  request: (url: string, signal: AbortSignal) => Promise<Subscription>,
+  onFound: (id: number) => Promise<void>, onClose?: () => void,
+}) {
+  const [url, setUrl] = useState(initial)
+  const [choices, setChoices] = useState<Choice[]>([])
+  const [selected, setSelected] = useState('')
+  const controller = useRef<AbortController>(null)
+  useEffect(() => () => controller.current?.abort(), [])
+  const search = useMutation({
+    mutationFn: (url: string) => {
+      controller.current = new AbortController()
+      return request(url, controller.current.signal)
+    },
+    onSuccess(result) {
+      if (result.kind === 'subscribed') return onFound(result.id)
+      setChoices(result.choices)
+      setSelected((result.choices.find(choice => !choice.error) ?? result.choices[0]).url)
+    },
+  })
+  return <form onSubmit={event => {
+    event.preventDefault()
+    if (!url.trim() || !isReady || search.isPending) return
+    search.mutate(choices.length ? selected : url.trim(), {
+      // Skipped if this form has closed, so it can't close the next one.
+      onSuccess: result => { if (result.kind === 'subscribed') onClose?.() },
+    })
+  }}>
+    <VStack gap={4} hAlign="stretch">
+      <Failure error={search.error} />
+      <FormLayout>
+        <TextInput label="Website or feed address" value={url} placeholder="example.org" hasAutoFocus
+          inputMode="url" autoCapitalize="none" hasAutoCorrect={false} hasSpellCheck={false}
+          isReadOnly={search.isPending}
+          onChange={value => { setUrl(value); setChoices([]); search.reset() }} />
+        {choices.length > 0 && <RadioList label="Choose a feed" value={selected} onChange={setSelected}
+          description={`This site has ${choices.length} feeds.`} isDisabled={search.isPending}>
+          {choices.map(choice => <RadioListItem key={choice.url} value={choice.url} label={choice.title || choice.url}
+            description={choice.error ? advice(choice.error).title + ' · ' + choice.url : choice.url} />)}
+        </RadioList>}
+        {children}
+      </FormLayout>
+      <HStack gap={2} hAlign="end">
+        {onClose && <Button label="Cancel" variant="secondary" onClick={onClose} />}
+        <Button type="submit" variant="primary" label={choices.length ? action : 'Find feed'}
+          isLoading={search.isPending} isDisabled={!url.trim() || !isReady} />
+      </HStack>
+    </VStack>
+  </form>
+}
+
+function AddFeedForm({ folders, onAdded, onClose }: {
+  folders: Folder[], onAdded: (notice?: string) => void, onClose?: () => void,
+}) {
+  const client = useQueryClient()
+  const [folder, setFolder] = useState<FolderChoice>({ value: NONE, name: '' })
+  const notice = useRef<string>(undefined)
+  return <FindFeed action="Add feed" isReady={!incomplete(folder)} onClose={onClose}
+    request={async (url, signal) => {
+      const folder_id = folder.value === NEW ? null : await folderId(folder)
+      const result = await send<Subscription>('POST', 'feeds', { url, folder_id } satisfies AddFeed, signal)
+      if (result.kind === 'choices') return result
+      notice.current = result.created ? undefined : 'You already follow this feed. Its settings are unchanged.'
+      // Create a folder only once there's a feed to put in it.
+      if (result.created && folder.value === NEW) {
+        try {
+          await send('PUT', 'feeds/' + result.id, {
+            custom_title: null, folder_id: await folderId(folder), fetch_interval_seconds: null,
+          } satisfies FeedSettings)
+        } catch {
+          notice.current = 'The feed was added, but not to the new folder. Edit the feed to try again.'
+        }
+      }
+      return result
+    }}
+    onFound={async id => {
+      await reload(client, false)
+      location.hash = `feed-${id}/unread`
+      onAdded(notice.current)
+    }}>
+    <FolderFields folders={folders} choice={folder} onChange={setFolder} />
+  </FindFeed>
+}
+
+function ChangeAddress({ feed, onClose, onFixed }: { feed: Feed, onClose: () => void, onFixed: () => void }) {
+  const client = useQueryClient()
+  return <FindFeed action="Change address" initial={feed.url} onClose={onClose}
+    request={(url, signal) => send('PUT', `feeds/${feed.id}/url`, { url } satisfies FeedUrl, signal)}
+    onFound={async () => {
+      onFixed()
+      await reload(client, true)
+    }}>
+    <Text color="secondary">The articles you already have stay, with their stars.</Text>
+  </FindFeed>
+}
+
+const intervals: [number, string][] = [
+  [900, 'Every 15 minutes'], [1800, 'Every 30 minutes'], [3600, 'Every hour'], [10800, 'Every 3 hours'],
+  [21600, 'Every 6 hours'], [43200, 'Every 12 hours'], [86400, 'Every day'], [604800, 'Every week'],
+]
+
+function EditFeed({ feed, folders, onClose }: { feed: Feed, folders: Folder[], onClose: () => void }) {
+  const client = useQueryClient()
+  const [title, setTitle] = useState(feed.custom_title ?? '')
+  const [folder, setFolder] = useState<FolderChoice>({ value: String(feed.folder_id ?? NONE), name: '' })
+  const [interval, setInterval] = useState(String(feed.fetch_interval_seconds ?? 'default'))
+  const custom = feed.fetch_interval_seconds
+  const save = useMutation({
+    mutationFn: async () => {
+      const folder_id = await folderId(folder)
+      await send('PUT', 'feeds/' + feed.id, {
+        custom_title: title.trim() || null, folder_id,
+        fetch_interval_seconds: interval === 'default' ? null : Number(interval),
+      } satisfies FeedSettings)
+      return folder_id !== feed.folder_id
+    },
+    onSuccess: moved => reload(client, moved),
+  })
+  return <form onSubmit={event => {
+    event.preventDefault()
+    if (!incomplete(folder) && !save.isPending) save.mutate(undefined, { onSuccess: onClose })
+  }}>
+    <VStack gap={4} hAlign="stretch">
+      <Failure error={save.error} />
+      <FormLayout>
+        <TextInput label="Title" value={title} onChange={setTitle} hasAutoFocus
+          placeholder={feed.title ?? feed.url} description="Leave empty to use the publisher’s title." />
+        <FolderFields folders={folders} choice={folder} onChange={setFolder} />
+        <Selector label="Check for new articles" value={interval} onChange={value => setInterval(value ?? 'default')}
+          options={[
+            { value: 'default', label: 'Automatically (every hour)' },
+            ...(custom && !intervals.some(([seconds]) => seconds === custom)
+              ? [{ value: String(custom), label: `Every ${custom} seconds` }] : []),
+            ...intervals.map(([seconds, label]) => ({ value: String(seconds), label })),
+          ]} />
+      </FormLayout>
+      <HStack gap={2} hAlign="end">
+        <Button label="Cancel" variant="secondary" onClick={onClose} />
+        <Button type="submit" label="Save" variant="primary" isLoading={save.isPending} isDisabled={incomplete(folder)} />
+      </HStack>
+    </VStack>
+  </form>
+}
+
+const titles = { add: 'Add a feed', edit: 'Edit feed', url: 'Change feed address' }
+
+export function ManageDialogs({ managing, folders, onClose, onAdded, onRemoved, onFixed }: {
+  managing: Managing | null, folders: Folder[], onClose: () => void,
+  onAdded: (notice?: string) => void, onRemoved: (feed: Feed) => void,
+  /** The last refresh result may complain about a feed that has changed since. */
+  onFixed: () => void,
+}) {
+  const client = useQueryClient()
+  const remove = useMutation({
+    mutationFn: async (feed: Feed) => {
+      try {
+        await send('DELETE', 'feeds/' + feed.id)
+      } catch (error) {
+        // Already removed elsewhere.
+        if (!(error instanceof RequestError && error.status === 404)) throw error
+      }
+    },
+    onSuccess: async (_, feed) => {
+      onRemoved(feed)
+      onFixed()
+      await reload(client, true)
+    },
+  })
+  function close() {
+    if (remove.isPending) return
+    remove.reset()
+    onClose()
+  }
+  const removing = managing?.action === 'remove' ? managing.feed : null
+  const form = managing && managing.action !== 'remove' ? managing : null
+  return <>
+    <Dialog isOpen={!!form} onOpenChange={open => { if (!open) close() }} purpose="form" width={480}>
+      {form && <Layout header={<DialogHeader title={titles[form.action]} onOpenChange={close}
+        subtitle={form.action === 'add' ? undefined : name(form.feed)} />}
+        content={<LayoutContent>
+          {form.action === 'add' ? <AddFeedForm folders={folders} onAdded={onAdded} onClose={close} />
+            : form.action === 'edit' ? <EditFeed feed={form.feed} folders={folders} onClose={close} />
+              : <ChangeAddress feed={form.feed} onClose={close} onFixed={onFixed} />}
+        </LayoutContent>} />}
+    </Dialog>
+    <AlertDialog isOpen={!!removing} onOpenChange={open => { if (!open) close() }}
+      title={removing ? `Remove ${name(removing)}?` : 'Remove feed?'}
+      description={remove.error ? `Couldn’t remove the feed. ${explain(remove.error).help}`
+        : 'This also deletes its articles from fft, including starred ones. You can’t undo this.'}
+      actionLabel="Remove" isActionLoading={remove.isPending}
+      onAction={() => { if (removing) remove.mutate(removing, { onSuccess: onClose }) }} />
+  </>
+}
+
+export function FeedMenu({ feed, manage, refresh }: { feed: Feed, manage: Manage, refresh: Refresh }) {
+  return <DropdownMenu alignment="end" hasChevron={false}
+    button={{
+      label: 'Actions for ' + name(feed), isIconOnly: true, variant: 'ghost', size: 'sm',
+      icon: <Icon icon="moreHorizontal" />, isLoading: refresh.has(feed),
+    }}
+    items={[
+      { label: 'Refresh', isDisabled: refresh.isPending, onClick: () => refresh.start([feed]) },
+      { label: 'Edit…', onClick: () => manage({ action: 'edit', feed }) },
+      // A plugin's address is part of its options.
+      ...(feed.source === 'feed' ? [{ label: 'Change address…', onClick: () => manage({ action: 'url', feed }) }] : []),
+      { label: 'Remove…', variant: 'destructive' as const, onClick: () => manage({ action: 'remove', feed }) },
+    ]} />
+}
+
+/** Says what is wrong with a feed and what the user can do about it. */
+export function Trouble({ feed, manage, refresh, isNamed = false }: {
+  feed: Feed, manage: Manage, refresh: Refresh, isNamed?: boolean,
+}) {
+  const problem = trouble(feed)
+  if (!problem) return null
+  const updated = feed.last_success_at
+    ? 'Last updated ' + new Date(feed.last_success_at * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+    : 'Never updated'
+  return <section aria-label={'Problem with ' + name(feed)}>
+    <Banner status="warning" container={isNamed ? 'card' : 'section'}
+      title={isNamed ? name(feed) + ': ' + problem.title : problem.title} description={problem.help}
+      collapsible={{ defaultIsOpen: false }}>
+      <VStack gap={1}>
+        <Text wordBreak="break-word">{feed.url}</Text>
+        {feed.last_error && <Text color="secondary" wordBreak="break-word">{feed.last_error}</Text>}
+        <Text color="secondary">{updated}</Text>
+      </VStack>
+    </Banner>
+    <HStack gap={2} padding={2} wrap="wrap">
+      <Button size="sm" variant="secondary" label="Retry" isLoading={refresh.has(feed)}
+        isDisabled={refresh.isPending && !refresh.has(feed)} onClick={() => refresh.start([feed])} />
+      {feed.source === 'feed' && <Button size="sm" variant="secondary" label="Change address"
+        onClick={() => manage({ action: 'url', feed })} />}
+      <Button size="sm" variant="ghost" label="Remove feed" onClick={() => manage({ action: 'remove', feed })} />
+    </HStack>
+  </section>
+}
+
+export function RefreshStatus({ refresh, onShow }: { refresh: Refresh, onShow: () => void }) {
+  return <VStack gap={2} role="status">
+    {refresh.isPending && <ProgressBar label="Refreshing" value={refresh.done} max={refresh.total}
+      hasValueLabel formatValueLabel={(value, max) => `${value} of ${max}`} />}
+    {refresh.summary && <>
+      <Text size="sm">{refresh.summary}</Text>
+      <HStack gap={2}>
+        {refresh.added > 0 && <Button size="sm" variant="secondary" label="Show" onClick={onShow} />}
+        <Button size="sm" variant="ghost" label="Dismiss" onClick={refresh.dismiss} />
+      </HStack>
+    </>}
+  </VStack>
+}
+
+export function Welcome({ folders, onAdded }: { folders: Folder[], onAdded: (notice?: string) => void }) {
+  return <Center axis="both" padding={6} style={{ minHeight: '100%' }}>
+    <VStack gap={4} hAlign="stretch" style={{ width: '100%', maxWidth: '25rem' }}>
+      <Heading level={1}>Add your first feed</Heading>
+      <Text>Follow a blog, news site or podcast, and its new articles show up here.
+        Enter its address and fft looks for the feed.</Text>
+      <AddFeedForm folders={folders} onAdded={onAdded} />
+      <Text color="secondary">Coming from another reader? Export your feeds as OPML, then run
+        “fft import subscriptions.opml” in a terminal and reload this page.</Text>
+    </VStack>
+  </Center>
+}
