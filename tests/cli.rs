@@ -1940,7 +1940,7 @@ mod subscriptions {
         let server = tokio::spawn(async move {
             axum::serve(
                 listener,
-                Router::new().route("/", get(|| async { "<a href='/story'> Story </a>" })),
+                Router::new().route("/", get(|| async { "<a href=''>Empty</a><a href='https://user@example.org/'>Private</a><a href='/story'> Story </a>" })),
             )
             .await
             .unwrap();
