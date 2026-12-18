@@ -183,7 +183,7 @@ fn router() -> Router {
 mod frontend {
     use axum::{
         body::Body,
-        http::{StatusCode, Uri, header},
+        http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
         response::IntoResponse,
     };
     use percent_encoding::percent_decode_str;
@@ -193,7 +193,7 @@ mod frontend {
     #[folder = "frontend/dist/"]
     struct Assets;
 
-    pub async fn serve(uri: Uri) -> Result<impl IntoResponse, StatusCode> {
+    pub async fn serve(uri: Uri, request: HeaderMap) -> Result<impl IntoResponse, StatusCode> {
         // Axum matches routes on the raw URI. Decode once for filename lookup
         // and keep encoded API paths out of the client-side fallback.
         let decoded = percent_decode_str(uri.path())
@@ -215,13 +215,35 @@ mod frontend {
             "no-store"
         };
         let mime = mime_guess::from_path(name).first_or_octet_stream();
-        Ok((
-            [
-                (header::CONTENT_TYPE, mime.as_ref().to_owned()),
-                (header::CACHE_CONTROL, cache.to_owned()),
-            ],
-            Body::from(file.data),
-        ))
+        let mut headers = HeaderMap::new();
+        headers.insert(header::CONTENT_TYPE, mime.as_ref().parse().unwrap());
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+        // The build stores a compressed copy beside each script and stylesheet.
+        let mut body = file.data;
+        if let Some(compressed) = Assets::get(&format!("{name}.gz")) {
+            headers.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+            if accepts_gzip(&request) {
+                headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+                body = compressed.data;
+            }
+        }
+        Ok((headers, Body::from(body)))
+    }
+
+    fn accepts_gzip(request: &HeaderMap) -> bool {
+        request
+            .get_all(header::ACCEPT_ENCODING)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|value| value.split(','))
+            .any(|item| {
+                let mut parts = item.split(';').map(str::trim);
+                let is_gzip = parts.next().is_some_and(|s| s.eq_ignore_ascii_case("gzip"));
+                let refused = parts
+                    .filter_map(|s| s.strip_prefix("q="))
+                    .any(|q| q.parse() == Ok(0.0));
+                is_gzip && !refused
+            })
     }
 
     fn client_route(path: &str) -> bool {
@@ -299,6 +321,53 @@ mod tests {
             }
         }
         assert!(script);
+    }
+
+    #[cfg(embed_frontend)]
+    #[tokio::test]
+    async fn compressed_assets() {
+        let index = html("/").await;
+        let path = index
+            .split('"')
+            .find(|s| s.starts_with("/assets/") && s.ends_with(".js"))
+            .unwrap();
+        for (accept, compressed) in [("gzip, deflate, br", true), ("gzip;q=0, br", false)] {
+            let response = super::router()
+                .oneshot(
+                    Request::builder()
+                        .uri(path)
+                        .header(header::ACCEPT_ENCODING, accept)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let headers = response.headers();
+            assert_eq!(headers.contains_key(header::CONTENT_ENCODING), compressed);
+            assert_eq!(headers[header::VARY], "accept-encoding");
+            let mime = headers[header::CONTENT_TYPE].to_str().unwrap();
+            assert!(mime.ends_with("/javascript"));
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            assert_eq!(body.starts_with(&[0x1f, 0x8b]), compressed);
+        }
+    }
+
+    #[cfg(embed_frontend)]
+    #[tokio::test]
+    async fn manifest_and_icons() {
+        let response = get("/manifest.webmanifest").await;
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "application/manifest+json"
+        );
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let manifest: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        for icon in manifest["icons"].as_array().unwrap() {
+            let response = get(icon["src"].as_str().unwrap()).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()[header::CONTENT_TYPE], "image/png");
+        }
+        assert_eq!(get("/apple-touch-icon.png").await.status(), StatusCode::OK);
     }
 
     #[tokio::test]
