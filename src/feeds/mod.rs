@@ -211,6 +211,16 @@ impl Storage {
         .await
     }
 
+    /// Enumerate a batch without decoding source state before taking each lock.
+    pub async fn feed_ids(&self) -> Result<Vec<i64>, StorageError> {
+        self.read(|db| {
+            db.prepare("SELECT id FROM feeds ORDER BY id")?
+                .query_map([], |row| row.get(0))?
+                .collect()
+        })
+        .await
+    }
+
     pub async fn feeds(&self) -> Result<Vec<Feed>, StorageError> {
         self.read(|db| {
             db.prepare("SELECT * FROM feeds ORDER BY id")?
@@ -247,8 +257,8 @@ impl Storage {
         }).await
     }
 
-    /// Returns the number of newly inserted articles.
-    pub async fn store_fetch(&self, id: i64, result: FetchResult) -> Result<usize, StorageError> {
+    #[cfg(test)]
+    async fn store_fetch(&self, id: i64, result: FetchResult) -> Result<usize, StorageError> {
         self.write(move |db| {
             let tx = db.transaction()?;
             let now = tx.query_row("SELECT unixepoch()", [], |row| row.get(0))?;

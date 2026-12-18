@@ -164,15 +164,4 @@ impl Storage {
         })
         .await
     }
-
-    pub async fn record_fetch_error(&self, id: i64, message: String) -> Result<(), StorageError> {
-        self.write(move |db| {
-            db.execute(
-                "UPDATE feeds SET error_count=error_count+1,last_error=? WHERE id=?",
-                (message, id),
-            )?;
-            Ok(())
-        })
-        .await
-    }
 }

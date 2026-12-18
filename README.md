@@ -61,6 +61,24 @@ and an `invalid` array of objects with `line`, `outline`, nullable `title` and
 file or broken XML structure fails the command without importing subscriptions.
 
 Use the IDs from `list` to refresh specific feeds or omit IDs for all feeds.
+Both modes bypass the normal schedule and local error backoff. They respect
+the publisher's Retry-After deadline and skip feeds already being fetched.
+HTTP 410 marks a feed gone. Name its ID to try again and restore scheduling
+on success. Refresh runs up to eight jobs at once and reports each distinct
+ID in order, even when another feed fails.
+
+Each JSON row has `id`, `added` (new article count or null) and `error`
+(message or null). Skipped rows also have `skipped`, with these possible values.
+
+- `busy` (another fetch holds the lock), `retry_at` (wait until the additional
+  `retry_at` field in Unix seconds), `disabled` and `gone` are normal skips
+  when refreshing all feeds. Both `added` and `error` are null.
+- `missing` (unknown ID), `unsupported` (source unavailable), `changed`
+  (subscription changed during fetch) and `cancelled` (scheduler shutdown)
+  count as failures. So does any skip for an explicitly named ID.
+  Failures include an `error` message and cause exit 3.
+
+
 `entries` shows the latest 20 by default, ordered by publication time with
 update and fetch time as fallbacks. Text output shows UTC dates, feed names
 (or URLs), read status and stars. JSON includes `feed_title`, `feed_url` and
@@ -76,7 +94,7 @@ With `--json`, commands skip prompts. Results go to stdout and errors to stderr.
 | 0 | Success, including an existing subscription |
 | 1 | Operational failure or unconfirmed deletion |
 | 2 | Invalid arguments or selection needed. For ambiguous feeds, stderr includes `choices` |
-| 3 | Some or all refreshes failed. stdout still includes each ID with its new article count or error |
+| 3 | Some or all refreshes failed. stdout still includes each ID with its new article count, skip reason or error |
 
 ## Development
 

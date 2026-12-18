@@ -385,6 +385,97 @@ mod subscriptions {
     const JSON: &str = r#"{"version":"https://jsonfeed.org/version/1","title":"Notes","items":[{"id":"1","title":"Note","content_text":"Hello","date_published":"2025-01-01T00:00:00Z"}]}"#;
 
     #[tokio::test]
+    async fn refresh_reports_locked_and_deferred_feeds_without_fetching() {
+        use fft_core::{feeds::FeedConfig, storage::Storage};
+        use std::sync::atomic::AtomicUsize;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let hits = requests.clone();
+        let site = serve_fixture(Router::new().fallback(move || async move {
+            hits.fetch_add(1, Ordering::SeqCst);
+            (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "600")])
+        }))
+        .await;
+        let db = Storage::open(&root.join("data")).await.unwrap();
+        for path in ["locked", "limited"] {
+            db.add_feed(FeedConfig::builtin(format!("{site}/{path}")), None)
+                .await
+                .unwrap();
+        }
+        let lock = std::fs::File::create(root.join("data/fetch-1.lock")).unwrap();
+        lock.lock().unwrap();
+        let rows = run(root, &["refresh"], 3).await;
+        assert_eq!(
+            rows[0],
+            json!({"id":1,"added":null,"error":null,"skipped":"busy"})
+        );
+        assert!(rows[1]["error"].as_str().unwrap().contains("429"));
+        let limited = db.feed(2).await.unwrap();
+        let until = limited.retry_after_until.unwrap();
+        assert_eq!(limited.next_fetch_at, Some(until));
+
+        let rows = run(root, &["refresh", "1", "2"], 3).await;
+        assert_eq!(rows[0]["skipped"], "busy");
+        assert!(
+            rows[0]["error"]
+                .as_str()
+                .unwrap()
+                .contains("another process")
+        );
+        assert_eq!(rows[1]["skipped"], "retry_at");
+        assert_eq!(rows[1]["retry_at"], until);
+        let missing = run(root, &["refresh", "99"], 3).await;
+        assert_eq!(missing[0]["skipped"], "missing");
+        assert_eq!(missing[0]["error"], "unknown feed 99");
+
+        let text = super::success(super::fft(root).arg("refresh"));
+        assert!(text.contains("1  skipped: another process"));
+        assert!(text.contains(&format!("2  skipped: wait until Unix time {until}")));
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn refresh_all_skips_gone_until_explicit_refresh_revives_it() {
+        use fft_core::storage::Storage;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let gone = Arc::new(AtomicBool::new(false));
+        let state = gone.clone();
+        let site = serve_fixture(Router::new().route(
+            "/",
+            get(move || async move {
+                if state.load(Ordering::SeqCst) {
+                    Err(StatusCode::GONE)
+                } else {
+                    Ok(RSS)
+                }
+            }),
+        ))
+        .await;
+        run(root, &["add", &site], 0).await;
+        gone.store(true, Ordering::SeqCst);
+        let rows = run(root, &["refresh"], 3).await;
+        assert!(rows[0]["error"].as_str().unwrap().contains("410"));
+        let db = Storage::open(&root.join("data")).await.unwrap();
+        let feed = db.feed(1).await.unwrap();
+        assert!(feed.gone_at.is_some());
+        assert!(feed.next_fetch_at.is_none());
+        gone.store(false, Ordering::SeqCst);
+        assert_eq!(run(root, &["refresh"], 0).await[0]["skipped"], "gone");
+        assert_eq!(run(root, &["refresh", "1"], 0).await[0]["added"], 0);
+        let feed = db.feed(1).await.unwrap();
+        assert!(feed.gone_at.is_none());
+        assert_eq!(feed.error_count, 0);
+        assert_eq!(
+            feed.next_fetch_at,
+            Some(feed.last_success_at.unwrap() + 3600)
+        );
+    }
+
+    #[tokio::test]
     async fn discover_select_refresh_and_remove() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -462,9 +553,19 @@ mod subscriptions {
         );
         assert!(text.contains("News  unread  Old"));
 
+        let now = || {
+            std::time::SystemTime::UNIX_EPOCH
+                .elapsed()
+                .unwrap()
+                .as_secs() as i64
+        };
+        let start = now();
         refreshing.store(true, Ordering::SeqCst);
         let rows = run(root, &["refresh"], 3).await;
         assert!(rows[0]["error"].as_str().unwrap().contains("502"));
+        let failed = db.feed(1).await.unwrap();
+        assert_eq!(failed.error_count, 1);
+        assert!((start + 60..=now() + 120).contains(&failed.next_fetch_at.unwrap()));
         assert_eq!(rows[1]["added"], 0);
         let list = run(root, &["list"], 0).await;
         assert_eq!(list[0]["last_error"], rows[0]["error"]);
