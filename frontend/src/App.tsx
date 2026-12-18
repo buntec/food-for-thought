@@ -177,7 +177,9 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
   const canMarkAll = first && !reading.marking && subscriptions.data
     && (pages.hasNextPage || entries.some(entry => !entry.read))
   const markAll = () => {
-    if (canMarkAll) reading.mutate({ list: { ...constraints, snapshot: first.snapshot }, feeds, entries })
+    if (!canMarkAll) return
+    reading.mutate({ list: { ...constraints, snapshot: first.snapshot }, feeds, entries })
+    announce('Marked all read')
   }
 
   function select(entry: number, opens: boolean) {
@@ -263,8 +265,10 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
     return entry && reading.project(entry)
   }
   function toggle(flag: 'read' | 'starred') {
+    // Opening an article marks it read once it has loaded, undoing this.
+    const isOpening = cursor === Number(id) && client.getQueryState(['entry', cursor])?.status === 'pending'
     const entry = current()
-    if (!entry) return
+    if (!entry || (flag === 'read' && isOpening)) return
     const next = !entry[flag]
     reading.mutate({ entry, patch: flag === 'read' ? { read: next } : { starred: next } })
     announce(flag === 'read' ? (next ? 'Marked read' : 'Marked unread') : next ? 'Starred' : 'Unstarred')
@@ -292,6 +296,10 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
   }
   // Undefined until first opened, so that the dialog costs nothing before.
   const [isHelpOpen, setHelpOpen] = useState<boolean>()
+  function openHelp() {
+    setWaiting(undefined)
+    setHelpOpen(true)
+  }
   const [hasShortcuts, setHasShortcuts] = useShortcutSetting()
   useShortcuts({
     next: () => step(1, true), previous: () => step(-1, true),
@@ -306,10 +314,7 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
     markAll, refresh: refreshList,
     nextList: () => stepList(1), previousList: () => stepList(-1),
     unread: () => show('unread'), all: () => show('all'), starred: () => show('starred'),
-    help() {
-      setWaiting(undefined)
-      setHelpOpen(true)
-    },
+    help: openHelp,
   }, hasShortcuts)
 
   const problems = [
@@ -331,7 +336,7 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
     </VStack>}
     sideNav={<SideNav header={<Heading level={3}>food-for-thought</Heading>}
       footer={<VStack gap={2}>
-        <Button variant="secondary" label="Keyboard shortcuts" onClick={() => setHelpOpen(true)} />
+        <Button variant="secondary" label="Keyboard shortcuts" onClick={openHelp} />
         <Button variant="secondary" label={'Appearance · ' + mode} onClick={cycle} />
       </VStack>}>
       {nav('library', 'All feeds', total(feeds))}

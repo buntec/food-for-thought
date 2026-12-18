@@ -385,3 +385,60 @@ test('refreshing one feed says why it was skipped', async ({ page }) => {
   await page.keyboard.press('r')
   await expect(page.getByRole('alert').filter({ hasText: 'This feed is already being refreshed.' })).toBeVisible()
 })
+
+test('Tab reaches an article without links, so that arrow keys can scroll it', async ({ page }) => {
+  await page.route('**/entries/80', route => route.fulfill({ json: {
+    entry: { id: 80, title: 'Story 80', feed_id: 1, read: true, starred: false, fetched_at: 1700000000, url: null },
+    content_html: '<p>Paragraph</p>'.repeat(60),
+  } }))
+  await page.keyboard.press('j')
+  await button(page, 'Star').focus()
+  await page.keyboard.press('Tab')
+  expect(await page.evaluate(() => !!document.activeElement?.querySelector('article'))).toBe(true)
+})
+
+test('m waits for the article, as opening it marks it read', async ({ page }) => {
+  await page.keyboard.press('g')
+  await page.keyboard.press('a')
+  await expect(page).toHaveURL(/\/all$/)
+  await row(page, 80).waitFor()
+  await page.keyboard.press('j')
+  await expect(button(page, 'Mark unread')).toBeVisible()
+  await page.keyboard.press('j')
+  await expect(button(page, 'Mark unread')).toBeVisible()
+  let release = () => {}
+  const gate = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/entries/80', async route => {
+    await gate
+    await route.fallback()
+  })
+  const patches: unknown[] = []
+  page.on('request', r => { if (r.method() === 'PATCH') patches.push(r.postDataJSON()) })
+  await page.keyboard.press('k')
+  await expect(page.getByRole('heading', { name: 'Loading article…' })).toBeVisible()
+  await page.keyboard.press('m')
+  release()
+  await expect(button(page, 'Mark unread')).toBeVisible()
+  expect(patches).toEqual([])
+  await page.keyboard.press('m')
+  await expect(button(page, 'Mark read')).toBeVisible()
+})
+
+test('a short article takes the focus too when its row goes', async ({ page }) => {
+  await page.route('**/entries/80', route => route.fulfill({ json: {
+    entry: { id: 80, title: 'Story 80', feed_id: 1, read: true, starred: true, fetched_at: 1700000000, url: null },
+    content_html: '<p>Short</p>',
+  } }))
+  await page.keyboard.press('n')
+  const response = page.waitForResponse('**/api/entries/state')
+  await page.keyboard.press('s')
+  await response
+  await page.keyboard.press('g')
+  await page.keyboard.press('s')
+  await row(page, 80).waitFor()
+  await page.keyboard.press('j')
+  await expect(button(page, 'Unstar')).toBeVisible()
+  await page.keyboard.press('s')
+  await expect(row(page, 80)).toHaveCount(0)
+  expect(await page.evaluate(() => !!document.activeElement?.querySelector('article'))).toBe(true)
+})
