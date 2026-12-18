@@ -108,11 +108,20 @@ fn link(fields: &mut Fields, key: &str) -> Result<Option<String>, String> {
 fn date(fields: &mut Fields, key: &str) -> Result<Option<i64>, String> {
     match fields.remove(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(v) => v
-            .as_i64()
-            .filter(|&n| chrono::DateTime::from_timestamp(n, 0).is_some())
-            .map(Some)
-            .ok_or_else(|| format!("{key} must be integer Unix seconds (use ctx.date)")),
+        Some(v) => {
+            // Match SQLite datetime(..., 'unixepoch') used by fft entries.
+            // Luau numbers include -0.0, which also represents the epoch.
+            let seconds = v
+                .as_f64()
+                .filter(|n| n.fract() == 0.0)
+                .ok_or_else(|| format!("{key} must be integer Unix seconds (use ctx.date)"))?;
+            if !(-210_866_760_000.0..=253_402_300_799.0).contains(&seconds) {
+                return Err(format!(
+                    "{key} is outside SQLite's date range (check for milliseconds and use Unix seconds)"
+                ));
+            }
+            Ok(Some(seconds as i64))
+        }
     }
 }
 
@@ -176,6 +185,28 @@ fn result(value: Value) -> Result<FetchResult, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn dates_must_be_displayable_as_unix_seconds() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        for seconds in [
+            -210_866_760_001_i64,
+            -210_866_760_000,
+            253_402_300_799,
+            253_402_300_800,
+            1_700_000_000_000,
+        ] {
+            let displayable: bool = db
+                .query_row(
+                    "SELECT datetime(?, 'unixepoch') IS NOT NULL",
+                    [seconds],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let item = entry(json!({"title":"story","published_at":seconds}));
+            assert_eq!(item.is_ok(), displayable, "{seconds}");
+        }
+    }
 
     #[test]
     fn checks_the_entire_response_and_reports_one_based_positions() {

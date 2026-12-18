@@ -962,7 +962,7 @@ mod subscriptions {
             fetch=function(ctx)
                 local a = ctx.http.get(ctx.config.url):html():select_one("a")
                 return {title=a:text(), site_url=ctx.config.url, entries={{
-                    id="story", title=a:text(), url=a:link("href"), author="  Test\n   Author ",
+                    id="story", updated_at=-0.0, title=a:text(), url=a:link("href"), author="  Test\n   Author ",
                     content="  <b>body</b>\n", published_at=ctx.date("2024-01-01T00:00:00Z")
                 }}}
             end}"#;
@@ -976,6 +976,7 @@ mod subscriptions {
         let first = db.entries(1).await.unwrap().pop().unwrap();
         assert_eq!(first.url, Some(format!("{site}/story")));
         assert_eq!(first.published_at, Some(1704067200));
+        assert_eq!(first.updated_at, Some(0));
         assert_eq!(
             db.feed(1).await.unwrap().details.title.as_deref(),
             Some("First post")
@@ -991,6 +992,10 @@ mod subscriptions {
             (
                 Some(source.replace("id=\"story\"", "title=\"partial\"},{id=5")),
                 "entries[2]: id",
+            ),
+            (
+                Some(source.replace("updated_at=-0.0", "updated_at=1700000000000")),
+                "entries[1]: updated_at",
             ),
             (Some("return {".into()), "news.lua:"),
             (

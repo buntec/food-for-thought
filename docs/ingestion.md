@@ -74,7 +74,8 @@ Each successful fetch replaces the feed metadata. Each entry can have these fiel
 - `title` and `author` are plain text. fft trims feed titles, entry titles and author names
   and collapses runs of whitespace to a single space. The source adapter leaves `id`
   and the original HTML in `content` unchanged.
-- `published_at` and `updated_at` are integer Unix seconds. Use `ctx.date` to parse dates.
+- `published_at` and `updated_at` are integer Unix seconds in SQLite's displayable
+  range (−210866760000 through 253402300799). Use `ctx.date` to parse dates.
 
 Include at least one of url, title or content. Omit absent fields or use JSON null.
 Blank strings, unknown fields and invalid values fail the whole fetch. Diagnostics
