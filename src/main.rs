@@ -27,6 +27,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    #[command(hide = true)]
+    PluginWorker {
+        name: String,
+        hook: Option<fft_core::plugins::Hook>,
+    },
     #[command(flatten)]
     Feeds(commands::Command),
     /// Check the configuration and show effective paths and settings
@@ -68,12 +73,16 @@ enum CliError {
 }
 
 fn run(cli: Cli) -> Result<(), CliError> {
+    if let Command::PluginWorker { name, hook } = cli.command {
+        return fft_core::plugins::run_worker(&name, hook).map_err(CliError::Output);
+    }
     // Validate paths after clap has resolved global flags over environment values.
     let paths = Paths::resolve(cli.config_dir.map(Into::into), cli.data_dir.map(Into::into))?;
     let file = paths.config_file();
     let config = Config::load(&file)?;
 
     match cli.command {
+        Command::PluginWorker { .. } => unreachable!(),
         Command::Feeds(command) => {
             let runtime = tokio::runtime::Runtime::new().map_err(CliError::Runtime)?;
             return runtime.block_on(async {
