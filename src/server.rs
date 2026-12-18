@@ -176,6 +176,8 @@ mod tests {
             let mime = response.headers()[header::CONTENT_TYPE].to_str().unwrap();
             if path.ends_with(".js") {
                 assert!(mime.ends_with("/javascript"));
+                let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+                assert!(!body.is_empty(), "empty script at {path}");
                 script = true;
             } else if path.ends_with(".css") {
                 assert_eq!(mime, "text/css");
