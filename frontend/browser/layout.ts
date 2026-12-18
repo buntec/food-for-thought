@@ -6,7 +6,7 @@ import { expect, type Page } from '@playwright/test'
 export const isPhone = (page: Page) => page.viewportSize()!.width < 768
 
 /** The page's main heading. Playwright's `level` ignores aria-level. */
-export const title = (page: Page) => page.locator('h1, [aria-level="1"]')
+export const title = (page: Page) => page.locator('h1:not([aria-level="2"]), [aria-level="1"]')
 
 const drawer = (page: Page) => page.getByRole('dialog', { name: 'Navigation' })
 

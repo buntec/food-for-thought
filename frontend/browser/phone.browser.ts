@@ -152,9 +152,11 @@ test('content stays clear of cutouts and system bars', async ({ page }) => {
 })
 
 // Links within the text are exempt from target sizes.
-const small = (page: Page) => page.locator('button, a, [role="combobox"], [role="menuitem"], [role="switch"]')
+const small = (page: Page) => page.locator('button, a, [role="combobox"], [role="menuitem"], [role="option"], [role="switch"]')
   .evaluateAll(controls => controls.filter(control => control.checkVisibility() && !control.closest('article'))
-    .map(control => [control.getAttribute('aria-label') ?? control.textContent, control.getBoundingClientRect()] as const)
+    // A selector's whole box opens it, not only the text within.
+    .map(control => [control.getAttribute('aria-label') ?? control.textContent,
+      (control.closest('.astryx-selector') ?? control).getBoundingClientRect()] as const)
     .filter(([name, box]) => name !== 'Skip to content' && (box.width < 43.5 || box.height < 43.5))
     .map(([name, box]) => `${name}: ${box.width}×${box.height}`))
 
@@ -170,4 +172,138 @@ test('controls are large enough for a fingertip', async ({ page }) => {
   await button(page, 'Actions for Feed 1').tap()
   await expect(page.getByRole('menuitem', { name: 'Remove…' })).toBeVisible()
   await expect.poll(() => small(page)).toEqual([])
+  await page.getByRole('menuitem', { name: 'Edit…' }).tap()
+  for (const name of ['Folder', 'Check for new articles']) {
+    await page.getByRole('combobox', { name }).tap()
+    await expect(page.getByRole('option').first()).toBeVisible()
+    await expect.poll(() => small(page), name).toEqual([])
+    await page.getByRole('option').first().tap()
+    await expect(page.getByRole('option')).toHaveCount(0)
+  }
+})
+
+const article = (page: Page) => page.getByRole('group', { name: 'Article' })
+/** The state changes that the page sends. */
+function changes(page: Page) {
+  const sent: unknown[] = []
+  page.on('request', request => {
+    if (request.url().endsWith('/entries/state')) sent.push(request.postDataJSON())
+  })
+  return sent
+}
+
+test('resizing keeps the article as it was', async ({ page }) => {
+  const library = await serve(page)
+  // A long text takes far fewer lines on a wide screen.
+  const words = 'Some words in a long paragraph. '.repeat(20)
+  const content_html = Array.from({ length: 40 }, (_, i) => `<p>${i}: ${words}</p>`).join('')
+  const entry = library.entries.find(entry => entry.id === 118)
+  await page.route('**/entries/118', route => route.fulfill({ json: { entry, content_html } }))
+  await page.goto('/#library/all/118')
+  await button(page, 'Mark unread').tap()
+  await expect(button(page, 'Mark read')).toBeVisible()
+  const sent = changes(page)
+  const paragraph = article(page).getByText('30: Some words')
+  // The page hears of the scrolling with the next frame.
+  await paragraph.evaluate(el => {
+    el.scrollIntoView()
+    return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  })
+  for (const width of [800, 1280, 412, 915, 412]) {
+    await page.setViewportSize({ width, height: 1000 })
+    await expect(entries(page)).toHaveCount(width < 768 ? 0 : 1)
+    await expect(button(page, 'Back to list')).toHaveCount(width < 768 ? 1 : 0)
+    await expect.poll(async () => Math.abs((await paragraph.boundingBox())!.y - (await article(page).boundingBox())!.y)).toBeLessThan(10)
+    await expect(button(page, 'Mark read')).toBeVisible()
+    // The focused button or row may have gone.
+    await expect(page.locator(':focus')).toHaveCount(1)
+  }
+  expect(sent).toEqual([])
+})
+
+test('shortcuts act on the visible article only', async ({ page }) => {
+  await serve(page)
+  const sent = changes(page)
+  await page.goto('/#library/all/120')
+  await button(page, 'Mark unread').waitFor()
+  await page.keyboard.press('n')
+  await page.keyboard.press('s')
+  await button(page, 'Unstar').waitFor()
+  await expect.poll(() => sent.at(-1)).toEqual({ ids: [120], starred: true })
+  await button(page, 'Next article').tap()
+  await expect(page).toHaveURL(/\/119$/)
+  await button(page, 'Mark unread').waitFor()
+
+  // A row selected beside the article doesn't count once the article covers it.
+  await page.setViewportSize({ width: 800, height: 1000 })
+  await row(page, 119).focus()
+  await page.keyboard.press('n')
+  await page.keyboard.press('n')
+  await expect(row(page, 117)).toBeFocused()
+  await page.setViewportSize({ width: 412, height: 839 })
+  await expect(entries(page)).toHaveCount(0)
+  await page.keyboard.press('s')
+  await expect.poll(() => sent.at(-1)).toEqual({ ids: [119], starred: true })
+  await button(page, 'Next article').tap()
+  await expect(page).toHaveURL(/\/118$/)
+})
+
+for (const [name, id, query] of [['the next page', 71, 'before=71'], ['the list', 100, 'entries?']] as const) {
+  test(`an article says when ${name} fails to load, and retries the step`, async ({ page }) => {
+    await serve(page)
+    let isDown = true
+    await page.route('**/api/entries?**', route =>
+      isDown && route.request().url().includes(query) ? route.fulfill({ status: 503 }) : route.fallback())
+    await page.goto('/#library/all/' + id)
+    const text = article(page).getByText('Another paragraph').nth(3)
+    await text.evaluate(el => el.scrollIntoView())
+    const position = await text.boundingBox()
+    await button(page, 'Next article').tap()
+    await expect(page.getByText('Couldn’t load more entries.')).toBeInViewport()
+    await expect(page.locator('[data-astryx-live-region="assertive"]')).toHaveText('Couldn’t load more entries')
+    expect(await text.boundingBox()).toEqual(position)
+    await button(page, 'Retry').tap()
+    await expect(button(page, 'Retry')).toBeEnabled()
+    await expect(page).toHaveURL(new RegExp(`/${id}$`))
+    isDown = false
+    await button(page, 'Retry').tap()
+    await expect(page).toHaveURL(new RegExp(`/${id - 1}$`))
+    await expect(button(page, 'Retry')).toHaveCount(0)
+  })
+}
+
+test('dismissing a failed save leaves the focus in the article or on the page', async ({ page }) => {
+  await serve(page)
+  await page.route('**/entries/state', route => route.fulfill({ status: 503 }))
+  await page.goto('/#library/all/120')
+  await button(page, 'Dismiss').tap()
+  await expect(article(page)).toBeFocused()
+  await button(page, 'Star').tap()
+  await page.evaluate(() => { location.hash = 'problems' })
+  await expect(title(page)).toHaveText('Feeds with problems')
+  await button(page, 'Dismiss').tap()
+  await expect(button(page, 'Open feeds')).toBeFocused()
+})
+
+test('a folder and the failing feeds can be refreshed by touch', async ({ page }) => {
+  await serve(page)
+  const sent: string[] = []
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/refresh?batch=true', async route => {
+    sent.push(new URL(route.request().url()).pathname.split('/')[3])
+    await gate
+    await route.fallback()
+  })
+  await page.goto('/#folder-1/unread')
+  await button(page, 'Refresh').tap()
+  await expect(button(page, 'Refresh')).toHaveAttribute('aria-busy', 'true')
+  release()
+  await expect(page.locator('[data-astryx-live-region="polite"]')).toContainText('No new articles.')
+  await expect(button(page, 'Refresh')).not.toHaveAttribute('aria-busy', 'true')
+  expect(sent.sort()).toEqual(['1', '2', '3', '4'])
+  sent.length = 0
+  await page.goto('/#problems')
+  await button(page, 'Refresh').tap()
+  await expect.poll(() => sent.sort()).toEqual(['2', '8'])
 })

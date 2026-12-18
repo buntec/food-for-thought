@@ -8,6 +8,7 @@ export const readerTheme = defineTheme({
   components: {
     tab: { base: { minWidth: 'var(--size-element-md)', justifyContent: 'center' } },
     'dropdown-menu-item': { base: { minHeight: 'var(--size-element-md)' } },
+    'selector-option-row': { base: { minHeight: 'var(--size-element-md)' } },
     // Drawn behind the status bar and cutouts, with its content clear of them.
     'mobile-nav-drawer': {
       base: {

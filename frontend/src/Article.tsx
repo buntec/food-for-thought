@@ -1,7 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { HStack, Layout, LayoutContent, LayoutHeader, StackItem, VStack } from '@astryxdesign/core/Layout'
-import { Center } from '@astryxdesign/core/Center'
+import { HStack, Layout, LayoutContent, LayoutFooter, LayoutHeader, StackItem, VStack } from '@astryxdesign/core/Layout'
 import { EmptyState } from '@astryxdesign/core/EmptyState'
 import { Button } from '@astryxdesign/core/Button'
 import { Icon } from '@astryxdesign/core/Icon'
@@ -9,6 +8,7 @@ import { IconButton } from '@astryxdesign/core/IconButton'
 import { Heading, Text } from '@astryxdesign/core/Text'
 import type { Entry, EntryDetail } from './api.generated'
 import { Envelope, EnvelopeOpen, Star, StarFilled } from './icons'
+import { useReadingPosition } from './position'
 import { api, RequestError, type useReading } from './reading'
 
 export function date(entry: Entry) {
@@ -79,6 +79,8 @@ type Alone = {
   isFirst: boolean, isLast: boolean,
   /** A step that waits for more of the list. */
   waiting?: 1 | -1,
+  /** A step that failed, as the list didn't load. */
+  failed?: 1 | -1,
 }
 
 export function Article({ id, reading, scroller, alone }: {
@@ -105,10 +107,12 @@ export function Article({ id, reading, scroller, alone }: {
 
   const missing = detail.error instanceof RequestError && detail.error.status === 404
   const isShown = !!entry && !missing
-  const pageTitle = isShown && entry.title
+  const displayed = isShown ? shown ?? detail.data! : undefined
+  const heading = displayed ? displayed.entry.title || 'Untitled' : missing ? 'This article no longer exists'
+    : detail.isError ? 'Couldn’t load article' : 'Loading article…'
   useEffect(() => {
-    if (pageTitle) document.title = pageTitle + ' · food-for-thought'
-  }, [pageTitle])
+    document.title = heading + ' · food-for-thought'
+  }, [heading])
   // The pane has the focus while the article loads. Pass it on for scrolling.
   useLayoutEffect(() => {
     const { activeElement } = document
@@ -116,6 +120,8 @@ export function Article({ id, reading, scroller, alone }: {
       scroller.current?.focus({ preventScroll: true })
     }
   }, [isShown, scroller])
+
+  useReadingPosition(scroller, isShown)
 
   const original = isShown ? originalUrl(entry) : undefined
   const toggleRead = isShown && {
@@ -148,35 +154,41 @@ export function Article({ id, reading, scroller, alone }: {
     </HStack>
   </LayoutHeader>
 
-  if (!isShown) return <Layout header={header} content={<LayoutContent padding={6}>
+  const { failed, waiting, step } = alone ?? {}
+  const edited = displayed && (displayed.content_html !== detail.data!.content_html
+    || displayed.entry.title !== entry!.title || displayed.entry.author !== entry!.author)
+  // At the bottom, where a notice neither moves nor covers the text being read.
+  const footer = (edited || failed) && <LayoutFooter hasDivider padding={2}>
+    <VStack gap={2} hAlign="center">
+      {failed && <HStack gap={2} vAlign="center" hAlign="center" wrap="wrap">
+        <Text>Couldn’t load more entries.</Text>
+        <Button variant="secondary" label="Retry" isLoading={waiting === failed} onClick={() => step?.(failed)} />
+      </HStack>}
+      {edited && <Button variant="primary" label="Show updated article" onClick={() => {
+        scroller.current?.focus({ preventScroll: true })
+        setShown(detail.data)
+      }} />}
+    </VStack>
+  </LayoutFooter>
+
+  if (!isShown) return <Layout header={header} footer={footer} content={<LayoutContent padding={6}>
     <EmptyState headingLevel={alone ? 1 : 2} role={detail.isError ? 'alert' : undefined}
-      title={missing ? 'This article no longer exists' : detail.isError ? 'Couldn’t load article' : 'Loading article…'}
+      title={heading}
       actions={detail.isError && !missing && <Button label="Retry" onClick={() => detail.refetch()} />}
     />
   </LayoutContent>} />
 
-  const { content_html, entry: { title, author } } = shown ?? detail.data!
-  const edited = content_html !== detail.data!.content_html || title !== entry.title || author !== entry.author
-
-  return <Layout contentWidth={640} header={header} style={{ position: 'relative' }}>
+  const { content_html, entry: { author } } = displayed!
+  return <Layout contentWidth={640} header={header} footer={footer}>
     <LayoutContent ref={scroller} label="Article" tabIndex={-1} isScrollable padding={6}>
       <VStack gap={4}>
-        <Heading level={1} wordBreak="break-word">{title || 'Untitled'}</Heading>
+        {/* Beside the list, whose heading is the page's main one. */}
+        <Heading level={1} accessibilityLevel={alone ? 1 : 2} wordBreak="break-word">{heading}</Heading>
         <Text color="secondary" wordBreak="break-word">{[author, date(entry)].filter(Boolean).join(' · ')}</Text>
         {content_html
           ? <Body html={content_html} />
           : <Text>No article text available.</Text>}
       </VStack>
     </LayoutContent>
-    {/* Floats, as a place in the layout would move the text being read. */}
-    {edited && <Center axis="horizontal" style={{
-      position: 'absolute', insetInline: 0, insetBlockEnd: 'var(--spacing-4)', pointerEvents: 'none',
-    }}>
-      <Button variant="primary" elevation="med" label="Show updated article" style={{ pointerEvents: 'auto' }}
-        onClick={() => {
-          scroller.current?.focus({ preventScroll: true })
-          setShown(detail.data)
-        }} />
-    </Center>}
   </Layout>
 }

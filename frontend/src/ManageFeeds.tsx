@@ -114,8 +114,11 @@ function FindFeed({ action, initial = '', request, onFound, onClose, isReady = t
           onChange={value => { setUrl(value); setChoices([]); search.reset() }} />
         {choices.length > 0 && <RadioList label="Choose a feed" value={selected} onChange={setSelected}
           description={`This site has ${choices.length} feeds.`} isDisabled={search.isPending}>
-          {choices.map(choice => <RadioListItem key={choice.url} value={choice.url} label={choice.title || choice.url}
-            description={choice.error ? advice(choice.error).title + ' · ' + choice.url : choice.url} />)}
+          {choices.map(choice => <RadioListItem key={choice.url} value={choice.url}
+            label={<Text wordBreak="break-word">{choice.title || choice.url}</Text>}
+            description={<Text type="supporting" color="secondary" wordBreak="break-all">
+              {choice.error ? advice(choice.error).title + ' · ' + choice.url : choice.url}
+            </Text>} />)}
         </RadioList>}
         {children}
       </FormLayout>

@@ -251,7 +251,8 @@ test('explains a failing feed and lets the user retry, fix or remove it', async 
   await closeFeeds(page)
   await problem.getByRole('button', { name: 'Retry' }).click()
   await openFeeds(page)
-  await expect(page.getByText('Couldn’t refresh Broken.')).toBeVisible()
+  // The message is also announced, as it would be hidden while the drawer is closed.
+  await expect(page.getByText('Couldn’t refresh Broken.').first()).toBeVisible()
   await closeFeeds(page)
   await problem.getByRole('button', { name: 'Remove feed' }).click()
   await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click()

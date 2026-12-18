@@ -648,6 +648,10 @@
     min-height: var(--size-element-md);
   }
 
+  .astryx-selector-option-row {
+    min-height: var(--size-element-md);
+  }
+
   .astryx-mobile-nav-drawer {
     padding-block-start: env(safe-area-inset-top, 0px);
     padding-block-end: env(safe-area-inset-bottom, 0px);

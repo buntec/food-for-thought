@@ -155,6 +155,30 @@ test('an edited article waits for the reader', async ({ page }) => {
   await expect(update).toHaveCount(0)
 })
 
+test.describe('by touch', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+
+  test('the end of an edited article stays in reach', async ({ page }) => {
+    library.text += '<p><a href="#library/all">A link as wide as the text</a></p>'
+    await row(page, 100).click()
+    const link = page.getByRole('article').getByRole('link')
+    await link.scrollIntoViewIfNeeded()
+    library.text += '<p>Corrected</p>'
+    library.send({ type: 'entries', added: 0 })
+    const update = page.getByRole('button', { name: 'Show updated article' })
+    await expect(update).toBeInViewport({ ratio: 1 })
+    await page.getByRole('group', { name: 'Article' }).evaluate(el => el.scrollTo(0, el.scrollHeight))
+    await expect(link).toBeInViewport({ ratio: 1 })
+    // Clicking would scroll to a free place if something covered it.
+    expect(await link.evaluate(el => {
+      const { x, y, width, height } = el.getBoundingClientRect()
+      return el.contains(document.elementFromPoint(x + width / 2, y + height / 2))
+    })).toBe(true)
+    await link.tap()
+    await expect(page).toHaveURL(/#library\/all$/)
+  })
+})
+
 for (const width of [1280, 320]) {
   test(`new entries and a failing feed move nothing at ${width} pixels`, async ({ page }) => {
     await page.setViewportSize({ width, height: 700 })

@@ -16,6 +16,10 @@ export function StarFilled(props: SVGProps<SVGSVGElement>) {
   return <svg {...outline} fill="currentColor" {...props}><polygon points={points} /></svg>
 }
 
+export function Refresh(props: SVGProps<SVGSVGElement>) {
+  return <svg {...outline} {...props}><path d="M21 12a9 9 0 1 1-2.6-6.4L21 8 M21 3v5h-5" /></svg>
+}
+
 export function Envelope(props: SVGProps<SVGSVGElement>) {
   return <svg {...outline} {...props}><path d="M3 5h18v14H3z M3 7l9 6 9-6" /></svg>
 }

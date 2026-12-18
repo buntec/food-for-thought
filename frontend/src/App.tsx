@@ -19,7 +19,7 @@ import { Heading, Text } from '@astryxdesign/core/Text'
 import { VisuallyHidden } from '@astryxdesign/core/VisuallyHidden'
 import type { Entry, EntryDetail, Feed, Folder } from './api.generated'
 import { Article, date, originalUrl } from './Article'
-import { StarFilled } from './icons'
+import { Refresh, StarFilled } from './icons'
 import { useLive } from './live'
 import { FeedMenu, ManageDialogs, RefreshStatus, Trouble, Welcome, type Managing } from './ManageFeeds'
 import { name, trouble, useRefresh } from './management'
@@ -252,23 +252,34 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
     // The button disappears. A tab leaves Space free for reading.
     focusTab()
   }
+  // The article covers the list. Shortcuts must then only act on the article.
+  const isCovered = isAlone && !!id && !problems && !isEmpty
   const [moved, setMoved] = useState<Cursor>()
-  const cursor = moved?.at === hash ? moved.id : id ? Number(id) : undefined
+  const isSelected = moved?.at === hash && (!isCovered || moved.id === Number(id))
+  const cursor = isSelected ? moved.id : id ? Number(id) : undefined
   // Forget it on leaving, or Back would silently bring an old selection back.
-  if (moved && moved.at !== hash) setMoved(undefined)
+  if (moved && !isSelected) setMoved(undefined)
   const [waiting, setWaiting] = useState<Waiting>()
   if (waiting && (waiting.at !== hash || waiting.from !== cursor)) setWaiting(undefined)
+  // The last step that failed, as its page of the list didn't load.
+  const [failed, setFailed] = useState<Waiting>()
+  if (failed && failed.at !== hash) setFailed(undefined)
   const scroller = useRef<HTMLDivElement>(null)
   const pane = useRef<HTMLDivElement>(null)
   const tabs = useRef<Record<string, HTMLButtonElement | null>>({})
+  // A page without tabs, such as the one with failing feeds.
+  const plainPage = useRef<HTMLDivElement>(null)
+  // Without tabs, continue in the article or at the page's first control.
   function focusTab(tab = filter) {
-    tabs.current[tab]?.focus()
+    const target = tabs.current[tab] ?? scroller.current ?? pane.current
+      ?? plainPage.current?.querySelector<HTMLElement>('button, input')
+    target?.focus({ preventScroll: true })
   }
+  const listed = problems ? failing
+    : feeds.filter(feed => !constraints.folder_id || feed.folder_id === scopeId)
   function refreshList() {
-    if (current) return refresh.one(current)
-    const shown = problems ? failing
-      : feeds.filter(feed => !constraints.folder_id || feed.folder_id === scopeId)
-    if (shown.length) refresh.all(shown)
+    if (current) refresh.one(current)
+    else if (listed.length) refresh.all(listed)
   }
   const canMarkAll = first && !reading.marking && subscriptions.data
     && (pages.hasNextPage || entries.some(entry => !entry.read))
@@ -289,11 +300,12 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
   // Lists run from the newest ID down. Comparing IDs also works when the
   // current entry isn't in the list, such as one opened from a link.
   function neighbor(direction: 1 | -1) {
+    if (!first) return 'unknown'
     const target = cursor === undefined ? (direction > 0 ? entries[0] : undefined)
       : direction > 0 ? entries.find(entry => entry.id < cursor) : entries.findLast(entry => entry.id > cursor)
     const isKnown = direction > 0 ? target !== undefined && target.id >= loadedTo
       : cursor === undefined || cursor >= loadedTo - 1
-    return !isKnown && (pages.isPending || hasNextPage) ? 'unknown' : target
+    return !isKnown && hasNextPage ? 'unknown' : target
   }
   function step(direction: 1 | -1, opens: boolean) {
     const target = neighbor(direction)
@@ -312,8 +324,13 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
       setWaiting(undefined)
       if (target) select(target.id, waiting.opens)
     } else if (isFetching) return
-    else if (isError) setWaiting(undefined)
-    else if (hasNextPage) loadMore()
+    else if (isError) {
+      setWaiting(undefined)
+      if (!isCovered) return
+      // The list would show and announce this itself.
+      setFailed(waiting)
+      announce('Couldn’t load more entries', 'assertive')
+    } else if (hasNextPage) loadMore()
   })
   // eslint-disable-next-line react-hooks/set-state-in-effect -- continues once the query has loaded a page
   useEffect(() => resume(), [waiting, pages.data, isFetching, isError, loads])
@@ -338,23 +355,26 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
   })
   // eslint-disable-next-line react-hooks/set-state-in-effect -- focus and cursor follow the removed DOM row
   useLayoutEffect(() => leaveRow(), [url, cursor, isListed])
-  // Opening or closing an article can remove the focused element. Continue in
+  // Opening or closing an article, or resizing, can remove the focused element. Continue in
   // the article, or at its row in the list.
-  const settled = useRef({ url, id })
+  const settled = useRef({ url, id, isAlone })
   const keepFocus = useEffectEvent(() => {
     const previous = settled.current
-    settled.current = { url, id }
-    if (previous.url === url && previous.id === id) return
+    settled.current = { url, id, isAlone }
+    const isSame = previous.url === url && previous.id === id
+    if (isSame && previous.isAlone === isAlone) return
     if (document.activeElement && document.activeElement !== document.body) return
     if (id) {
-      if (isAlone) pane.current?.focus()
+      // Resizing removes the list, or the buttons that stood in for it.
+      if (isSame) (scroller.current ?? pane.current)?.focus({ preventScroll: true })
+      else if (isAlone) pane.current?.focus()
     } else if (previous.id && previous.url === url) {
       const last = Number(previous.id)
       if (entries.some(entry => entry.id === last)) setMoved({ at: hash, id: last, takesFocus: true })
       else focusTab()
     }
   })
-  useLayoutEffect(() => keepFocus(), [url, id])
+  useLayoutEffect(() => keepFocus(), [url, id, isAlone])
   function open() {
     const target = cursor ?? entries[0]?.id
     if (target !== undefined) select(target, true)
@@ -428,7 +448,8 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
     // Without a visible list these would act on entries the user can't see.
     ...(!problems && !isEmpty && {
       next: () => step(1, true), previous: () => step(-1, true),
-      selectNext: () => step(1, false), selectPrevious: () => step(-1, false),
+      // Selecting only makes sense while the list can be seen.
+      ...(!isCovered && { selectNext: () => step(1, false), selectPrevious: () => step(-1, false) }),
       open, pageDown: event => page(1, event), pageUp: event => page(-1, event),
       read: () => toggle('read'), star: () => toggle('starred'),
       original() {
@@ -471,6 +492,17 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
   const hasBanner = !!(reading.error || notice)
   const problem = current && trouble(current)
   const navToggle = <MobileNavToggle label="Open feeds" />
+  const isRefreshing = listed.length > 0 && listed.every(refresh.has)
+  const refreshButton = <Button size="sm" variant="secondary" label="Refresh" isIconOnly={isAlone}
+    icon={<Icon icon={Refresh} />} style={{ flexShrink: 0 }} onClick={refreshList}
+    isLoading={isRefreshing} isDisabled={!listed.length || (refresh.isPending && !isRefreshing)} />
+  // On smaller screens its usual place is in the drawer.
+  const tellResult = useEffectEvent((summary: string) => {
+    if (isNarrow && navAt !== hash) announce(summary)
+  })
+  useEffect(() => {
+    if (refresh.summary) tellResult(refresh.summary)
+  }, [refresh.summary])
   return <><AppShell contentPadding={0}
     style={{ ...safeArea, paddingBlockStart: hasBanner ? undefined : 'env(safe-area-inset-top, 0px)' }}
     mobileNav={{ breakpoint: 'lg', hasToggle: false, isOpen: navAt === hash,
@@ -526,15 +558,18 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
     <ManageDialogs managing={managing} manage={setManaging} feeds={feeds} refresh={refresh} folders={folders.data ?? []} onClose={() => setManaging(null)} onAdded={inform}
       onFixed={() => { if (!refresh.isPending && !refresh.updated.length) refresh.dismiss() }}
       onRemoved={feed => { if (constraints.feed_id === feed.id) go('#library/unread') }} />
-    {isEmpty ? <Layout height="fill" header={isNarrow && <LayoutHeader padding={isAlone ? 2 : 4}>{navToggle}</LayoutHeader>}
+    {isEmpty ? <Layout ref={plainPage} height="fill" header={isNarrow && <LayoutHeader padding={isAlone ? 2 : 4}>{navToggle}</LayoutHeader>}
       content={<LayoutContent padding={0} isScrollable>
         <Welcome folders={folders.data ?? []} onAdded={inform} />
       </LayoutContent>} />
-      : problems ? <Layout height="fill"
+      : problems ? <Layout ref={plainPage} height="fill"
         header={<LayoutHeader padding={isAlone ? 2 : 4} hasDivider>
           <HStack gap={2} vAlign="center">
             {navToggle}
-            <Heading level={2} accessibilityLevel={1}>Feeds with problems</Heading>
+            <StackItem size="fill">
+              <Heading level={2} accessibilityLevel={1} maxLines={1}>Feeds with problems</Heading>
+            </StackItem>
+            {refreshButton}
           </HStack>
         </LayoutHeader>}
         content={<LayoutContent padding={4} isScrollable>
@@ -542,14 +577,8 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
             {failing.map(feed => <Trouble key={feed.id} feed={feed} manage={setManaging} refresh={refresh} />)}
           </VStack> : <EmptyState headingLevel={2} title={subscriptions.data ? 'All feeds are working' : 'Loading feeds…'} />}
         </LayoutContent>} />
-    : isAlone && id ? <LayoutContent ref={pane} role="region" aria-label="Reading pane" tabIndex={-1}
-      padding={0} isScrollable={false}>
-      <Article key={id} id={Number(id)} reading={reading} scroller={scroller} alone={{
-        close: closeArticle, step: direction => step(direction, true), waiting: waiting?.direction,
-        isFirst: !neighbor(-1), isLast: !neighbor(1),
-      }} />
-    </LayoutContent>
-    : <Layout height="fill" header={<LayoutHeader padding={0} hasDivider>
+    // The article has the same place at all sizes, as resizing must not open it again.
+    : <Layout height="fill" header={!isCovered && <LayoutHeader padding={0} hasDivider>
       <VStack gap={0}>
         {/* Everything here keeps one line, so that nothing below moves. */}
         <HStack gap={2} vAlign="center" padding={isAlone ? 2 : 4}>
@@ -560,6 +589,7 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
           {problem && <Button size="sm" variant="secondary" label={problem.title} isIconOnly={isAlone}
             icon={<Icon icon="warning" color="warning" />}
             style={{ flexShrink: 0 }} onClick={() => setManaging({ action: 'problem', feed: current })} />}
+          {constraints.folder_id && refreshButton}
           <Button size="sm" variant="secondary" label="Mark all read" isDisabled={!canMarkAll} onClick={markAll}
             style={{ flexShrink: 0 }} />
         </HStack>
@@ -576,7 +606,7 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
         </HStack>
       </VStack>
     </LayoutHeader>}
-      content={entries.length && first
+      content={isCovered ? null : entries.length && first
         ? <Rows key={place} place={place} positions={positions} status={status} entries={entries} names={names} url={url} selected={Number(id)}
           cursor={cursor} request={moved}
           onFocus={entry => { if (entry !== cursor) setMoved({ at: hash, id: entry, takesFocus: false }) }}
@@ -585,8 +615,13 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
         : <LayoutContent padding={6}>{status ?? <EmptyState headingLevel={2} title={
           filter === 'unread' ? 'All caught up' : filter === 'starred' ? 'No starred entries' : 'No entries'
         } />}</LayoutContent>}
-      end={!isAlone && <LayoutPanel width="58%" padding={0} hasDivider role="region" label="Reading pane">
-        {id ? <Article key={id} id={Number(id)} reading={reading} scroller={scroller} />
+      end={(id || !isAlone) && <LayoutPanel ref={pane} width={isAlone ? '100%' : '58%'} padding={0} hasDivider={!isAlone}
+        isScrollable={false} role="region" label="Reading pane" tabIndex={isAlone ? -1 : undefined}>
+        {id ? <Article key={id} id={Number(id)} reading={reading} scroller={scroller} alone={isAlone ? {
+          close: closeArticle, step: direction => step(direction, true), waiting: waiting?.direction,
+          isFirst: !neighbor(-1), isLast: !neighbor(1),
+          failed: failed && neighbor(failed.direction) === 'unknown' ? failed.direction : undefined,
+        } : undefined} />
           : <VStack padding={6}><EmptyState headingLevel={2} title="Select an entry" description="Choose an article from the list to read it here." /></VStack>}
       </LayoutPanel>} />}
   </AppShell>

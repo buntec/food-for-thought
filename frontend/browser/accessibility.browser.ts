@@ -5,6 +5,12 @@ import { closeFeeds, isPhone, openFeeds, settle, title } from './layout'
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
 
+async function choose(page: Page) {
+  await page.getByLabel('Website or feed address').fill('example.org')
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('radio').first()).toBeChecked()
+}
+
 const screens: Record<string, { hash?: string, library?: Parameters<typeof serve>[1], open?: (page: Page) => Promise<void> }> = {
   'the list': {},
   'an article': { hash: 'library/unread/119', open: page => expect(page.getByText('The end')).toBeAttached() },
@@ -14,7 +20,7 @@ const screens: Record<string, { hash?: string, library?: Parameters<typeof serve
     await expect(page.getByRole('alert').filter({ hasText: 'no longer exists' })).toBeVisible()
   } },
   'an empty list': { hash: 'feed-5/unread', open: page => expect(page.getByRole('heading', { name: 'All caught up' })).toBeVisible() },
-  'feeds with problems': { hash: 'problems' },
+  'feeds with problems': { hash: 'problems', open: page => expect(page.getByRole('button', { name: 'Retry' })).toHaveCount(2) },
   'the first run': { library: { feeds: 0 } },
   'sign-in': { library: { isSignedIn: false } },
   'the feeds': { open: openFeeds },
@@ -40,6 +46,13 @@ const screens: Record<string, { hash?: string, library?: Parameters<typeof serve
     await page.getByRole('menuitem', { name: 'Remove…' }).click()
     await expect(page.getByRole('alertdialog')).toBeVisible()
   } },
+  'a choice of feeds': { async open(page) {
+    await openFeeds(page)
+    await button(page, 'Add feed').click()
+    await choose(page)
+  } },
+  'a choice of feeds on the first run': { library: { feeds: 0 }, open: choose },
+  'a folder': { hash: 'folder-2/unread', open: page => expect(button(page, 'Refresh')).toBeEnabled() },
   'a failing feed': { hash: 'feed-2/unread', async open(page) {
     await button(page, 'There’s nothing at this address').click()
     await expect(page.getByRole('dialog')).toBeVisible()
@@ -51,7 +64,14 @@ const screens: Record<string, { hash?: string, library?: Parameters<typeof serve
   } },
 }
 
-const overflow = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+/** What needs sideways scrolling or is cut off. Code and tables may scroll, and text may end in an ellipsis. */
+const overflow = (page: Page) => page.evaluate(() => [...document.querySelectorAll<HTMLElement>('*')].filter(node => {
+  const { overflowX, textOverflow, webkitLineClamp } = getComputedStyle(node)
+  if (!node.checkVisibility({ visibilityProperty: true }) || node.closest('[data-scrolls]')) return false
+  // Text only for screen readers is a pixel wide.
+  if (node.clientWidth <= 1 || textOverflow === 'ellipsis' || webkitLineClamp !== 'none') return false
+  return node.scrollWidth > node.clientWidth + 1 && (overflowX !== 'visible' || node.matches('html, button'))
+}).map(node => `${node.scrollWidth} in ${node.clientWidth}: ${node.outerHTML.slice(0, 200)}`))
 
 for (const [name, { hash = 'library/unread', library, open }] of Object.entries(screens)) {
   test(name + ' is accessible in both color schemes', async ({ page }) => {
@@ -70,22 +90,50 @@ for (const [name, { hash = 'library/unread', library, open }] of Object.entries(
         .analyze()
       expect(violations.map(({ id, nodes }) => [id, nodes.map(node => node.failureSummary + '\n' + node.html)]), colorScheme).toEqual([])
     }
-    expect(await overflow(page)).toBe(0)
+    expect(await overflow(page)).toEqual([])
+    expect(await title(page).count()).toBe(1)
+  })
+
+  test(name + ' fits at 400 percent zoom', async ({ page }) => {
+    // 1280 by 1024 pixels at 400 percent.
+    await page.setViewportSize({ width: 320, height: 256 })
+    await serve(page, library)
+    await page.goto('/#' + hash)
+    await expect(title(page).first()).toBeVisible()
+    await open?.(page)
+    await settle(page)
+    expect(await overflow(page)).toEqual([])
   })
 }
 
-test('every screen fits at 400 percent zoom', async ({ page }) => {
-  // 1280 by 1024 pixels at 400 percent.
-  await page.setViewportSize({ width: 320, height: 256 })
+test('the layout fits the size', async ({ page }) => {
   await serve(page)
-  for (const hash of ['library/unread', 'feed-2/unread', 'library/unread/119', 'problems']) {
-    await page.goto('/#' + hash)
-    await expect(title(page)).toBeVisible()
-    expect(await overflow(page), hash).toBe(0)
-    const cut = await page.locator('button').evaluateAll(buttons => buttons.filter(node => node.checkVisibility())
-      .filter(node => node.getBoundingClientRect().right > window.innerWidth || node.scrollWidth > node.clientWidth + 1)
-      .map(node => node.textContent))
-    expect(cut, hash).toEqual([])
+  await page.goto('/#library/all/120')
+  await expect(page.getByRole('heading', { name: 'Story 120' })).toBeVisible()
+  const { width } = page.viewportSize()!
+  await expect(page.getByRole('region', { name: 'Entries' })).toBeVisible({ visible: width >= 768 })
+  await expect(page.getByTestId('mobile-nav-toggle')).toBeVisible({ visible: width >= 768 && width < 1024 })
+  await expect(page.getByRole('link', { name: /^Feed 1 / })).toBeVisible({ visible: width >= 1024 })
+  await expect(button(page, 'Back to list')).toBeVisible({ visible: width < 768 })
+})
+
+test('the page title follows the visible heading', async ({ page }) => {
+  const { entries } = await serve(page)
+  entries[1].title = null
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/entries/119', async route => { await gate; await route.fallback() })
+  await page.route('**/entries/118', route => route.fulfill({ status: 404 }))
+  await page.route('**/entries/117', route => route.fulfill({ status: 500 }))
+  await page.goto('/#library/all/120')
+  for (const [id, heading] of [
+    [120, 'Story 120'], [119, 'Loading article…'], [119, 'Untitled'],
+    [118, 'This article no longer exists'], [117, 'Couldn’t load article'],
+  ] as const) {
+    await page.evaluate(id => { location.hash = 'library/all/' + id }, id)
+    await expect(page.getByRole('region', { name: 'Reading pane' }).getByRole('heading', { name: heading })).toBeVisible()
+    await expect(page).toHaveTitle(heading + ' · food-for-thought')
+    if (heading === 'Loading article…') release()
   }
 })
 
@@ -104,6 +152,8 @@ test('the skip link, landmarks and page title tell where you are', async ({ page
   await expect(entries.getByRole('listitem').first()).toHaveAttribute('aria-posinset', '1')
   await entries.getByRole('link').first().click()
   await expect(page).toHaveTitle('Story 120 · food-for-thought')
+  // One main heading, also beside the list.
+  await expect(title(page)).toHaveText(isPhone(page) ? 'Story 120' : 'Feed 1')
   await expect(page.getByRole('region', { name: 'Reading pane' })).toBeVisible()
   await page.goBack()
   await expect(page).toHaveTitle('Feed 1 · food-for-thought')

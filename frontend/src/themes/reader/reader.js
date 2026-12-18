@@ -540,6 +540,11 @@ export const readerTheme = {
         "minHeight": "var(--size-element-md)"
       }
     },
+    "selector-option-row": {
+      "base": {
+        "minHeight": "var(--size-element-md)"
+      }
+    },
     "mobile-nav-drawer": {
       "base": {
         "paddingBlockStart": "env(safe-area-inset-top, 0px)",

@@ -1,10 +1,11 @@
 import type { Page } from '@playwright/test'
-import type { Entry, Feed } from '../src/api.generated'
+import type { Entry, Feed, RefreshResult, Subscription } from '../src/api.generated'
 
 export const longTitle = 'An exceptionally long headline about the Donaudampfschifffahrtsgesellschaftskapitänsmützenabzeichen '
   + 'and everything that followed, in two parts, with an appendix'
 
-/** Serves feeds, folders and 120 entries. Every third entry and feed 2 have a very long title, and feeds 2 and 8 fail. */
+/** Serves feeds, folders and 120 entries. Every third entry and feed 2 have a very long title, and feeds 2 and 8 fail.
+ * Any address leads to a site with two similar feeds. Refreshes find nothing new. */
 export async function serve(page: Page, { feeds: count = 12, entries: total = 120, isSignedIn = true, delay = 0 } = {}) {
   const feeds = Array.from({ length: count }, (_, i): Feed => {
     const isFailing = i === 1 || i === 7
@@ -31,7 +32,13 @@ export async function serve(page: Page, { feeds: count = 12, entries: total = 12
       return route.fulfill({ contentType: 'text/event-stream', body: 'retry: 600000\ndata: {"type":"reload"}\n\n' })
     }
     if (!isSignedIn) return route.fulfill({ status: 401 })
+    const refreshed = /^feeds\/(\d+)\/refresh$/.exec(path)
     const answer = () => {
+      if (refreshed) return { feed_id: Number(refreshed[1]), added: 0, error: null, retry_at: null } satisfies RefreshResult
+      if (path === 'feeds' && request.method() === 'POST') return { kind: 'choices', choices: [1, 2].map(number => ({
+        url: `https://feeds.example.org/${'a-long-path-without-spaces-'.repeat(3)}/archive/syndication-${number}.xml`,
+        title: longTitle + ' ' + number, error: null,
+      })) } satisfies Subscription
       switch (path) {
         case 'health': return {}
         case 'feeds': return feeds
