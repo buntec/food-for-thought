@@ -16,7 +16,7 @@ Every food-for-thought epic holds a copy of this file. Epic E26 commits it to th
 ## Backend
 - `tokio` and `axum`; `feed-rs` for parsing RSS, Atom and JSON Feed; `rust-embed` for the frontend.
 - The CLI and server share one core library. CLI commands work on the database directly, with or without a server running.
-- Built-in feeds and plugins implement the same internal `Source` interface.
+- Built-in feeds and plugins implement the same internal `Source` interface. [Feed ingestion](ingestion.md) has the details.
 
 ## Persistence
 - SQLite through `rusqlite` with bundled SQLite (includes FTS5). No database abstraction layer.

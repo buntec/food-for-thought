@@ -1,0 +1,154 @@
+use super::{FeedConfig, FetchResult, identity};
+use crate::storage::{Storage, StorageError};
+use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
+
+#[derive(Serialize)]
+pub struct FeedSummary {
+    pub id: i64,
+    pub url: String,
+    pub title: Option<String>,
+    pub unread: i64,
+    pub last_error: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct EntrySummary {
+    pub id: i64,
+    pub feed_id: i64,
+    pub feed_title: Option<String>,
+    pub feed_url: String,
+    #[serde(skip)]
+    pub date_utc: Option<String>,
+    pub title: Option<String>,
+    pub url: Option<String>,
+    pub date: i64,
+    pub read: bool,
+    pub starred: bool,
+}
+
+impl FeedConfig {
+    pub fn builtin(url: String) -> Self {
+        Self {
+            url,
+            source: "feed".into(),
+            config: serde_json::Value::Null,
+        }
+    }
+}
+
+fn existing(
+    db: &rusqlite::Connection,
+    config: &FeedConfig,
+    target: Option<&str>,
+) -> rusqlite::Result<Option<i64>> {
+    db.query_row(
+        "SELECT id FROM feeds WHERE source=? AND config=? AND url IN (?,?) ORDER BY id LIMIT 1",
+        params![config.source, config.config.to_string(), config.url, target],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
+impl Storage {
+    pub async fn subscription_id(&self, config: FeedConfig) -> Result<Option<i64>, StorageError> {
+        self.read(move |db| existing(db, &config, None)).await
+    }
+
+    pub async fn feed_summaries(&self) -> Result<Vec<FeedSummary>, StorageError> {
+        self.read(|db| {
+            db.prepare(
+                "SELECT f.id,f.url,f.title,f.last_error,
+            (SELECT count(*) FROM entries e JOIN entry_state s ON s.entry_id=e.id
+             WHERE e.feed_id=f.id AND s.read_at IS NULL) FROM feeds f ORDER BY f.id",
+            )?
+            .query_map([], |row| {
+                Ok(FeedSummary {
+                    id: row.get(0)?,
+                    url: row.get(1)?,
+                    title: row.get(2)?,
+                    last_error: row.get(3)?,
+                    unread: row.get(4)?,
+                })
+            })?
+            .collect()
+        })
+        .await
+    }
+
+    pub async fn recent_entries(&self, limit: u32) -> Result<Vec<EntrySummary>, StorageError> {
+        self.read(move |db| {
+            db.prepare(
+                "SELECT e.id,e.feed_id,e.title,e.url,
+            coalesce(e.published_at,e.updated_at,e.fetched_at) AS date,
+            s.read_at IS NOT NULL,s.starred_at IS NOT NULL,
+            f.title,f.url,datetime(coalesce(e.published_at,e.updated_at,e.fetched_at),'unixepoch')
+            FROM entries e JOIN entry_state s ON s.entry_id=e.id JOIN feeds f ON f.id=e.feed_id
+            ORDER BY date DESC,e.id DESC LIMIT ?",
+            )?
+            .query_map([limit], |row| {
+                Ok(EntrySummary {
+                    id: row.get(0)?,
+                    feed_id: row.get(1)?,
+                    title: row.get(2)?,
+                    url: row.get(3)?,
+                    date: row.get(4)?,
+                    read: row.get(5)?,
+                    starred: row.get(6)?,
+                    feed_title: row.get(7)?,
+                    feed_url: row.get(8)?,
+                    date_utc: row.get(9)?,
+                })
+            })?
+            .collect()
+        })
+        .await
+    }
+
+    /// Commit a validated subscription and its first articles together. Returns (id, created).
+    pub async fn subscribe(
+        &self,
+        config: FeedConfig,
+        result: FetchResult,
+    ) -> Result<(i64, bool), StorageError> {
+        self.write(move |db| {
+            let tx = db.transaction()?;
+            if let Some(id) = existing(&tx, &config, result.permanent_url.as_deref())? {
+                return Ok((id, false));
+            }
+            let details = result.details.unwrap_or_default();
+            let state = result.state;
+            let id = tx.query_row(
+                "INSERT INTO feeds(url,source,config,title,site_url,etag,last_modified,
+                    source_state,last_success_at)
+                 VALUES(?,?,?,?,?,?,?,?,unixepoch()) RETURNING id",
+                params![
+                    result.permanent_url.unwrap_or(config.url),
+                    config.source,
+                    config.config.to_string(),
+                    details.title,
+                    details.site_url,
+                    state.etag,
+                    state.last_modified,
+                    state.source_state.to_string(),
+                ],
+                |row| row.get(0),
+            )?;
+            identity::store(&tx, id, &result.entries)?;
+            tx.commit()?;
+            Ok((id, true))
+        })
+        .await
+    }
+
+    pub async fn record_fetch_error(&self, id: i64, message: String) -> Result<(), StorageError> {
+        self.write(move |db| {
+            db.execute(
+                "UPDATE feeds SET error_count=error_count+1,last_error=? WHERE id=?",
+                (message, id),
+            )?;
+            Ok(())
+        })
+        .await
+    }
+}

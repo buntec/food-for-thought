@@ -1,0 +1,72 @@
+# Feed ingestion contract
+
+How sources, scheduling, entry identity and retention work, and what code that builds on them must respect.
+See also the [architecture](architecture.md). Update this file when the behavior changes.
+
+Tasks and epics are named by their oodi numbers: E28 is the server API, E30 and E31 are plugins and scraping,
+and E32 is library management with retention. Tasks 193 to 197 built ingestion.
+
+## Calling a source
+
+Use `fft_core::feeds` and the methods on `Storage`. All timestamps are integer Unix seconds. For task 195 and task 197, `ensure_folder` trims Unicode whitespace and rejects blank names. Use `folders()` for IDs and names, and `entries(feed_id)` for live articles in integer ID order with read/starred timestamps. Pass its optional ID to `add_feed`. The subscription is unique by source, URL and serialized JSON config. Use the same source name and config for built-in subscriptions across import and CLI (use `"feed"` and JSON null). `feeds`, `feed` and `remove_feed` use stable integer IDs. Unsubscribing drops the feed's entries, state and identities.
+
+1. Load the feed. Select the adapter by `FeedConfig.source`. Pass `&feed.config` (URL, source and JSON config) and `&feed.state` (ETag, Last-Modified and opaque JSON) to `Source::fetch`. Await it outside the database. The boxed Send future supports dynamic dispatch with a common associated error type. The built-in adapter returns `FetchError` as described below.
+2. The adapter owns host services. E30 can wrap a Luau runtime, keep HTTP and sandbox enforcement in the host, and translate plain values to and from plugin tables. No SQL handles cross this boundary. JSON source state starts at null and can carry a cursor.
+3. On success call `store_fetch(feed.id, result)`. It returns the number inserted. Send a complete replacement fetch state, including validators to keep. For 304 send no entries and no details. Supplied details replace title and site URL. Set permanent_url only for a permanent move. If another subscription has the target URL with the same source and config, both subscriptions keep their URLs and the fetch still commits. Reload the feed to see the effective URL. Entries contain original unsanitized content. Missing items in a response remain stored.
+4. Success clears errors and records last_success_at atomically with metadata, state and articles. The same transaction advances next_fetch_at. Use the scheduler below for existing subscriptions.
+
+## Scheduling and manual refresh (task 196)
+
+Tasks 195 and 197 should construct `fft_core::feeds::Scheduler::new(storage.clone(), FeedSource::new(http.clone()))`. Call `scheduler.refresh(feed_id).await?` only for an explicitly named subscription. Use `scheduler.refresh_in_batch(feed_id).await?` for each subscription in refresh-all. Both bypass the normal interval and local exponential backoff but respect the separately persisted retry_after_until deadline. Match `Refresh::Added(count)`, `Refresh::Failed(error)` (already recorded), or `Refresh::Skipped(reason)`. The public `feeds::Skip` reasons are Busy, Missing, Unsupported, Disabled, Gone, RetryAt(unix_seconds), Changed (during the fetch) and Cancelled (scheduler shutdown). Report Missing for an unknown ID without another lookup.
+
+Direct `Source::fetch` and `store_fetch` do not take the lock. Reserve them for discovery before a subscription exists. A newly inserted feed has next_fetch_at = 0 and is immediately eligible, so avoid a separate initial fetch after insertion.
+
+E28 should await `scheduler.run(shutdown_future)` with a future returning (). Shutdown cancels pending requests and drains writes. Job failures are logged and polling continues. A storage failure or panic during a scheduled attempt gives that feed a one-minute in-memory cooldown. Each instance polls SQLite every second, paging past locked or deferred feeds in deadline and ID order. Each tick can start one fetch, even if the result is discarded or its write fails. Up to 16 jobs can be active. Missed ticks do not accumulate. Only source "feed" is scheduled. E30 can dispatch other sources at this boundary. All processes must share the data directory. Keep fetch-ID.lock files in place even after removal. The OS releases locks on exit. No writer transaction spans the network request.
+
+The default success interval is one hour. Use `with_interval(NonZeroU32)` for a different default in seconds across callers. `set_interval(id, Option<NonZeroU32>)` persists an override or clears it and recomputes healthy deadlines from the last success. Errors use exponential backoff with uniform jitter in the upper half of a window starting at two minutes and capped at a day. Retry-After is a minimum even beyond that cap, rounded conservatively for integer timestamps and limited to seven days to avoid indefinite lockouts. Success or an error without a valid Retry-After clears retry_after_until. HTTP 410 sets gone_at, retains the subscription and entries and clears next_fetch_at to NULL. Only explicit refresh can probe a gone feed. Failure keeps it gone. Success including 304 revives it, resets errors and schedules the next fetch.
+
+## Built-in feeds (task 194)
+
+Tasks 195–197 should create one `fft_core::http::HttpClient::new()?` per process and pass a clone to `fft_core::feeds::FeedSource::new(http.clone())`. Clones share connections and four in-flight GETs per host, including across redirects. Each fetch has a 30-second network budget shared across redirect hops, a 10-second connect timeout, at most ten redirects and an 8 MiB limit on the decompressed response. Waiting for a host permit at any hop does not consume the budget. Task 196 should limit the number of queued fetches and cancel pending work on shutdown. Use HTTP(S) URLs without embedded credentials.
+
+The built-in source tries feed parsing regardless of MIME type. Discovery reuses the first successful response and resolves links against the final response URL, respecting the HTML base element. The public Source interface still returns `NotFeed` for unrecognized documents. Malformed JSON and recognized XML feed roots stop discovery so a broken feed cannot silently subscribe to an unrelated root feed. Generic XML and JSON MIME types on links with unrelated relations such as API metadata are insufficient to advertise a feed. E30 must enforce declared hosts at **every hop** in the transport before exposing it to plugins.
+
+Pass the entire stored state back on refresh. The opaque JSON records the URL that issued the validators so a redirect to a different resource cannot receive them. A 200 replaces validators and a 304 keeps any omitted validators. Only the initial uninterrupted sequence of 301/308 moves changes the subscription URL. Dates use feed-rs semantics, including RSS publication time as the default update time. For RSS 0.9x and 2.0 items without a usable link, an absolute HTTP(S) GUID serves as the article URL. This is a heuristic because feed-rs discards the isPermaLink flag, even when explicitly false.
+
+For both site and article links, the adapter prefers untyped, HTML or XHTML alternates over explicitly typed alternatives such as PDF or JSON. A PDF alone is still a usable article link. JSON Feed attachments do not count as article links. Numeric JSON Feed IDs are converted to strings before parsing with feed-rs, preserving integers beyond the 64-bit range.
+
+E28 should render titles as plain text. Ingestion keeps publisher HTML and converts Atom and JSON Feed plain-text bodies and summaries to escaped HTML with line breaks. **Sanitize article HTML when serving.** Resolve relative URLs in attributes such as href and src against the first available absolute HTTP(S) URL from the entry URL, then the site URL, then the stored feed URL. Validate resolved URLs as part of sanitization. The stored body has no separate base URL. In particular, xml:base and the final URL of a temporary redirect are unavailable at serving time, so some relative links may resolve differently from the publisher's intent.
+
+Task 196 can match `feeds::FetchError` directly.
+
+- `Temporary(TemporaryError)` covers transport failures, parser worker failures and other statuses, including 404. Apply backoff.
+- `RateLimited { status, retry_after }` covers 429 and 503 with Retry-After. The optional Duration is relative to receipt for either seconds or HTTP dates. Use backoff when missing or invalid. Use checked arithmetic when scheduling as the delay comes from the publisher.
+- `Gone(status)` requires HTTP 410. A missing page can recover.
+- `NotFeed` covers malformed or unrecognized documents. XML with no entries, title, links or feed ID is treated as unrecognized so unrelated RDF will not replace stored metadata. A fetch error never supplies new validators.
+
+## Entry identity
+
+Adapters should pass only explicit publisher IDs in `Entry.source_id`. Watch for IDs synthesized by a parser. Resolve relative links before storage. All keys are feed-local, case-sensitive and trimmed. Blank values count as absent. ID, link and digest occupy separate namespaces.
+
+- The fallback is the exact article URL. Without a link use SHA-256 of the compact JSON array of title, publication second and content, with null for absent fields. Include content only when title is absent. Edits to author and update time never affect this key.
+- For every article save two additional SHA-256 digests on the identity, one for the trimmed title and publication second together and one for trimmed content. Missing values are distinct from present ones. This separates items sharing a homepage, a title or even both publisher ID and link. When all four keys agree within a response, keep the last payload.
+- Match the whole response against the previous database snapshot. Prefer both publisher ID and fallback, then a unique publisher ID, then fallback alone. Ignore an ID alone if repeated in the response or already shared across stored identities. Within each rank prefer matching title/date and then matching content, including on partial responses. Ties among stored candidates favor the newest integer ID, except that a tied fallback with a supplied ID is deferred.
+- Reserve the strongest matches first. Break ties by the incoming key tuple in ascending order, independent of response order. Each saved identity can serve only one distinct incoming item. After reserving all first choices, retry collisions and deferred ties against the remaining identities. This allows an unchanged article to disambiguate an edited neighbor sharing its link. Allocate a new ID if no match remains or a supplied ID still has only a tied fallback. If a previously aliased publisher ID splits off and occurs only once, remove its stale binding so later link moves can follow that ID.
+- Each identity keeps the four most recently seen keys **per kind** (publisher ID, URL, linkless digest) and the latest title/date and content digests. This bounds storage even for feeds that regenerate IDs. An evicted alias cannot identify an item on its own.
+- Matching is a heuristic. A changed ID with a unique shared link across separate responses looks like an edit to a live article. A unique ID reused in isolation also looks like an edit. If both ID and fallback change, the item can appear as new. When multiple items previously collapsed into one, only one can inherit the old state.
+
+## State and retention
+
+`entry_state` has one row per live entry. NULL read_at or starred_at means false. Use `set_entry_state` with None for a flag to leave alone. Fetches create state once and never rewrite it.
+
+E32 should delete only unstarred rows from `entries` in a writer transaction. State cascades away. Keep `entry_identities` and `entry_keys`. An identity with no payload is a tombstone. Refresh can learn more aliases for it but cannot insert another payload for that identity.
+
+A matching publisher ID can still suppress a deleted item. With an unknown publisher ID, a fallback match to a tombstone additionally requires a matching nonempty title/date fingerprint or matching nonempty content. This lets a new ID at a recycled URL through. With no ID, identical missing metadata also counts, so a bare link stays deleted. If both the ID and supporting evidence change, an expired article can reappear. No article text is retained in these fingerprints.
+
+## CLI subscriptions (task 195)
+
+Use `FeedConfig::builtin(url)` for source `feed` and JSON null. The CLI normalizes HTTP(S) URLs with reqwest::Url and removes fragments. Task 197 can use `Storage::subscription_id` to check an existing config and `add_feed` for a folder-aware insert. The CLI's `subscribe` is for validated, unfiled subscriptions. It checks both requested and permanent URLs under the writer lock before inserting the first response and entries atomically. An existing subscription stays untouched.
+
+`feeds::discover` returns Candidate values with config and result in document order, checking at most 16 candidate links. Preserve advertised failures in the choice list except NotFeed, 404 and 410. Never auto-select a working feed when another candidate failed temporarily. With no candidates, try common paths under the page directory before the origin root. Only guessed paths collapse identical details and entries. The CLI defaults bare hostnames to HTTPS and strips fragments from both input and selection URLs. CLI scripts should prefer `--select URL` over a position because availability can change. The repository README documents the CLI and exit statuses.
+
+**Known gap:** `fft refresh` in `src/commands.rs` still calls `Source::fetch`, `store_fetch` and `record_fetch_error` itself. It should use `Scheduler::refresh` and `refresh_in_batch` as described above. Until then it takes no lock, so it can fetch a feed at the same time as a running scheduler, and it ignores `retry_after_until` and never applies backoff after an error.
