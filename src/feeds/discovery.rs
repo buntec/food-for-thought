@@ -41,16 +41,23 @@ fn links(page: &Url, body: &str) -> Vec<Url> {
             .trim()
             .to_ascii_lowercase();
         let path = url.path().trim_end_matches('/').to_ascii_lowercase();
+        // Generic JSON and XML links also advertise unrelated services such as
+        // the WordPress REST API. Only treat alternate representations as feeds.
+        let alternate = el.attr("rel").is_none_or(|rel| {
+            rel.split_ascii_whitespace()
+                .any(|token| token.eq_ignore_ascii_case("alternate"))
+        });
         let typed = matches!(
             mime.as_str(),
             "application/rss+xml"
                 | "application/atom+xml"
                 | "application/feed+json"
                 | "application/rdf+xml"
-                | "application/xml"
-                | "text/xml"
-                | "application/json"
-        );
+        ) || (alternate
+            && matches!(
+                mime.as_str(),
+                "application/xml" | "text/xml" | "application/json"
+            ));
         let hinted = PATHS.iter().any(|suffix| path.ends_with(suffix))
             || path.ends_with(".rss")
             || path.ends_with(".atom")

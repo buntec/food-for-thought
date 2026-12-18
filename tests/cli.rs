@@ -648,4 +648,25 @@ mod subscriptions {
         );
         assert_eq!(run(tmp.path(), &["list"], 0).await, json!([]));
     }
+
+    #[tokio::test]
+    async fn discovery_ignores_unrelated_api_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let site = serve_fixture(
+            Router::new()
+                .route(
+                    "/",
+                    get(|| async {
+                        r#"<link rel="https://api.w.org/" type="application/json" href="/api">"#
+                    }),
+                )
+                .route("/api", get(|| async { StatusCode::FORBIDDEN }))
+                .route("/feed", get(|| async { RSS })),
+        )
+        .await;
+        assert_eq!(
+            run(tmp.path(), &["add", &site], 0).await["url"],
+            format!("{site}/feed")
+        );
+    }
 }
