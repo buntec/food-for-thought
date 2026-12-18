@@ -450,3 +450,26 @@ assert(not ok and err:find("size limit"))
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn document_queries_follow_repaired_tree_order() {
+    let f = Fixture::new(Router::new().route(
+        "/",
+        get(|| async {
+            // HTML moves the misplaced link before the table.
+            "<table><tr><td><a>second</a></td></tr><a>first</a></table>"
+        }),
+    ))
+    .await;
+    f.run(
+        "order",
+        r#"
+local doc = ctx.http.get(ctx.config.url):html()
+assert(doc:select_one("html") and doc:select_one("a"):text() == "first")
+local links = doc:select("a")
+assert(#links == 2 and links[1]:text() == "first" and links[2]:text() == "second")
+"#,
+    )
+    .await
+    .unwrap();
+}

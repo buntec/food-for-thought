@@ -21,6 +21,7 @@ impl Node {
     fn parse(body: &str, base: Url) -> Self {
         let html = Html::parse_document(body);
         let base = html
+            .root_element()
             .select(&Selector::parse("base[href]").unwrap())
             .next()
             .and_then(|e| base.join(e.attr("href")?).ok())
@@ -43,7 +44,11 @@ impl Node {
         let matches: Box<dyn Iterator<Item = ElementRef<'_>> + '_> = if self.id.is_some() {
             Box::new(self.element().select(&selector))
         } else {
-            Box::new(self.doc.html.select(&selector))
+            // Html::select visits nodes in allocation order. HTML repairs
+            // (e.g. foster parenting around tables) can reorder the tree.
+            let root = self.doc.html.root_element();
+            let first = std::iter::once(root).filter(|el| selector.matches(el));
+            Box::new(first.chain(root.select(&selector)))
         };
         let result = lua.create_table()?;
         for (i, el) in matches.enumerate() {
