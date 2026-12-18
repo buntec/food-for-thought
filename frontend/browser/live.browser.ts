@@ -374,3 +374,48 @@ test('many new matches above shown rows keep those rows and fill in on scrolling
     return seen.size
   }, { intervals: [60], timeout: 20_000 }).toBe(400)
 })
+
+test('showing new entries in one list leaves the position of another', async ({ page }) => {
+  await page.goto('/#library/all')
+  await expect(page.getByRole('button', { name: 'All', exact: true })).toBeVisible()
+  await expect(row(page, 100)).toBeVisible()
+  const scrollTop = () => region(page).evaluate(el => el.parentElement!.scrollTop)
+  await region(page).evaluate(el => el.parentElement!.scrollTop = 900)
+  await expect(row(page, 80)).toBeInViewport()
+  const before = await top(page, 80)
+  await page.getByRole('button', { name: 'Unread', exact: true }).click()
+  await expect.poll(scrollTop).toBe(0)
+  library.arrive(2)
+  library.send({ type: 'entries', added: 2 })
+  await page.getByRole('button', { name: '2 new entries' }).click()
+  await expect(row(page, 102)).toBeInViewport()
+  library.requests = []
+  await page.goBack()
+  // The list loads again on return and now includes the new entries.
+  await expect.poll(() => library.requests.filter(url => url === '/api/entries').length).toBeGreaterThan(0)
+  await page.waitForTimeout(300)
+  expect(Math.abs(await top(page, 80) - before)).toBeLessThan(1)
+})
+
+test('a fresh queue that fails to load offers a retry', async ({ page }) => {
+  library.arrive(1)
+  library.send({ type: 'entries', added: 1 })
+  const notice = page.getByRole('button', { name: '1 new entry' })
+  await expect(notice).toBeVisible()
+  await page.waitForTimeout(300)
+  library.status = 503
+  await notice.click()
+  const retry = page.getByRole('button', { name: 'Retry loading new entries' })
+  await expect(retry).toBeVisible()
+  library.status = 200
+  await retry.click()
+  await expect(row(page, 101)).toBeInViewport()
+  await expect(retry).toHaveCount(0)
+})
+
+test('a refused stream says that live updates stopped', async ({ page }) => {
+  library.status = 403
+  library.disconnect()
+  await expect(page.getByText('Live updates stopped. Reload to try again.')).toBeVisible()
+  await expect(page.getByText('Reconnecting…')).toHaveCount(0)
+})

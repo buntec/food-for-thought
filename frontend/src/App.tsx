@@ -16,7 +16,7 @@ import { Heading, Text } from '@astryxdesign/core/Text'
 import type { Entry, Feed, Folder } from './api.generated'
 import { Article, date } from './Article'
 import { useLive } from './live'
-import { api, useArrivals, useEntries, useReading } from './reading'
+import { api, queueKey, useArrivals, useEntries, useReading } from './reading'
 
 function subscribe(update: () => void) {
   window.addEventListener('hashchange', update)
@@ -109,7 +109,9 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
   const list = { ...constraints, ...(filter === 'unread' && { unread: true }) }
   const pages = useEntries(list)
   const first = pages.data?.pages[0]
-  const [shown, setShown] = useState<number>()
+  // Only this queue starts at the top. Others keep their position on Back,
+  // even if they reach the same snapshot.
+  const [shown, setShown] = useState<string>()
   const arrivals = useArrivals(list, first?.snapshot, setShown)
   const live = useLive(onExpired)
   const subscriptions = useQuery({ queryKey: ['feeds'], queryFn: ({ signal }) => api<Feed[]>('feeds', { signal }) })
@@ -197,7 +199,7 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
     </LayoutHeader>}
       content={entries.length && first
         ? <Rows key={url} positions={positions} status={status} entries={entries} names={names} url={url} selected={Number(id)}
-          end={gap < 0 ? entries.length : gap} snapshot={first.snapshot} shown={first.snapshot === shown}
+          end={gap < 0 ? entries.length : gap} snapshot={first.snapshot} shown={queueKey(list, first.snapshot) === shown}
           more={pages.hasNextPage && !pages.isFetching && !pages.isError} load={pages.fetchNextPage} />
         : <LayoutContent padding={6}>{status ?? <EmptyState title={
           filter === 'unread' ? 'All caught up' : filter === 'starred' ? 'No starred entries' : 'No entries'

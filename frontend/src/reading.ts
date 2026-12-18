@@ -51,9 +51,14 @@ export function supersede() {
   latest = new AbortController()
 }
 
+/** Identifies a list as of one snapshot. */
+export function queueKey(filter: EntryQuery, snapshot: number) {
+  return hashKey([filter, snapshot])
+}
+
 /** Entries that arrived after the list's snapshot. They stay out of the list
  * until the reader asks for a fresh one. */
-export function useArrivals(filter: EntryQuery, snapshot: number | undefined, onShow: (snapshot: number) => void) {
+export function useArrivals(filter: EntryQuery, snapshot: number | undefined, onShow: (queue: string) => void) {
   const client = useQueryClient()
   const { data } = useQuery({
     queryKey: ['arrivals', filter, snapshot],
@@ -79,7 +84,7 @@ export function useArrivals(filter: EntryQuery, snapshot: number | undefined, on
         // Apply it right here, so that no change can get in between.
         const queryKey = ['entries', filter]
         void client.cancelQueries({ queryKey, exact: true })
-        onShow(page.snapshot)
+        onShow(queueKey(filter, page.snapshot))
         client.setQueryData<InfiniteData<EntryPage>>(queryKey, { pages: [page], pageParams: [{}] })
         return
       }
