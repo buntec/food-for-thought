@@ -1,8 +1,10 @@
 use std::{io, net::Ipv4Addr, time::Duration};
 
-use axum::{Router, routing::get};
+use axum::{Extension, Router, routing::get};
 use thiserror::Error;
 use tokio::net::TcpListener;
+
+use crate::storage::Storage;
 
 #[derive(Debug, Error)]
 pub enum ServerError {
@@ -16,14 +18,14 @@ pub enum ServerError {
     Serve(#[source] io::Error),
 }
 
-pub async fn serve(port: u16) -> Result<(), ServerError> {
+pub async fn serve(port: u16, storage: Storage) -> Result<(), ServerError> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .await
         .map_err(|source| ServerError::Bind { port, source })?;
     let address = listener.local_addr().map_err(ServerError::Address)?;
     let mut signal = shutdown_signals().map_err(ServerError::Signal)?;
     let (stop, stopped) = tokio::sync::oneshot::channel();
-    let server = axum::serve(listener, router())
+    let server = axum::serve(listener, router().layer(Extension(storage)))
         .with_graceful_shutdown(async {
             let _ = stopped.await;
         })

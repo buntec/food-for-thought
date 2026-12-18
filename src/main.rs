@@ -41,6 +41,8 @@ enum CliError {
     #[error(transparent)]
     Server(#[from] fft_core::server::ServerError),
     #[error(transparent)]
+    Storage(#[from] fft_core::storage::StorageError),
+    #[error(transparent)]
     Config(#[from] ConfigError),
     #[error("cannot write to stdout: {0}")]
     Output(#[from] io::Error),
@@ -55,9 +57,12 @@ fn run(cli: Cli) -> Result<(), CliError> {
     match cli.command {
         Command::Serve { port } => {
             fft_core::init_server_logging(&config).map_err(CliError::Logging)?;
-            tokio::runtime::Runtime::new()
-                .map_err(CliError::Runtime)?
-                .block_on(fft_core::server::serve(port.unwrap_or(config.port)))?;
+            let runtime = tokio::runtime::Runtime::new().map_err(CliError::Runtime)?;
+            return runtime.block_on(async {
+                let storage = fft_core::storage::Storage::open(&paths.data_dir).await?;
+                fft_core::server::serve(port.unwrap_or(config.port), storage).await?;
+                Ok(())
+            });
         }
         Command::Config => {
             let mut out = io::stdout().lock();

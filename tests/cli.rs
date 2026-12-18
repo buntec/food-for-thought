@@ -177,6 +177,20 @@ mod serve {
         assert!(error.contains(&format!("cannot bind {addr}:")), "{error}");
     }
 
+    #[tokio::test]
+    async fn storage_failure_prevents_startup() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("data"), "not a directory").unwrap();
+        let output = timeout(LIMIT, configured_server(tmp.path(), 0).output())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains("cannot open database"), "{error}");
+        assert!(error.contains("fft.sqlite3"), "{error}");
+    }
+
     type Logs = tokio::io::Lines<BufReader<ChildStderr>>;
 
     async fn event(logs: &mut Logs, message: &str) -> serde_json::Value {
@@ -233,6 +247,16 @@ mod serve {
         timeout(LIMIT, async {
             let tmp = tempfile::tempdir().unwrap();
             let (mut child, _logs, addr) = start(tmp.path()).await;
+            let db = rusqlite::Connection::open_with_flags(
+                tmp.path().join("data/fft.sqlite3"),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .unwrap();
+            let version: i64 = db
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .unwrap();
+            assert!(version >= 1);
+            drop(db);
             health(addr).await;
             #[cfg(unix)]
             {

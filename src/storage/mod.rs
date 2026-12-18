@@ -1,0 +1,309 @@
+//! Shared SQLite connections for the CLI and server.
+
+use std::fs::{self, File};
+use std::io;
+use std::panic::{self, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+use thiserror::Error;
+use tokio::sync::{Mutex, OwnedMutexGuard};
+use tokio::task::spawn_blocking;
+
+const MIGRATIONS: &[&str] = &[include_str!("../../migrations/001_init.sql")];
+const TEMP_PREFIX: &str = ".fft-backup-";
+const KEEP_BACKUPS: usize = 3;
+const DATABASE: &str = "fft.sqlite3";
+
+#[derive(Debug, Error)]
+pub enum StorageError {
+    #[error("cannot open database {}: {source}", path.display())]
+    Open {
+        path: PathBuf,
+        source: Box<StorageError>,
+    },
+    #[error("storage I/O failed: {0}")]
+    Io(#[from] io::Error),
+    #[error("SQLite operation failed: {0}")]
+    Sql(#[from] rusqlite::Error),
+    #[error("database schema {found} requires a newer fft (this build supports {supported})")]
+    TooNew { found: i64, supported: usize },
+    #[error("invalid database schema version {0}")]
+    InvalidVersion(i64),
+    #[error("SQLite could not enable WAL mode (got {0})")]
+    JournalMode(String),
+    #[error("migration {version} failed: {source}")]
+    Migration {
+        version: usize,
+        source: rusqlite::Error,
+    },
+    #[error("migration left a foreign key violation in table {table} referencing {parent}")]
+    ForeignKeyViolation { table: String, parent: String },
+    #[error("database operation left an open transaction, changes rolled back")]
+    UnfinishedTransaction,
+    #[error("database worker failed: {0}")]
+    Worker(#[from] tokio::task::JoinError),
+}
+
+type Result<T> = std::result::Result<T, StorageError>;
+type SharedConnection = Arc<Mutex<Connection>>;
+
+/// Open once per process and clone to share the connections across tasks.
+#[derive(Clone)]
+pub struct Storage {
+    // Drop readers first so the last connection can checkpoint the WAL.
+    readers: [SharedConnection; 2],
+    writer: SharedConnection,
+}
+
+impl Storage {
+    pub async fn open(data_dir: impl AsRef<Path>) -> Result<Self> {
+        let dir = data_dir.as_ref().to_owned();
+        spawn_blocking(move || {
+            Self::initialize(&dir, MIGRATIONS).map_err(|source| StorageError::Open {
+                path: dir.join(DATABASE),
+                source: Box::new(source),
+            })
+        })
+        .await?
+    }
+
+    fn initialize(dir: &Path, migrations: &[&str]) -> Result<Self> {
+        fs::create_dir_all(dir)?;
+        // Serialize even the switch to WAL, which can race before BEGIN IMMEDIATE.
+        let lock = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join("fft.lock"))?;
+        lock.lock()?;
+        let path = dir.join(DATABASE);
+        let mut writer = Connection::open(&path)?;
+        writer.set_transaction_behavior(TransactionBehavior::Immediate);
+        configure(&writer, false)?;
+        // Changing journal mode persists even if we reject the file later.
+        let current = schema_version(&writer, migrations.len())?;
+        let mode: String = writer.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
+        if mode != "wal" {
+            return Err(StorageError::JournalMode(mode));
+        }
+        let reader = || -> Result<Connection> {
+            let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            configure(&conn, true)?;
+            Ok(conn)
+        };
+        let first = reader()?;
+        if current < migrations.len() {
+            migrate(&mut writer, &first, dir, migrations)?;
+            writer.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)?;
+        }
+        writer.pragma_update(None, "foreign_keys", true)?;
+        Ok(Self {
+            writer: Arc::new(Mutex::new(writer)),
+            readers: [Arc::new(Mutex::new(first)), Arc::new(Mutex::new(reader()?))],
+        })
+    }
+
+    /// Run a synchronous query on the first available read-only connection.
+    pub async fn read<T: Send + 'static>(
+        &self,
+        query: impl FnOnce(&Connection) -> rusqlite::Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let guard = tokio::select! {
+            guard = self.readers[0].clone().lock_owned() => guard,
+            guard = self.readers[1].clone().lock_owned() => guard,
+        };
+        run(guard, move |conn| query(conn)).await
+    }
+
+    /// Connection::transaction starts IMMEDIATE so a read followed by a write
+    /// in the same transaction cannot race another writer. Commit before returning.
+    pub async fn write<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&mut Connection) -> rusqlite::Result<T> + Send + 'static,
+    ) -> Result<T> {
+        run(self.writer.clone().lock_owned().await, operation).await
+    }
+}
+
+// Wait for a free connection asynchronously. Only the SQLite work occupies a
+// blocking thread, and it retains the guard even if its caller is cancelled.
+async fn run<T: Send + 'static>(
+    mut conn: OwnedMutexGuard<Connection>,
+    operation: impl FnOnce(&mut Connection) -> rusqlite::Result<T> + Send + 'static,
+) -> Result<T> {
+    spawn_blocking(move || {
+        // Tokio keeps the pool alive after a worker panic. Release any raw SQL
+        // transaction before passing the panic on to the task's JoinHandle.
+        let result = panic::catch_unwind(AssertUnwindSafe(|| operation(&mut conn))).unwrap_or_else(
+            |payload| {
+                if !conn.is_autocommit() {
+                    let _ = conn.execute_batch("ROLLBACK");
+                }
+                panic::resume_unwind(payload)
+            },
+        );
+        if !conn.is_autocommit() {
+            conn.execute_batch("ROLLBACK")?;
+            result?;
+            return Err(StorageError::UnfinishedTransaction);
+        }
+        Ok(result?)
+    })
+    .await?
+}
+
+fn configure(conn: &Connection, foreign_keys: bool) -> Result<()> {
+    conn.busy_timeout(Duration::from_secs(5))?;
+    conn.pragma_update(None, "foreign_keys", foreign_keys)?;
+    Ok(())
+}
+
+fn schema_version(conn: &Connection, supported: usize) -> Result<usize> {
+    let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let current = usize::try_from(version).map_err(|_| StorageError::InvalidVersion(version))?;
+    if current > supported {
+        return Err(StorageError::TooNew {
+            found: version,
+            supported,
+        });
+    }
+    Ok(current)
+}
+
+fn migrate(
+    writer: &mut Connection,
+    reader: &Connection,
+    dir: &Path,
+    migrations: &[&str],
+) -> Result<()> {
+    // Install the hook before the transaction borrows the writer. Only the
+    // runner may end the transaction, even if a migration contains COMMIT.
+    let running_sql = Arc::new(AtomicBool::new(false));
+    let in_migration = running_sql.clone();
+    writer.authorizer(Some(move |ctx: AuthContext<'_>| {
+        if matches!(ctx.action, AuthAction::Transaction { .. })
+            && in_migration.load(Ordering::Relaxed)
+        {
+            Authorization::Deny
+        } else {
+            Authorization::Allow
+        }
+    }))?;
+    let tx = writer.transaction()?;
+    // Recheck after acquiring the SQLite writer lock.
+    let current = schema_version(&tx, migrations.len())?;
+    if current == migrations.len() {
+        return Ok(());
+    }
+    // The writer excludes other commits until migration finishes. Back up
+    // through a separate reader because the source cannot be in a write txn.
+    let existing = current != 0 || tx.prepare("SELECT 1 FROM sqlite_schema")?.exists([])?;
+    let snapshot = existing.then(|| backup(reader, dir)).transpose()?;
+    running_sql.store(true, Ordering::Relaxed);
+    let result = apply_migrations(&tx, current, migrations);
+    running_sql.store(false, Ordering::Relaxed);
+    let result = result.and_then(|()| Ok(tx.commit()?));
+    if let Some(snapshot) = snapshot {
+        if result.is_ok() {
+            for path in snapshot.obsolete {
+                remove_backup(&path);
+            }
+        } else {
+            remove_backup(&snapshot.path);
+        }
+    }
+    result
+}
+
+fn apply_migrations(
+    tx: &rusqlite::Transaction<'_>,
+    current: usize,
+    migrations: &[&str],
+) -> Result<()> {
+    for (index, sql) in migrations.iter().enumerate().skip(current) {
+        tx.execute_batch(sql)
+            .map_err(|source| StorageError::Migration {
+                version: index + 1,
+                source,
+            })?;
+    }
+    // Enforcement is off during table rebuilds to prevent DROP TABLE from
+    // cascading deletes. Validate the final schema and data before committing.
+    if let Some(row) = tx.prepare("PRAGMA foreign_key_check")?.query([])?.next()? {
+        return Err(StorageError::ForeignKeyViolation {
+            table: row.get(0)?,
+            parent: row.get(2)?,
+        });
+    }
+    tx.pragma_update(None, "user_version", migrations.len() as i64)?;
+    Ok(())
+}
+
+struct Snapshot {
+    path: PathBuf,
+    obsolete: Vec<PathBuf>,
+}
+
+fn remove_backup(path: &Path) {
+    if let Err(error) = fs::remove_file(path) {
+        tracing::warn!(path = %path.display(), %error, "could not remove backup");
+    }
+}
+
+fn backup(reader: &Connection, dir: &Path) -> Result<Snapshot> {
+    let dir = dir.join("backups");
+    fs::create_dir_all(&dir)?;
+    let mut previous = Vec::new();
+    for entry in fs::read_dir(&dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        // The startup lock excludes other fft backup jobs.
+        if name.as_encoded_bytes().starts_with(TEMP_PREFIX.as_bytes()) {
+            remove_backup(&entry.path());
+            continue;
+        }
+        if let Some(number) = name
+            .to_str()
+            .and_then(|s| s.strip_prefix("fft-"))
+            .and_then(|s| s.strip_suffix(".sqlite3"))
+            .and_then(|s| s.parse::<u64>().ok())
+        {
+            previous.push((number, entry.path()));
+        }
+    }
+    previous.sort_unstable();
+    let next = previous
+        .last()
+        .map_or(0, |(n, _)| *n)
+        .checked_add(1)
+        .ok_or_else(|| io::Error::other("backup sequence exhausted"))?;
+    let temp = tempfile::Builder::new()
+        .prefix(TEMP_PREFIX)
+        .tempfile_in(&dir)?;
+    reader.backup(
+        rusqlite::MAIN_DB,
+        temp.path(),
+        rusqlite::backup::NO_PROGRESS,
+    )?;
+    // A copy inherits WAL mode. Make it standalone so read-only inspection
+    // doesn't leave -wal and -shm files behind after rotation.
+    Connection::open(temp.path())?.pragma_update(None, "journal_mode", "DELETE")?;
+    let path = dir.join(format!("fft-{next}.sqlite3"));
+    temp.persist_noclobber(&path).map_err(|err| err.error)?;
+    let obsolete = previous
+        .into_iter()
+        .rev()
+        .skip(KEEP_BACKUPS - 1)
+        .map(|(_, path)| path)
+        .collect();
+    Ok(Snapshot { path, obsolete })
+}
+
+#[cfg(test)]
+mod tests;
