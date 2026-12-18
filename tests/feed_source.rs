@@ -418,3 +418,22 @@ async fn prefers_html_alternates_for_atom_sites_and_articles() {
         Some("https://example.org/only.pdf")
     );
 }
+
+#[tokio::test]
+async fn preserves_distinct_large_numeric_json_ids() {
+    let feed = fetch_bytes(
+        r#"{"version":"https://jsonfeed.org/version/1.1","title":"News","items":[
+            {"id":18446744073709551616,"content_text":"a"},
+            {"id":18446744073709551617,"content_text":"b"}
+        ]}"#,
+    )
+    .await;
+    assert_eq!(
+        feed.entries[0].source_id.as_deref(),
+        Some("18446744073709551616")
+    );
+    assert_eq!(
+        feed.entries[1].source_id.as_deref(),
+        Some("18446744073709551617")
+    );
+}
