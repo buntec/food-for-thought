@@ -71,7 +71,8 @@ whole library through that snapshot. The result counts newly read entries.
 Library errors return ApiError. Choice.error and RefreshResult.error use the
 same object on failure and null on success. Branch on the stable code. Display
 message only as plain text. Its wording can change. For rate_limited, a known
-Retry-After delay appears in retry_after_seconds, rounded up to whole seconds.
+Retry-After delay appears in retry_after_seconds, rounded up to whole seconds
+and capped at seven days like the scheduler.
 For a refresh skipped because the deadline is still active, use the result's
 retry_at Unix timestamp instead. Storage diagnostics stay in the server log.
 

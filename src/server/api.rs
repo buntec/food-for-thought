@@ -162,15 +162,11 @@ impl From<FetchError> for ApiError {
                 cause = e.source();
             }
         }
-        let mut retry_after_seconds = None;
+        let retry_after_seconds = err.retry_after_seconds();
         let code = match err {
             FetchError::NotFeed => Code::NotFeed,
             FetchError::Temporary(_) => Code::FetchFailed,
-            FetchError::RateLimited { retry_after, .. } => {
-                retry_after_seconds = retry_after
-                    .map(|d| d.as_secs().saturating_add(u64::from(d.subsec_nanos() != 0)));
-                Code::RateLimited
-            }
+            FetchError::RateLimited { .. } => Code::RateLimited,
             FetchError::Gone(_) => Code::Gone,
         };
         Self {

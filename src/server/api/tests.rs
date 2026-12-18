@@ -435,3 +435,15 @@ async fn malformed_scope_cannot_turn_into_library_wide_mark_read() {
     }
     assert_eq!(read(&app, "feeds").await[0]["unread"], 1);
 }
+
+#[test]
+fn publisher_retry_delays_are_bounded_for_clients() {
+    use std::time::Duration;
+    for (delay, expected) in [(Duration::from_millis(1100), 2), (Duration::MAX, 604800)] {
+        let error = ApiError::from(FetchError::RateLimited {
+            status: Status::TOO_MANY_REQUESTS,
+            retry_after: Some(delay),
+        });
+        assert_eq!(error.retry_after_seconds, Some(expected));
+    }
+}
