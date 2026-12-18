@@ -318,14 +318,15 @@ async fn refresh(db: Storage, ids: Vec<i64>, json: bool) -> Result<()> {
         outcomes.push(job.map_err(|e| CliError::Message(e.to_string()))?);
     }
     outcomes.sort_by_key(|o| o.id);
-    print_rows(json, &outcomes, |o| match &o.error {
+    let output = print_rows(json, &outcomes, |o| match &o.error {
         Some(error) => format!("{}  error: {error}", o.id),
         None => format!("{}  {} new", o.id, o.added.unwrap()),
-    })?;
+    });
+    // A closed stdout pipe must not mask a failed refresh in scripts.
     if outcomes.iter().any(|o| o.error.is_some()) {
         return Err(CliError::Refresh);
     }
-    Ok(())
+    output
 }
 
 #[cfg(test)]

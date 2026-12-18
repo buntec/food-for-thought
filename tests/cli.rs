@@ -669,4 +669,17 @@ mod subscriptions {
             format!("{site}/feed")
         );
     }
+
+    #[test]
+    fn closed_output_preserves_refresh_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let output = super::fft(tmp.path())
+            .args(["refresh", "99"])
+            .stdout(writer)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(3));
+    }
 }
