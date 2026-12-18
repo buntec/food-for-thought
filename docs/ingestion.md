@@ -76,6 +76,8 @@ validators when the page yields no usable entries.
 
 ## Plugin sources (task 209)
 
+The [API reference](plugin-api.md) is the contract for plugin authors. This section covers the host side.
+
 Use `fft add URL --plugin NAME [--config JSON]`. This skips discovery. The normalized
 URL, source `plugin:NAME` and serialized options object (default `{}`) identify the
 subscription. fft supplies the URL as `ctx.config.url`. The CLI checks for duplicates

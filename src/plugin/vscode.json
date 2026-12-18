@@ -1,0 +1,20 @@
+{
+  // Treats plugins as Luau and loads fft's types into the luau-lsp extension.
+  "files.associations": { "*.lua": "luau" },
+  "luau-lsp.platform.type": "standard",
+  "luau-lsp.types.definitionFiles": { "@fft": "fft.d.luau" },
+  // Plugins run in a sandbox without these.
+  "luau-lsp.types.disabledGlobals": [
+    "buffer",
+    "collectgarbage",
+    "coroutine",
+    "debug",
+    "getfenv",
+    "loadstring",
+    "os",
+    "print",
+    "require",
+    "setfenv",
+    "vector"
+  ]
+}

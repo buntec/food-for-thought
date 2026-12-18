@@ -15,7 +15,8 @@ use std::{
 
 pub(super) const QUOTA: usize = 64 * 1024;
 pub(super) const URL_LIMIT: usize = 8192;
-const CACHE_BYTES: usize = 16 * 1024 * 1024;
+pub(super) const CACHE_BYTES: usize = 16 * 1024 * 1024;
+pub(super) const CACHE_PAGES: usize = 32;
 
 #[derive(Clone)]
 pub struct Host {
@@ -139,7 +140,7 @@ impl Host {
                 validators,
                 body: body.clone(),
             }));
-            while cache.len() > 32
+            while cache.len() > CACHE_PAGES
                 || cache.iter().map(|c| c.body.len()).sum::<usize>() > CACHE_BYTES
             {
                 cache.pop_back();

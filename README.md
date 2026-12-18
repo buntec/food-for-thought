@@ -11,8 +11,8 @@ A modern and extensible self-hosted feed reader.
 ## What works today
 
 - RSS, Atom and JSON Feed, found from a site's address
-- [Luau source plugins](docs/cli.md#use-a-source-plugin) for sites without feeds
-- [Luau transforms](docs/cli.md#transforms) to edit, tag or drop entries from any feed
+- [CSS selectors or Luau plugins](docs/plugins.md) for sites without feeds
+- [Luau transforms](docs/plugin-api.md#transform) to edit, tag or drop entries from any feed
 - OPML import from other readers, with folders
 - Scheduled refreshes that back off when a site has problems
 - An HTTP API with live updates, and password sign-in for remote access
@@ -49,6 +49,9 @@ The server only accepts connections from your own computer unless you
 | Guide | Contents |
 | --- | --- |
 | [Command line](docs/cli.md) | Every command, with JSON output and exit codes |
+| [Sites without feeds](docs/plugins.md) | Tutorial: from CSS selectors to your own plugin, and editor setup |
+| [Plugin API](docs/plugin-api.md) | Reference with limits, sandbox and versioning |
+| [Example plugins](examples/README.md) | Scrapers, a JSON API and transforms |
 | [Configuration and access](docs/configuration.md) | Settings, directories, listeners and passwords |
 | [Storage](docs/storage.md) | The database, automatic backups and migrations |
 | [Reader API](docs/api.md) | The HTTP API and live updates |

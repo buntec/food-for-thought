@@ -22,10 +22,12 @@ use tokio::sync::Semaphore;
 pub(super) const MAX_WORKERS: usize = 4;
 // Bound resident memory separately from execution. An idle worker waits
 // for parent I/O on stdin and needs no execution slot until we reply.
-static PROCESSES: Semaphore = Semaphore::const_new(8);
+pub(super) const MAX_PROCESSES: usize = 8;
+static PROCESSES: Semaphore = Semaphore::const_new(MAX_PROCESSES);
 static SLOTS: Semaphore = Semaphore::const_new(MAX_WORKERS);
 pub(super) const FRAME: usize = 2 * 1024 * 1024;
-const IO_TIME: Duration = Duration::from_secs(35);
+pub(super) const CALLS: usize = 128;
+pub(super) const IO_TIME: Duration = Duration::from_secs(35);
 type Output = Result<(Manifest, super::json::Data), String>;
 
 #[derive(Serialize, Deserialize)]
@@ -237,6 +239,23 @@ impl Bridge {
     }
 }
 
+/// Answer calls in place of the parent.
+#[cfg(test)]
+pub(super) fn test_bridge(serve: impl Fn(Request) -> Reply + Send + 'static) -> Bridge {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        while let Ok(Event::Call(request, reply)) = rx.recv() {
+            let _ = reply.send((serve(request), Duration::ZERO));
+        }
+    });
+    Bridge {
+        tx,
+        deadline: std::rc::Rc::new(std::cell::Cell::new(
+            Instant::now() + Duration::from_secs(60),
+        )),
+    }
+}
+
 #[doc(hidden)]
 pub fn run_worker(name: &str, hook: Option<Hook>) -> io::Result<()> {
     let source = receive(SOURCE_LIMIT as usize)?;
@@ -265,7 +284,7 @@ pub fn run_worker(name: &str, hook: Option<Hook>) -> io::Result<()> {
             Ok(Event::Done(result)) => break result,
             Ok(Event::Call(request, tx)) if !remaining.is_zero() => {
                 calls += 1;
-                if calls > 128 {
+                if calls > CALLS {
                     break Err(format!(
                         "{}: host call limit exceeded",
                         line.load(Ordering::Relaxed)

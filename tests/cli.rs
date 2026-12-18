@@ -1934,6 +1934,25 @@ mod subscriptions {
         );
         run(root, &["plugin", "new", "../escape"], 1).await;
         assert_eq!(fs::read_to_string(file).unwrap(), template);
+        // Editor files: fft owns the definitions and only creates the settings.
+        let plugins = root.join("config/plugins");
+        let types = plugins.join("fft.d.luau");
+        let settings = plugins.join(".vscode/settings.json");
+        assert_eq!(created["types"], types.to_str().unwrap());
+        let definitions = fs::read_to_string(&types).unwrap();
+        assert!(definitions.contains("export type Context"));
+        assert!(
+            fs::read_to_string(&settings)
+                .unwrap()
+                .contains("fft.d.luau")
+        );
+        fs::write(&types, "old").unwrap();
+        fs::write(&settings, "{}").unwrap();
+        run(root, &["plugin", "types"], 0).await;
+        assert_eq!(fs::read_to_string(&types).unwrap(), definitions);
+        assert_eq!(fs::read_to_string(&settings).unwrap(), "{}");
+        let listed = run(root, &["plugin", "list"], 0).await;
+        assert_eq!(listed.as_array().unwrap().len(), 1);
         fs::write(file, template.replace("example.com", "127.0.0.1")).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let site = format!("http://{}", listener.local_addr().unwrap());

@@ -8,10 +8,13 @@ use mlua::{ChunkMode, Lua, LuaOptions, StdLib, Value, VmState};
 
 use super::{Hook, Manifest, json::Data};
 
-const HEAP: usize = 16 * 1024 * 1024;
+pub(super) const HEAP: usize = 16 * 1024 * 1024;
 pub(super) const TIME: Duration = Duration::from_millis(500);
 
-fn sandbox(line: Arc<AtomicUsize>, deadline: impl Fn() -> bool + 'static) -> mlua::Result<Lua> {
+pub(super) fn sandbox(
+    line: Arc<AtomicUsize>,
+    deadline: impl Fn() -> bool + 'static,
+) -> mlua::Result<Lua> {
     let libraries = StdLib::TABLE | StdLib::STRING | StdLib::MATH | StdLib::UTF8 | StdLib::BIT;
     let lua = Lua::new_with(libraries, LuaOptions::default())?;
     // mlua installs a filesystem-backed require even without the package library.

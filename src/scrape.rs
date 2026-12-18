@@ -6,6 +6,7 @@ use reqwest::Url;
 use scraper::{ElementRef, Html, Selector};
 use std::{cell::Cell, time::Instant};
 
+pub(crate) const SELECTOR_LIMIT: usize = 1024;
 pub(crate) const PAGE_LIMIT: usize = 8 * 1024 * 1024;
 
 pub struct Document {
@@ -71,7 +72,7 @@ impl Document {
     }
 }
 pub fn selector(css: &str) -> Result<Selector, &'static str> {
-    if css.len() > 1024 {
+    if css.len() > SELECTOR_LIMIT {
         return Err("selector too long");
     }
     Selector::parse(css).map_err(|_| "invalid CSS selector")

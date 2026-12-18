@@ -14,8 +14,21 @@ pub struct Manifest {
     pub(super) transform_line: usize,
 }
 
+pub(super) const FIELDS: [&str; 6] = [
+    "name",
+    "api_version",
+    "hosts",
+    "config",
+    "fetch",
+    "transform",
+];
+pub(super) const TYPES: [&str; 3] = ["string", "number", "boolean"];
+pub(super) const NAME_LIMIT: usize = 64;
+// Applies to declared hosts and to config fields.
+pub(super) const DECLARATIONS: usize = 128;
+
 pub fn valid_name(s: &str) -> bool {
-    (1..=64).contains(&s.len())
+    (1..=NAME_LIMIT).contains(&s.len())
         && s.as_bytes()[0].is_ascii_alphanumeric()
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
@@ -44,7 +57,7 @@ fn hosts(value: Value) -> Result<Vec<String>> {
         let (Value::Integer(index), Value::String(value)) = pair? else {
             return Err(Error::runtime("hosts must be an array of strings"));
         };
-        if !(1..=128).contains(&index) || value.as_bytes().len() > 253 {
+        if !(1..=DECLARATIONS as i64).contains(&index) || value.as_bytes().len() > 253 {
             return Err(Error::runtime(
                 "hosts must contain at most 128 hosts of up to 253 bytes",
             ));
@@ -82,7 +95,7 @@ fn schema(value: Value) -> Result<BTreeMap<String, String>> {
             ));
         };
         let key = key.to_str()?;
-        if fields.len() >= 128 || !valid_name(&key) {
+        if fields.len() >= DECLARATIONS || !valid_name(&key) {
             return Err(Error::runtime(
                 "config allows up to 128 fields named like plugins",
             ));
@@ -93,10 +106,7 @@ fn schema(value: Value) -> Result<BTreeMap<String, String>> {
             ));
         }
         let kind = kind.to_str()?;
-        if !matches!(
-            kind.strip_suffix('?').unwrap_or(&kind),
-            "string" | "number" | "boolean"
-        ) {
+        if !TYPES.contains(&kind.strip_suffix('?').unwrap_or(&kind)) {
             return Err(Error::runtime(format!(
                 "config.{key} must declare string, number or boolean, optionally followed by ?"
             )));
@@ -125,10 +135,7 @@ impl Manifest {
                 .as_string()
                 .and_then(|s| s.to_str().ok())
                 .ok_or_else(|| Error::runtime("expected string plugin field"))?;
-            if !matches!(
-                &*key,
-                "name" | "hosts" | "config" | "api_version" | "fetch" | "transform"
-            ) {
+            if !FIELDS.contains(&&*key) {
                 let field = &key[..key.floor_char_boundary(80)];
                 return Err(Error::runtime(format!("unknown plugin field {field:?}")));
             }

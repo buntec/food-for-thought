@@ -1,0 +1,334 @@
+# Follow a site without a feed
+
+This tutorial starts with a page that needs no code and ends with your own plugin. It uses a small made-up site
+that you run yourself, so every step gives the results shown here. You need fft [installed](../README.md#install), its
+repository, Python 3 to serve the site, and a text editor.
+
+- [Set up](#set-up)
+- [When selectors are enough](#when-selectors-are-enough)
+- [Write a plugin](#write-a-plugin)
+- [Set up your editor](#set-up-your-editor)
+
+For everything a plugin can use, see the [API reference](plugin-api.md).
+
+## Set up
+
+In one terminal, serve the site from fft's repository and leave it running:
+
+```sh
+python3 -m http.server 8000 --bind 127.0.0.1 --directory examples/site
+```
+
+In a second terminal, also in the repository, give the tutorial its own config and library so that your real
+one stays as it is:
+
+```sh
+export FFT_CONFIG_DIR="$HOME/fft-tutorial/config"
+export FFT_DATA_DIR="$HOME/fft-tutorial/data"
+```
+
+Use this terminal for all commands below. With a real site, first try `fft add URL`. Many sites have a feed that
+they don't mention, and fft looks for it.
+
+## When selectors are enough
+
+Open http://localhost:8000/news/ and view the page source. Each article looks like this:
+
+```html
+<article>
+  <h2><a href="lighthouse.html">Lighthouse opens to visitors</a></h2>
+  <time datetime="2026-12-17">Thursday</time>
+  <p class="summary">Climb the <em>142 steps</em> every weekend until March.</p>
+</article>
+```
+
+Every article has the same structure, with each part in its own element. Tell fft where to find them and look at
+the result:
+
+```sh
+fft add http://localhost:8000/news/ --item article --link 'h2 a' \
+  --date time --content .summary --preview
+```
+
+```text
+Found 2 entries
+Lighthouse opens to visitors  http://localhost:8000/news/lighthouse.html
+  Published: 1797465600
+  Climb the <em>142 steps</em> every weekend until March.
+Fish market moves indoors  http://localhost:8000/news/market.html
+  Published: 1797292800
+  Stalls are in the old net loft over the winter.
+```
+
+That is all there is to get, so subscribe by leaving out `--preview`:
+
+```sh
+fft add http://localhost:8000/news/ --item article --link 'h2 a' \
+  --date time --content .summary
+```
+
+You're done without a plugin. The [command line guide](cli.md#follow-an-html-page-with-css-selectors) explains the options.
+
+Now try the same with http://localhost:8000/notices/:
+
+```sh
+fft add http://localhost:8000/notices/ --item '#notices > li' --link a \
+  --date .meta --content .text --preview
+```
+
+```text
+Warning: could not parse 3 dates; expected an HTML date or datetime, RFC 3339 or RFC 2822
+Found 3 entries
+```
+
+The titles and links are fine, but the dates are missing. The page has them in words, together with the author:
+
+```html
+<p class="meta">18 December 2026, Ferry Office</p>
+```
+
+If you can live without dates and authors, selectors are still enough. Write a plugin when you need to
+
+- take text apart or put it together, as here
+- read several pages, or the full text behind each link
+- read a JSON API
+- skip some of the items
+
+Neither selectors nor plugins run a page's JavaScript. If the articles aren't in the page source, look in the
+network tab of your browser's developer tools for a JSON API that the page loads.
+
+## Write a plugin
+
+### 1. Create it
+
+```sh
+fft plugin new notices
+```
+
+This creates `notices.lua` in `~/fft-tutorial/config/plugins`, along with type definitions for
+[your editor](#set-up-your-editor). The new plugin collects all links of a page. Try it:
+
+```sh
+fft plugin test ~/fft-tutorial/config/plugins/notices.lua --url http://localhost:8000/notices/
+```
+
+It fails with `undeclared host: localhost. Add it to hosts in the plugin`. A plugin can only reach the hosts it
+lists, without the port. Open the file and change that line:
+
+```luau
+    hosts = {"localhost"},
+```
+
+Run the test again:
+
+```text
+Log: Found 4 links
+Feed: {"site_url":"http://localhost:8000/notices/","title":null}
+Entries: 4 (0 dropped)
+```
+
+`fft plugin test` runs the plugin and prints what it returns, but stores nothing. Run it after every change.
+
+### 2. Pick the right elements
+
+One of the four links isn't a notice. Replace the whole file with this version, which reads the list items:
+
+```luau
+--!strict
+return {
+    api_version = 1,
+    name = "notices",
+    hosts = {"localhost"},
+
+    fetch = function(ctx: Context): Feed
+        local page = ctx.http.get(ctx.config.url)
+        local entries: {Entry} = {}
+        for _, item in ipairs(page:html():select("#notices > li")) do
+            local link = item:select_one("a[href]")
+            if link then
+                local entry: Entry = {url = link:link("href"), title = link:text()}
+                table.insert(entries, entry)
+            end
+        end
+        return {title = "Harbour Notices", site_url = page:url(), entries = entries}
+    end,
+}
+```
+
+- `fetch` runs on every refresh. `ctx` is how it talks to fft, and `ctx.config.url` is the address you subscribe to.
+- `select` finds all elements for a CSS selector and `select_one` the first, or nil if there is none.
+- `link:link("href")` returns the full address, where `link:attr("href")` would return `ferry.html`.
+- `: Context` and the other types are optional. They help your editor find mistakes.
+
+Return all articles on the page every time. fft knows which ones are new. The test now prints three entries.
+
+### 3. Add the date, author and text
+
+`ctx.date` understands dates such as `2026-12-18`, so the plugin has to rewrite `18 December 2026`. The text goes into
+`content`, which is HTML, so characters such as `&` need escaping. This is the finished plugin:
+
+```luau
+--!strict
+local MONTHS: {[string]: number} = {
+    January = 1, February = 2, March = 3, April = 4, May = 5, June = 6, July = 7,
+    August = 8, September = 9, October = 10, November = 11, December = 12,
+}
+
+-- Content is HTML, so escape text before putting it there.
+local function escape(text: string): string
+    return (text:gsub("[&<>]", {["&"] = "&amp;", ["<"] = "&lt;", [">"] = "&gt;"}))
+end
+
+return {
+    api_version = 1,
+    name = "notices",
+    hosts = {"localhost"},
+
+    fetch = function(ctx: Context): Feed
+        local page = ctx.http.get(ctx.config.url)
+        local entries: {Entry} = {}
+        for _, item in ipairs(page:html():select("#notices > li")) do
+            local link = item:select_one("a[href]")
+            if link then
+                local entry: Entry = {url = link:link("href"), title = link:text()}
+
+                -- For example "18 December 2026, Ferry Office"
+                local meta = item:select_one(".meta")
+                if meta then
+                    local when, author = meta:text():match("^(.-), (.+)$")
+                    entry.author = author
+                    local day, month, year = (when or ""):match("^(%d+) (%a+) (%d+)$")
+                    if day and month and year and MONTHS[month] then
+                        entry.published_at = ctx.date(
+                            string.format("%s-%02d-%02d", year, MONTHS[month], tonumber(day) or 0)
+                        )
+                    else
+                        ctx.log("No date for " .. link:text())
+                    end
+                end
+
+                local text = item:select_one(".text")
+                if text then
+                    entry.content = "<p>" .. escape(text:text()) .. "</p>"
+                end
+                table.insert(entries, entry)
+            end
+        end
+        -- A redesign should show up as an error, not as a feed that went quiet.
+        assert(#entries > 0, "no notices found, has the page changed?")
+        return {title = "Harbour Notices", site_url = page:url(), entries = entries}
+    end,
+}
+```
+
+Test it again:
+
+```text
+Log: No date for Mooring fees
+Feed: {"site_url":"http://localhost:8000/notices/","title":"Harbour Notices"}
+Entries: 3 (0 dropped)
+  1. {"author":"Ferry Office","content":"<p>The last boat leaves at 18:30 &amp; runs on weekdays only.</p>","published_at":1797552000,"source_id":null,"title":"Winter ferry times","updated_at":null,"url":"http://localhost:8000/notices/ferry.html"}
+```
+
+followed by the other two. The last notice says "Until further notice" instead of a date. The plugin logs that and
+keeps the notice, as one odd item shouldn't stop the feed. The `assert` is for the opposite case: if nothing
+matches any more, the page has changed, and an error tells you so.
+
+### 4. Subscribe
+
+```sh
+fft add http://localhost:8000/notices/ --plugin notices
+fft entries
+```
+
+Your feed works. `fft serve` refreshes it every hour like any other, and you can read it at http://127.0.0.1:3000.
+
+If the site changes one day, `fft list` shows the error and your articles stay. Fix the plugin, test it, and run
+`fft refresh`. There is nothing to restart.
+
+### 5. Keep a saved response
+
+With a saved response you can work on the plugin offline and without bothering the site:
+
+```sh
+fft plugin test ~/fft-tutorial/config/plugins/notices.lua --url http://localhost:8000/notices/ \
+  --save notices.jsonl
+fft plugin test ~/fft-tutorial/config/plugins/notices.lua --url http://localhost:8000/notices/ \
+  --replay notices.jsonl
+```
+
+Add `--json` to check the result in a script or in CI. The [command line guide](cli.md#develop-a-plugin) covers
+the output and exit codes.
+
+### 6. Change entries with a transform
+
+A transform edits, tags or drops entries from any feed, including ordinary ones. Create one that tags entries
+with its own name, and try it on the stored notices. `fft list` shows the feed's number, here 2:
+
+```sh
+fft plugin new harbour --transform
+fft plugin test ~/fft-tutorial/config/plugins/harbour.lua --feed 2
+fft transforms 2 --set '[{"name":"harbour"}]'
+```
+
+From now on new and changed notices get the tag. Existing ones stay as they are.
+
+### 7. Clean up
+
+Stop the site with Ctrl-C. Copy anything you want to keep to the `plugins` folder of your real
+[config directory](configuration.md#config-file-and-directories), then delete the rest:
+
+```sh
+unset FFT_CONFIG_DIR FFT_DATA_DIR
+rm -r ~/fft-tutorial notices.jsonl
+```
+
+### Where to go from here
+
+- The [examples](../examples/README.md) read several pages and a JSON API, and filter and tag entries
+- The [API reference](plugin-api.md) has every function, the limits and what stays compatible
+- Be a good guest: check the site's terms, request only the pages you need, and leave the refresh interval alone
+
+## Set up your editor
+
+`fft plugin new` puts two files for editors next to your plugins and leaves them out of `fft plugin list`:
+
+- `fft.d.luau` describes the API for completion, documentation and type checks. fft replaces it, so don't edit it
+- `.vscode/settings.json` has settings for VS Code. fft creates it only if there is none
+
+Run `fft plugin types` after updating fft, or to add them to plugins you already have. Type checks come from
+[luau-lsp](https://github.com/JohnnyMorganz/luau-lsp). They help while writing. fft itself ignores the types.
+
+**VS Code:** install the [Luau Language Server](https://marketplace.visualstudio.com/items?itemName=JohnnyMorganz.luau-lsp)
+extension and open the `plugins` folder itself, not a file or a parent folder.
+
+**Neovim** 0.11 or later: install `luau-lsp` and add this to your `init.lua`. It applies to `.lua` files next to an
+`fft.d.luau`, wherever they are.
+
+```lua
+vim.api.nvim_create_autocmd("FileType", {
+  pattern = "lua",
+  callback = function(event)
+    local dir = vim.fs.dirname(vim.api.nvim_buf_get_name(event.buf))
+    if not vim.uv.fs_stat(dir .. "/fft.d.luau") then
+      return
+    end
+    vim.bo[event.buf].filetype = "luau"
+    vim.lsp.start({
+      name = "fft",
+      cmd = { "luau-lsp", "lsp", "--definitions:@fft=" .. dir .. "/fft.d.luau" },
+      root_dir = dir,
+      settings = { ["luau-lsp"] = { platform = { type = "standard" } } },
+    })
+  end,
+})
+```
+
+**Other editors** with support for language servers: treat the plugins as Luau rather than Lua, and start the server
+with the full path of the definitions:
+
+```sh
+luau-lsp lsp --definitions:@fft=/path/to/plugins/fft.d.luau
+```
+
+Set `luau-lsp.platform.type` to `standard`, as the default is Roblox.
