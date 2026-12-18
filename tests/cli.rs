@@ -2096,6 +2096,20 @@ mod subscriptions {
         end}"#,
         )
         .unwrap();
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let closed = super::fft(tmp.path())
+            .args(["plugin", "test", "--json"])
+            .arg(&file)
+            .stdout(writer)
+            .output()
+            .unwrap();
+        assert_eq!(closed.status.code(), Some(1));
+        assert!(
+            String::from_utf8(closed.stderr)
+                .unwrap()
+                .contains("bad.lua:3:")
+        );
         let output = super::fft(tmp.path())
             .args(["plugin", "test", "--json"])
             .arg(file)

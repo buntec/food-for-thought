@@ -1,13 +1,13 @@
 use crate::CliError;
 use fft_core::{
     Paths,
-    feeds::{Entry, FeedConfig, FetchState, PluginSource, Source, preview},
+    feeds::{Entry, FeedConfig, FeedDetails, FetchState, PluginSource, Source, preview},
     http::HttpClient,
     plugins::{Manifest, Plugins, Trial, valid_name},
     storage::StorageError,
 };
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs,
@@ -200,7 +200,11 @@ async fn list(paths: &Paths, plugins: Plugins, dir: &Path, json: bool) -> Result
                 .push(format!("feed {id}, last refresh: {error}"));
         }
     }
-    let rows: Vec<_> = rows.into_values().collect();
+    // A closed stdout is normally success. Preserve a library error even then.
+    status.and(print_list(rows.into_values().collect(), dir, json))
+}
+
+fn print_list(rows: Vec<Listing>, dir: &Path, json: bool) -> Result<()> {
     let mut out = io::stdout().lock();
     if json {
         writeln!(out, "{}", json!(rows))?;
@@ -232,7 +236,7 @@ async fn list(paths: &Paths, plugins: Plugins, dir: &Path, json: bool) -> Result
             }
         }
     }
-    status
+    Ok(())
 }
 
 impl Test {
@@ -336,23 +340,7 @@ impl Test {
             }
         }
         let mut state = state.lock().unwrap();
-        let mut out = io::stdout().lock();
-        if json {
-            let report =
-                json!({"details":details,"entries":results,"dropped":dropped,"logs":state.logs});
-            writeln!(out, "{report}")?;
-        } else {
-            for log in &state.logs {
-                writeln!(out, "Log: {}", log.escape_debug())?;
-            }
-            if let Some(details) = details {
-                writeln!(out, "Feed: {}", json!(details))?;
-            }
-            writeln!(out, "Entries: {} ({} dropped)", results.len(), dropped)?;
-            for (index, entry) in results.iter().enumerate() {
-                writeln!(out, "  {}. {entry}", index + 1)?;
-            }
-        }
+        let output = print_test(json, &state.logs, details, results, dropped);
         if let Some((line, error)) = &state.failure {
             return Err(CliError::Message(format!(
                 "{}:{line}: {error}",
@@ -362,6 +350,33 @@ impl Test {
         if let Some(error) = failure {
             return Err(CliError::Message(error));
         }
-        state.finish().map_err(CliError::Message)
+        state.finish().map_err(CliError::Message)?;
+        output
     }
+}
+
+fn print_test(
+    json: bool,
+    logs: &[String],
+    details: Option<FeedDetails>,
+    results: Vec<Value>,
+    dropped: usize,
+) -> Result<()> {
+    let mut out = io::stdout().lock();
+    if json {
+        let report = json!({"details":details,"entries":results,"dropped":dropped,"logs":logs});
+        writeln!(out, "{report}")?;
+    } else {
+        for log in logs {
+            writeln!(out, "Log: {}", log.escape_debug())?;
+        }
+        if let Some(details) = details {
+            writeln!(out, "Feed: {}", json!(details))?;
+        }
+        writeln!(out, "Entries: {} ({} dropped)", results.len(), dropped)?;
+        for (index, entry) in results.iter().enumerate() {
+            writeln!(out, "  {}. {entry}", index + 1)?;
+        }
+    }
+    Ok(())
 }
