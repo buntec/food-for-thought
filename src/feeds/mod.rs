@@ -1,4 +1,5 @@
 //! Feed ingestion. All dates are Unix seconds.
+pub mod opml;
 mod subscriptions;
 pub use subscriptions::{EntrySummary, FeedSummary};
 mod discovery;
@@ -142,6 +143,15 @@ pub struct StoredEntry {
     pub starred_at: Option<i64>,
 }
 
+fn ensure_folder(db: &rusqlite::Connection, name: &str) -> rusqlite::Result<i64> {
+    db.query_row(
+        "INSERT INTO folders(name) VALUES(?)
+         ON CONFLICT(name) DO UPDATE SET name=excluded.name RETURNING id",
+        [name.trim()],
+        |row| row.get(0),
+    )
+}
+
 impl Storage {
     pub async fn folders(&self) -> Result<Vec<Folder>, StorageError> {
         self.read(|db| {
@@ -183,15 +193,7 @@ impl Storage {
     }
 
     pub async fn ensure_folder(&self, name: String) -> Result<i64, StorageError> {
-        self.write(move |db| {
-            db.query_row(
-                "INSERT INTO folders(name) VALUES(?)
-                ON CONFLICT(name) DO UPDATE SET name=excluded.name RETURNING id",
-                [name.trim()],
-                |row| row.get(0),
-            )
-        })
-        .await
+        self.write(move |db| ensure_folder(db, &name)).await
     }
 
     pub async fn add_feed(

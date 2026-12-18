@@ -1,0 +1,354 @@
+//! OPML subscription import. No discovery or network requests.
+use super::{FeedConfig, subscriptions::existing};
+use crate::storage::{Storage, StorageError};
+use quick_xml::{
+    Reader, XmlVersion,
+    events::{BytesStart, Event},
+};
+use reqwest::Url;
+use rusqlite::params;
+use serde::Serialize;
+
+#[derive(Default, Serialize)]
+pub struct Report {
+    pub added: Vec<String>,
+    pub skipped: Vec<String>,
+    pub invalid: Vec<Invalid>,
+}
+
+#[derive(Serialize)]
+pub struct Invalid {
+    pub outline: usize,
+    pub line: usize,
+    pub title: Option<String>,
+    pub reason: &'static str,
+}
+
+struct Subscription {
+    url: String,
+    title: Option<String>,
+    folder: Option<usize>,
+}
+
+// Store each outline name once. A long folder name shared by thousands of
+// subscriptions should neither be copied nor written thousands of times.
+struct Folder {
+    name: String,
+    depth: usize,
+    parent: Option<usize>,
+    id: Option<i64>,
+}
+
+fn folder_id(
+    db: &rusqlite::Connection,
+    folders: &mut [Folder],
+    index: usize,
+) -> rusqlite::Result<i64> {
+    if let Some(id) = folders[index].id {
+        return Ok(id);
+    }
+    let mut path = Vec::new();
+    let mut cursor = Some(index);
+    while let Some(i) = cursor {
+        path.push(folders[i].name.as_str());
+        cursor = folders[i].parent;
+    }
+    path.reverse();
+    let id = super::ensure_folder(db, &path.join(" / "))?;
+    folders[index].id = Some(id);
+    Ok(id)
+}
+
+#[derive(Default)]
+struct Plan {
+    feeds: Vec<Subscription>,
+    folders: Vec<Folder>,
+    report: Report,
+}
+
+#[derive(Default)]
+struct Outline {
+    title: Option<String>,
+    url: Option<String>,
+    expects_url: bool,
+}
+
+// Some exports mix escaped XML with literal ampersands and HTML entities.
+// Decode valid references individually and preserve the rest verbatim.
+fn lenient_value(raw: &str) -> String {
+    let mut result = String::new();
+    for chunk in raw.split_inclusive(';') {
+        if let Some(i) = chunk.rfind('&')
+            && let Ok(decoded) = quick_xml::escape::unescape(&chunk[i..])
+        {
+            result.push_str(&chunk[..i]);
+            result.push_str(&decoded);
+        } else {
+            result.push_str(chunk);
+        }
+    }
+    result
+}
+
+impl Outline {
+    fn read(start: &BytesStart<'_>) -> Self {
+        let mut outline = Self::default();
+        let mut text = None;
+        let mut kind = None;
+        let mut malformed = false;
+        for attr in start.attributes().with_checks(false) {
+            let Ok(attr) = attr else {
+                malformed = true;
+                continue;
+            };
+            let slot = match attr.key.as_ref().to_ascii_lowercase().as_slice() {
+                b"xmlurl" => &mut outline.url,
+                b"title" => &mut outline.title,
+                b"text" => &mut text,
+                b"type" => &mut kind,
+                _ => continue,
+            };
+            slot.get_or_insert_with(|| {
+                let value = attr
+                    .normalized_value(XmlVersion::Implicit1_0)
+                    .unwrap_or_else(|_| {
+                        lenient_value(&String::from_utf8_lossy(&attr.value)).into()
+                    });
+                value.trim().to_owned()
+            });
+        }
+        // SQLite length() stops at NUL. A damaged folder label must not
+        // violate the nonempty name constraint and roll back every feed.
+        outline.title = outline
+            .title
+            .into_iter()
+            .chain(text)
+            .find(|s| !s.is_empty() && !s.contains('\0'));
+        outline.expects_url = malformed
+            || kind.is_some_and(|value| {
+                matches!(
+                    value.to_ascii_lowercase().as_str(),
+                    "rss" | "atom" | "feed" | "json" | "jsonfeed"
+                )
+            });
+        outline
+    }
+}
+
+fn feed_url(raw: &str) -> Result<String, &'static str> {
+    let expanded;
+    let raw = if let Some((scheme, rest)) = raw.split_once(':')
+        && scheme.eq_ignore_ascii_case("feed")
+    {
+        if rest.starts_with("//") {
+            expanded = format!("http:{rest}");
+            &expanded
+        } else {
+            rest
+        }
+    } else {
+        raw
+    };
+    // Don't request a different resource after lossy decoding or URL
+    // parser repairs. Check the scheme separator before any nested URL.
+    if raw.contains(char::is_control) || raw.contains(char::REPLACEMENT_CHARACTER) {
+        return Err("invalid characters in xmlUrl");
+    }
+    if !raw
+        .split_once(':')
+        .and_then(|(_, rest)| rest.strip_prefix("//"))
+        .is_some_and(|rest| !rest.starts_with(['/', '\\']))
+    {
+        return Err("expected an absolute xmlUrl");
+    }
+    let mut url = Url::parse(raw).map_err(|_| "invalid xmlUrl")?;
+    if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
+        return Err("expected an HTTP or HTTPS xmlUrl");
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("embedded credentials are unsupported");
+    }
+    url.set_fragment(None);
+    Ok(url.into())
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ImportError {
+    #[error("invalid OPML at line {line}: {reason}")]
+    Structure { line: usize, reason: String },
+    #[error(transparent)]
+    Storage(#[from] StorageError),
+}
+
+// XML counts CR, LF and CRLF as one line break each.
+fn line_breaks(bytes: &[u8]) -> usize {
+    bytes
+        .iter()
+        .enumerate()
+        .filter(|&(i, &byte)| byte == b'\n' || (byte == b'\r' && bytes.get(i + 1) != Some(&b'\n')))
+        .count()
+}
+
+fn parse(xml: &str) -> Result<Plan, ImportError> {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().expand_empty_elements = true;
+    let mut plan = Plan::default();
+    let mut depth = 0usize;
+    let mut root = false;
+    let mut body = false;
+    let mut in_body = false;
+    let mut folder = None;
+    let mut number = 0;
+    let mut pending_leaf = None;
+    let mut line = 1;
+    let mut offset = 0;
+    loop {
+        let pos = reader.buffer_position() as usize;
+        line += line_breaks(&xml.as_bytes()[offset..pos]);
+        offset = pos;
+        let error = |reason: &str| ImportError::Structure {
+            line,
+            reason: reason.into(),
+        };
+        let event = reader
+            .read_event()
+            .map_err(|cause| ImportError::Structure {
+                line: 1 + line_breaks(&xml.as_bytes()[..reader.error_position() as usize]),
+                // Mismatched element names come directly from the input.
+                reason: cause.to_string().escape_debug().to_string(),
+            })?;
+        match event {
+            Event::Start(start) => {
+                depth += 1;
+                let name = start.name();
+                if depth == 1 {
+                    if root || !name.as_ref().eq_ignore_ascii_case(b"opml") {
+                        return Err(error("expected a single opml root element"));
+                    }
+                    root = true;
+                } else if depth == 2 && name.as_ref().eq_ignore_ascii_case(b"body") {
+                    if body {
+                        return Err(error("duplicate body element"));
+                    }
+                    body = true;
+                    in_body = true;
+                } else if in_body && name.as_ref().eq_ignore_ascii_case(b"outline") {
+                    number += 1;
+                    // A child proves its parent is a folder even if that parent
+                    // was marked as a feed or had an empty xmlUrl.
+                    pending_leaf = None;
+                    let outline = Outline::read(&start);
+                    let invalid = |reason| Invalid {
+                        outline: number,
+                        line,
+                        // Readers sometimes copy the rejected URL into the title.
+                        title: outline
+                            .title
+                            .as_ref()
+                            .filter(|s| !(s.contains("://") && s.contains('@')))
+                            .cloned(),
+                        reason,
+                    };
+                    let Some(url) = outline.url.as_deref().filter(|s| !s.is_empty()) else {
+                        if outline.url.is_some() || outline.expects_url {
+                            pending_leaf = Some((depth, invalid("missing xmlUrl")));
+                        }
+                        if let Some(title) = outline.title {
+                            plan.folders.push(Folder {
+                                name: title,
+                                depth,
+                                parent: folder,
+                                id: None,
+                            });
+                            folder = Some(plan.folders.len() - 1);
+                        }
+                        continue;
+                    };
+                    match feed_url(url) {
+                        Ok(url) => plan.feeds.push(Subscription {
+                            url,
+                            title: outline.title,
+                            folder,
+                        }),
+                        Err(reason) => plan.report.invalid.push(invalid(reason)),
+                    }
+                }
+            }
+            Event::End(_) => {
+                if let Some((_, issue)) = pending_leaf.take_if(|(level, _)| *level == depth) {
+                    plan.report.invalid.push(issue);
+                }
+                if let Some(index) = folder
+                    && plan.folders[index].depth == depth
+                {
+                    folder = plan.folders[index].parent;
+                }
+                if depth == 2 {
+                    in_body = false;
+                }
+                depth -= 1;
+            }
+            Event::Decl(_) | Event::DocType(_) if root => {
+                return Err(error("XML declarations and doctypes must precede opml"));
+            }
+            Event::CData(_) | Event::GeneralRef(_) if depth == 0 => {
+                return Err(error("unexpected content outside opml"));
+            }
+            Event::Text(text) if depth == 0 && !text.iter().all(u8::is_ascii_whitespace) => {
+                return Err(error("unexpected text outside opml"));
+            }
+            Event::Eof if depth == 0 && body => return Ok(plan),
+            Event::Eof if depth != 0 => {
+                return Err(error("unexpected end of file with unclosed elements"));
+            }
+            Event::Eof => return Err(error("missing opml body")),
+            _ => {}
+        }
+    }
+}
+
+impl Storage {
+    /// Decode the original file bytes using the BOM or XML declaration.
+    /// Validate the document before taking the writer lock. Duplicate checks,
+    /// folder creation and first deadlines share one immediate transaction.
+    pub async fn import_opml(&self, bytes: &[u8]) -> Result<Report, ImportError> {
+        let xml = super::builtin::decode_bytes(bytes, || None);
+        let Plan {
+            feeds,
+            mut folders,
+            mut report,
+        } = parse(&xml)?;
+        Ok(self
+            .write(move |db| {
+                let tx = db.transaction()?;
+                let now: i64 = tx.query_row("SELECT unixepoch()", [], |row| row.get(0))?;
+                for feed in feeds {
+                    let config = FeedConfig::builtin(feed.url);
+                    if existing(&tx, &config, None)?.is_some() {
+                        report.skipped.push(config.url);
+                        continue;
+                    }
+                    let folder_id = feed
+                        .folder
+                        .map(|index| folder_id(&tx, &mut folders, index))
+                        .transpose()?;
+                    tx.execute(
+                        "INSERT INTO feeds(url,source,config,folder_id,title,next_fetch_at)
+                     VALUES(?,?,?,?,?,?)",
+                        params![
+                            config.url,
+                            config.source,
+                            config.config.to_string(),
+                            folder_id,
+                            feed.title,
+                            now + report.added.len() as i64
+                        ],
+                    )?;
+                    report.added.push(config.url);
+                }
+                tx.commit()?;
+                Ok(report)
+            })
+            .await?)
+    }
+}

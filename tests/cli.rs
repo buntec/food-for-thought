@@ -497,6 +497,39 @@ mod subscriptions {
         );
     }
 
+    #[tokio::test]
+    async fn reimport_after_permanent_move_keeps_one_subscription() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let site = serve_fixture(
+            Router::new()
+                .route(
+                    "/old",
+                    get(|| async { axum::response::Redirect::permanent("/new") }),
+                )
+                .route("/new", get(|| async { RSS })),
+        )
+        .await;
+        let old = format!("{site}/old");
+        let file = root.join("move.opml");
+        std::fs::write(
+            &file,
+            format!(r#"<opml><body><outline xmlUrl="{old}"/></body></opml>"#),
+        )
+        .unwrap();
+        let import = ["import", file.to_str().unwrap()];
+        assert_eq!(run(root, &import, 0).await["added"], json!([old]));
+        run(root, &["refresh"], 0).await;
+        assert_eq!(run(root, &import, 0).await["skipped"], json!([old]));
+        assert_eq!(run(root, &["add", &old], 0).await["created"], false);
+        let feeds = run(root, &["list"], 0).await;
+        assert_eq!(feeds.as_array().unwrap().len(), 1);
+        assert_eq!(feeds[0]["url"], format!("{site}/new"));
+        run(root, &["remove", "1", "-y"], 0).await;
+        assert_eq!(run(root, &["add", &old], 0).await["created"], true);
+        assert_eq!(run(root, &import, 0).await["skipped"], json!([old]));
+    }
+
     async fn serve_fixture(app: Router) -> String {
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let site = format!("http://{}", socket.local_addr().unwrap());
@@ -682,4 +715,241 @@ mod subscriptions {
             .unwrap();
         assert_eq!(output.status.code(), Some(3));
     }
+}
+
+#[tokio::test]
+async fn import_keeps_first_folder_and_schedules_only_new_subscriptions() {
+    use fft_core::storage::Storage;
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let first = success(fft(root).args(["import", "tests/fixtures/feedly.opml"]));
+    assert!(first.contains("Skipped https://lab.example/rss"));
+    assert!(first.contains("2 added, 1 skipped, 0 invalid"));
+    let db = Storage::open(&root.join("data")).await.unwrap();
+    let original = db.feeds().await.unwrap();
+    assert_eq!(original.len(), 2);
+    let first_due = original[0].next_fetch_at.unwrap();
+    assert!(first_due > 0);
+    assert_eq!(original[1].next_fetch_at, Some(first_due + 1));
+    assert_eq!(original[1].config.url, "https://orbit.example/feed?a=1&b=2");
+    assert!(
+        original
+            .iter()
+            .all(|feed| feed.last_success_at.is_none() && feed.error_count == 0)
+    );
+
+    let import = || success(fft(root).args(["import", "tests/fixtures/inoreader.opml", "--json"]));
+    let report: serde_json::Value = serde_json::from_str(&import()).unwrap();
+    assert_eq!(
+        report,
+        serde_json::json!({
+            "added":["http://city.example/atom","https://weather.example/rss"],
+            "skipped":["https://lab.example/rss"], "invalid":[]
+        })
+    );
+    let again: serde_json::Value = serde_json::from_str(&import()).unwrap();
+    assert_eq!(again["skipped"].as_array().unwrap().len(), 3);
+    let folders = db.folders().await.unwrap();
+    assert_eq!(folders.len(), 2);
+    assert_eq!(folders[0].name, "News / Local");
+    assert_eq!(folders[1].name, "Science & Tech");
+    let feeds = db.feeds().await.unwrap();
+    assert_eq!(feeds.len(), 4);
+    assert_eq!(feeds[0].id, original[0].id);
+    assert_eq!(feeds[0].details.title.as_deref(), Some("Lab notes"));
+    assert_eq!(feeds[0].next_fetch_at, Some(first_due));
+    assert_eq!(feeds[0].folder_id, Some(folders[1].id));
+    assert_eq!(feeds[1].folder_id, Some(folders[1].id));
+    assert_eq!(feeds[2].folder_id, Some(folders[0].id));
+    assert_eq!(feeds[2].details.title, None);
+    assert_eq!(feeds[3].folder_id, None);
+    assert_eq!(
+        feeds[3].next_fetch_at,
+        Some(feeds[2].next_fetch_at.unwrap() + 1)
+    );
+}
+
+#[test]
+fn import_reports_bad_urls_and_continues_without_printing_credentials() {
+    let tmp = tempdir().unwrap();
+    let output = success(fft(tmp.path()).args(["import", "tests/fixtures/reader.opml", "--json"]));
+    assert!(!output.contains("secret"));
+    let report: serde_json::Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(report["invalid"].as_array().unwrap().len(), 5);
+    assert_eq!(report["invalid"][0]["outline"], 2);
+    assert_eq!(report["added"][0], "https://archive.example/feed");
+    assert!(success(fft(tmp.path()).arg("list")).contains("Éditions"));
+}
+
+#[test]
+fn incomplete_or_unrelated_documents_do_not_import_any_feeds() {
+    let tmp = tempdir().unwrap();
+    let file = tmp.path().join("broken.opml");
+    for xml in [
+        "<opml><body><outline xmlUrl='https://lost.example/'/>",
+        "<opml><body></opml>",
+        "<html><body/></html>",
+        "<opml/>",
+        "<opml><body><outline xmlUrl='https://lost.example/'/></body></opml><![CDATA[extra]]>",
+        "&amp;<opml><body/></opml>",
+        "<opml><body/></opml><?xml version='1.0'?>",
+        "<opml><body/></opml><!DOCTYPE opml>",
+    ] {
+        fs::write(&file, xml).unwrap();
+        let result = fft(tmp.path()).arg("import").arg(&file).output().unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        assert!(String::from_utf8(result.stderr).unwrap().contains("OPML"));
+    }
+    assert_eq!(
+        success(fft(tmp.path()).args(["list", "--json"])).trim(),
+        "[]"
+    );
+}
+
+#[tokio::test]
+async fn import_recovers_attributes_and_uses_children_to_recognize_folders() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let file = root.join("oddities.opml");
+    fs::write(
+        &file,
+        r#"<opml><body>
+    <outline text="News" xmlUrl=" ">
+      <outline type="rss" text="Q & A">
+        <outline text="Caf&eacute; &amp; Co" text="Second" xmlUrl="feed://news.example/f?a=1&b=2"/>
+        <outline text="Q&nbsp;A" xmlUrl="feed:https://notes.example/rss"/>
+      </outline>
+    </outline>
+    <outline text="Lost" title="No feed" xmlUrl=bad />
+    <outline text="Final" xmlUrl="FEED:http://last.example/rss"/>
+    </body></opml>"#,
+    )
+    .unwrap();
+    let output = success(fft(root).args(["import", "--json"]).arg(&file));
+    let report: serde_json::Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(
+        report["added"],
+        serde_json::json!([
+            "http://news.example/f?a=1&b=2",
+            "https://notes.example/rss",
+            "http://last.example/rss"
+        ])
+    );
+    assert_eq!(
+        report["invalid"],
+        serde_json::json!([{
+            "outline":5,"line":8,"title":"No feed","reason":"missing xmlUrl"
+        }])
+    );
+    let db = fft_core::storage::Storage::open(&root.join("data"))
+        .await
+        .unwrap();
+    let folders = db.folders().await.unwrap();
+    assert_eq!(folders.len(), 1);
+    assert_eq!(folders[0].name, "News / Q & A");
+    let feeds = db.feeds().await.unwrap();
+    assert_eq!(feeds[0].folder_id, Some(folders[0].id));
+    assert_eq!(feeds[0].details.title.as_deref(), Some("Caf&eacute; & Co"));
+    assert_eq!(feeds[1].details.title.as_deref(), Some("Q&nbsp;A"));
+    assert_eq!(feeds[2].folder_id, None);
+    assert!(
+        success(fft(root).arg("import").arg(&file))
+            .contains("Invalid outline 5 (line 8) No feed: missing xmlUrl")
+    );
+}
+
+#[test]
+fn import_decodes_declared_latin1_and_utf16_bom() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let file = root.join("legacy.opml");
+    fs::write(&file, b"<?xml version='1.0' encoding='ISO-8859-1'?><opml><body><outline text='Caf\xe9' xmlUrl='https://coffee.example/feed'/></body></opml>").unwrap();
+    success(fft(root).arg("import").arg(&file));
+    let document = "\u{feff}<?xml version='1.0' encoding='UTF-16'?><opml><body><outline text='東京' xmlUrl='https://tokyo.example/feed'/></body></opml>";
+    fs::write(
+        &file,
+        document
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    success(fft(root).arg("import").arg(&file));
+    let feeds = success(fft(root).arg("list"));
+    assert!(feeds.contains("Café") && feeds.contains("東京"), "{feeds}");
+}
+
+#[test]
+fn import_reports_the_line_and_cause_of_structural_errors() {
+    let tmp = tempdir().unwrap();
+    let file = tmp.path().join("mismatch.opml");
+    fs::write(
+        &file,
+        "<opml>\r<body>\r\n<outline xmlUrl='https://ok.example/'/>\n</wrong>\n</opml>",
+    )
+    .unwrap();
+    let result = fft(tmp.path()).arg("import").arg(file).output().unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    let error = String::from_utf8(result.stderr).unwrap();
+    assert!(
+        error.contains("line 4") && error.contains("wrong") && error.contains("body"),
+        "{error}"
+    );
+    assert_eq!(
+        success(fft(tmp.path()).args(["list", "--json"])).trim(),
+        "[]"
+    );
+}
+
+#[test]
+fn import_diagnostics_do_not_echo_credentials_or_terminal_escapes() {
+    let tmp = tempdir().unwrap();
+    let file = tmp.path().join("diagnostics.opml");
+    fs::write(&file, r#"<opml><body>
+      <outline text="https://reader:secret@private.example/" xmlUrl="https://reader:secret@private.example/"/>
+      <outline title="Private news" xmlUrl="feed://reader:secret@private.example/"/>
+    </body></opml>"#).unwrap();
+    for json in [false, true] {
+        let mut command = fft(tmp.path());
+        command.arg("import").arg(&file);
+        if json {
+            command.arg("--json");
+        }
+        let output = success(&mut command);
+        assert!(!output.contains("secret"));
+        assert!(output.contains("Private news"));
+    }
+    fs::write(&file, "<opml><body></bad\x1b[31m></opml>").unwrap();
+    let result = fft(tmp.path()).arg("import").arg(file).output().unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    assert!(!result.stderr.contains(&0x1b));
+}
+
+#[test]
+fn import_keeps_bad_attribute_data_local_and_does_not_repair_damaged_urls() {
+    let tmp = tempdir().unwrap();
+    let file = tmp.path().join("damaged.opml");
+    fs::write(
+        &file,
+        b"<opml><body>
+        <outline text='\x00'>
+          <outline xmlUrl='https://valid.example/feed'/>
+        </outline>
+        <outline xmlUrl='http:broken.example/?next=https://other.example'/>
+        <outline xmlUrl='https://broken.example/caf\xe9'/>
+        <outline xmlUrl='https://broken.example/&#10;feed'/>
+        <outline xmlUrl='https://valid.example/?next=https://other.example'/>
+    </body></opml>",
+    )
+    .unwrap();
+    let output = success(fft(tmp.path()).args(["import", "--json"]).arg(&file));
+    let report: serde_json::Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(report["invalid"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        report["added"],
+        serde_json::json!([
+            "https://valid.example/feed",
+            "https://valid.example/?next=https://other.example"
+        ])
+    );
 }

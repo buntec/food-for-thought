@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<opml version="2.0">
+  <head><title>Inoreader Subscriptions</title></head>
+  <body>
+    <outline title="News">
+      <outline text="Local">
+        <outline type="rss" title="Moved" xmlUrl="https://lab.example/rss"/>
+        <outline type="rss" xmlUrl="http://city.example/atom"></outline>
+      </outline>
+    </outline>
+    <outline type="rss" text="Weather" xmlUrl="https://weather.example/rss"/>
+  </body>
+</opml>
