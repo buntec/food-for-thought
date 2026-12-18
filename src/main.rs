@@ -59,20 +59,20 @@ fn run(cli: Cli) -> Result<(), CliError> {
     match cli.command {
         Command::Serve { port } => {
             fft_core::init_server_logging(&config).map_err(CliError::Logging)?;
+            let mut listeners = config.listeners;
+            if listeners.is_empty() {
+                listeners.push(fft_core::server::Listener::local(
+                    port.unwrap_or(config.port),
+                ));
+            } else if port.is_some() {
+                return Err(fft_core::server::ServerError::Invalid(
+                    "--port cannot override [[listeners]]",
+                )
+                .into());
+            }
             let runtime = tokio::runtime::Runtime::new().map_err(CliError::Runtime)?;
             return runtime.block_on(async {
                 let storage = fft_core::storage::Storage::open(&paths.data_dir).await?;
-                let mut listeners = config.listeners;
-                if listeners.is_empty() {
-                    listeners.push(fft_core::server::Listener::local(
-                        port.unwrap_or(config.port),
-                    ));
-                } else if port.is_some() {
-                    return Err(fft_core::server::ServerError::Invalid(
-                        "--port cannot override [[listeners]]",
-                    )
-                    .into());
-                }
                 fft_core::server::serve(listeners, storage).await?;
                 Ok(())
             });

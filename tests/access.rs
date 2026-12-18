@@ -79,6 +79,24 @@ fn rejects_invalid_listeners_before_opening_storage() {
 }
 
 #[test]
+fn port_override_conflict_does_not_open_storage() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("config.toml"),
+        "[[listeners]]\nbind='127.0.0.1:0'\nauth='local'",
+    )
+    .unwrap();
+    let output = fft(&dir).args(["serve", "--port", "0"]).output().unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("--port cannot override")
+    );
+    assert!(!dir.path().join("fft.sqlite3").exists());
+}
+
+#[test]
 fn distinguishes_missing_malformed_and_unreadable_passwords() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("password.phc");
