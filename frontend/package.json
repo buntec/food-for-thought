@@ -4,11 +4,13 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "lint": "eslint .",
+    "lint": "eslint . && npm run theme -- --check",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "build": "vite build",
-    "browser": "playwright test"
+    "browser": "playwright test",
+    "theme": "astryx theme build src/themes/reader/readerTheme.ts",
+    "icons": "node scripts/icons.mjs"
   },
   "dependencies": {
     "@astryxdesign/core": "0.7.28",
@@ -21,6 +23,7 @@
   },
   "devDependencies": {
     "@astryxdesign/cli": "0.7.28",
+    "@axe-core/playwright": "^4.14.1",
     "@eslint/js": "^10.0.0",
     "@playwright/test": "^1.66.1",
     "@testing-library/dom": "^10.4.2",

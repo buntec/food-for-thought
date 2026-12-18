@@ -35,7 +35,7 @@ export const ShortcutHelp = memo(function ShortcutHelp({ isOpen, onOpenChange, i
             <Heading level={3}>{group}</Heading>
             <List density="compact">
               {shortcuts.filter(item => item.group === group).map(item =>
-                <ListItem key={item.action} label={item.label} endContent={<Keys keys={item.keys} />} />)}
+                <ListItem key={item.action} label={<Text>{item.label}</Text>} endContent={<Keys keys={item.keys} />} />)}
             </List>
           </VStack>)}
         </VStack>

@@ -4,7 +4,7 @@ import ts from 'typescript-eslint'
 import { defineConfig } from 'eslint/config'
 
 export default defineConfig(
-  { ignores: ['dist/**'] },
+  { ignores: ['dist/**', 'src/themes/reader/reader.*'] },
   js.configs.recommended,
   ts.configs.recommended,
   hooks.configs.flat.recommended,

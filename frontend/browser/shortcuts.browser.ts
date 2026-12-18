@@ -100,7 +100,7 @@ test('n and p select with a visible focus ring, and Enter or o opens', async ({ 
   await expect(page.getByRole('heading', { name: 'Select an entry' })).toBeVisible()
   expect(await row(page, 79).evaluate(el => el.matches(':focus-visible'))).toBe(true)
   await page.keyboard.press('s')
-  await expect(row(page, 79)).toContainText('★')
+  await expect(row(page, 79)).toHaveAccessibleName(/^Starred Story/)
   await page.keyboard.press('Enter')
   await expect(page).toHaveURL(/\/79$/)
   await page.keyboard.press('p')
