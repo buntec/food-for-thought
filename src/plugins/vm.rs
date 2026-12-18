@@ -45,6 +45,11 @@ pub(super) fn execute(
     hook: Option<Hook>,
     line: Arc<AtomicUsize>,
 ) -> Result<Manifest, String> {
+    // Luau treats a literal NUL as end of input and ignores the remaining code.
+    if let Some((before, _)) = source.split_once('\0') {
+        let number = 1 + before.bytes().filter(|&b| b == b'\n').count();
+        return Err(format!("{number}: unexpected NUL byte in plugin source"));
+    }
     let deadline = Instant::now() + TIME;
     let run = || -> mlua::Result<Manifest> {
         let lua = sandbox(line.clone(), deadline)?;

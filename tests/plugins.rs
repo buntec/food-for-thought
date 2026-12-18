@@ -164,6 +164,7 @@ async fn hostile_code() {
             4,
             "worker time limit",
         ),
+        (format!("{}\n\0invalid", plugin("")), 4, "NUL byte"),
         ("x".repeat(262145), 1, "256 KiB"),
         ("\x03bad".into(), 1, "binary"),
     ] {
