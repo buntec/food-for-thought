@@ -73,12 +73,20 @@ fn creation_error(path: &Path, error: io::Error, hint: &str) -> CliError {
 const TYPES: &str = include_str!("plugin/fft.d.luau");
 
 /// Update the definitions, which belong to fft, and add VS Code settings
-/// unless there are some. Neither counts as a plugin.
+/// unless there are some. Neither counts as a plugin. Replace the directory
+/// entry, so that a linked definitions file leaves its target alone.
 fn write_types(dir: &Path) -> Result<PathBuf> {
     fs::create_dir_all(dir).map_err(|e| file_error(dir, e))?;
     let path = dir.join("fft.d.luau");
     if fs::read(&path).ok().as_deref() != Some(TYPES.as_bytes()) {
-        fs::write(&path, TYPES).map_err(|e| file_error(&path, e))?;
+        tempfile::Builder::new()
+            // Unlike the default, this applies the umask like any new file.
+            .make_in(dir, |p| fs::File::create_new(p))
+            .and_then(|mut file| {
+                file.write_all(TYPES.as_bytes())?;
+                file.persist(&path).map_err(|e| e.error)
+            })
+            .map_err(|e| file_error(&path, e))?;
     }
     let vscode = dir.join(".vscode");
     fs::create_dir_all(&vscode).map_err(|e| file_error(&vscode, e))?;

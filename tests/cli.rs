@@ -1948,6 +1948,17 @@ mod subscriptions {
         );
         fs::write(&types, "old").unwrap();
         fs::write(&settings, "{}").unwrap();
+        #[cfg(unix)]
+        {
+            let target = root.join("linked");
+            fs::rename(&types, &target).unwrap();
+            std::os::unix::fs::symlink(&target, &types).unwrap();
+            run(root, &["plugin", "new", "linked"], 0).await;
+            assert_eq!(fs::read_to_string(&target).unwrap(), "old");
+            assert_eq!(fs::read_to_string(&types).unwrap(), definitions);
+            fs::remove_file(plugins.join("linked.lua")).unwrap();
+            fs::write(&types, "old").unwrap();
+        }
         run(root, &["plugin", "types"], 0).await;
         assert_eq!(fs::read_to_string(&types).unwrap(), definitions);
         assert_eq!(fs::read_to_string(&settings).unwrap(), "{}");
