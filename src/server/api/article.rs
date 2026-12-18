@@ -377,6 +377,7 @@ fn sanitize(html: &str, base: Option<&Url>) -> String {
                     }
                 }
             }
+            "details" if attr("open").is_some() => out.push_str(" open"),
             "ol" | "li" => list_attrs(&mut out, element),
             _ => (),
         }

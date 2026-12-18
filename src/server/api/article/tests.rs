@@ -234,3 +234,11 @@ fn media_inside_link_preserves_link_boundaries() {
     assert_eq!(a.text().collect::<String>(), "Before[Video]After");
     assert_eq!(a.attr("href"), Some("https://journal.test/watch"));
 }
+
+#[test]
+fn preserves_expanded_disclosures() {
+    assert_eq!(
+        clean("<details open name=other><summary>Guide</summary>Read</details>"),
+        "<details open><summary>Guide</summary>Read</details>"
+    );
+}
