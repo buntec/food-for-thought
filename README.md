@@ -40,7 +40,9 @@ Unknown keys and invalid values are errors.
 
 ## Diagnostics
 
-Return typed errors with context and their source in the library. CLI commands
+Return typed errors with context and their source in the library. Include the
+cause in `Display` and print only `Display` at the CLI to avoid repeating it.
+CLI commands
 send results to stdout and readable errors to stderr with a failing exit code.
 At server startup call `fft_core::init_server_logging` once and use `tracing`
 events with named fields. The subscriber writes JSON lines to stderr at the

@@ -52,9 +52,18 @@ pub struct Config {
 }
 
 fn parse_level<'de, D: Deserializer<'de>>(deserializer: D) -> Result<LevelFilter, D::Error> {
-    String::deserialize(deserializer)?
-        .parse()
-        .map_err(serde::de::Error::custom)
+    match String::deserialize(deserializer)?.as_str() {
+        "off" => Ok(LevelFilter::OFF),
+        "error" => Ok(LevelFilter::ERROR),
+        "warn" => Ok(LevelFilter::WARN),
+        "info" => Ok(LevelFilter::INFO),
+        "debug" => Ok(LevelFilter::DEBUG),
+        "trace" => Ok(LevelFilter::TRACE),
+        value => Err(serde::de::Error::unknown_variant(
+            value,
+            &["off", "error", "warn", "info", "debug", "trace"],
+        )),
+    }
 }
 
 impl Default for Config {

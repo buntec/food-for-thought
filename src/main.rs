@@ -1,3 +1,4 @@
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -25,16 +26,25 @@ enum Command {
     Config,
 }
 
-fn run(cli: Cli) -> Result<(), ConfigError> {
+#[derive(Debug, thiserror::Error)]
+enum CliError {
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    #[error("cannot write to stdout: {0}")]
+    Output(#[from] io::Error),
+}
+
+fn run(cli: Cli) -> Result<(), CliError> {
     let paths = Paths::resolve(cli.config_dir, cli.data_dir)?;
     let file = paths.config_file();
     let config = Config::load(&file)?;
 
     match cli.command {
         Command::Config => {
-            println!("Config file: {}", file.display());
-            println!("Data directory: {}", paths.data_dir.display());
-            println!("Log level: {}", config.log_level);
+            let mut out = io::stdout().lock();
+            writeln!(out, "Config file: {}", file.display())?;
+            writeln!(out, "Data directory: {}", paths.data_dir.display())?;
+            writeln!(out, "Log level: {}", config.log_level)?;
         }
     }
     Ok(())
@@ -43,6 +53,9 @@ fn run(cli: Cli) -> Result<(), ConfigError> {
 fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
+        Err(CliError::Output(error)) if error.kind() == io::ErrorKind::BrokenPipe => {
+            ExitCode::SUCCESS
+        }
         Err(error) => {
             eprintln!("fft: {error}");
             ExitCode::FAILURE

@@ -62,7 +62,14 @@ fn bad_config_reports_path_and_fails() {
     let tmp = tempdir().unwrap();
     fs::create_dir(tmp.path().join("config")).unwrap();
     let file = tmp.path().join("config/config.toml");
-    for input in ["log_level = 'invalid'", "typo = true", "log_level ="] {
+    for input in [
+        "log_level = 'invalid'",
+        "log_level = ''",
+        "log_level = '3'",
+        "log_level = 'INFO'",
+        "typo = true",
+        "log_level =",
+    ] {
         fs::write(&file, input).unwrap();
         let output = fft(tmp.path()).arg("config").output().unwrap();
         assert!(!output.status.success());
@@ -71,6 +78,14 @@ fn bad_config_reports_path_and_fails() {
         assert!(error.starts_with("fft: invalid configuration"));
         assert!(error.contains(&file.display().to_string()));
     }
+}
+
+#[test]
+fn closed_stdout_exits_quietly() {
+    let tmp = tempdir().unwrap();
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    success(fft(tmp.path()).arg("config").stdout(writer));
 }
 
 #[test]
