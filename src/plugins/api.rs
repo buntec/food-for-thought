@@ -182,9 +182,13 @@ impl UserData for Page {
     }
 }
 
-fn key(s: String) -> Result<String> {
+fn key(value: Value) -> Result<String> {
+    let Value::String(s) = value else {
+        return Err(Error::runtime("expected a string key"));
+    };
+    let s = s.to_str()?;
     if (1..=256).contains(&s.len()) {
-        Ok(s)
+        Ok(s.to_owned())
     } else {
         Err(Error::runtime("expected key of 1–256 bytes"))
     }
@@ -224,18 +228,29 @@ pub fn context(
     let reader = bridge.clone();
     kv.set(
         "get",
-        function(lua, move |_, k: String| {
+        function(lua, move |_, k: Value| {
             Ok(reader.call(Request::Read(key(k)?))?.1)
         })?,
     )?;
     let writer = bridge.clone();
     kv.set(
         "set",
-        function(lua, move |_, (k, v): (String, Option<String>)| {
-            if v.as_ref().is_some_and(|s| s.len() > 65536) {
-                return Err(Error::runtime("plugin storage size limit exceeded"));
+        function(lua, move |_, mut args: MultiValue| {
+            // Tuple conversion treats omitted arguments as nil. Only an
+            // explicit nil may delete state, including on a mistaken ':' call.
+            if args.len() != 2 {
+                return Err(Error::runtime("expected ctx.kv.set(key, value)"));
             }
-            writer.call(Request::Write(key(k)?, v))?;
+            let k = key(args.pop_front().unwrap())?;
+            let value = match args.pop_front().unwrap() {
+                Value::Nil => None,
+                Value::String(s) if s.as_bytes().len() > 65536 => {
+                    return Err(Error::runtime("plugin storage size limit exceeded"));
+                }
+                Value::String(s) => Some(s.to_str()?.to_owned()),
+                _ => return Err(Error::runtime("expected string or nil")),
+            };
+            writer.call(Request::Write(k, value))?;
             Ok(Value::Nil)
         })?,
     )?;

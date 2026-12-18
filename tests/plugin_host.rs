@@ -166,6 +166,10 @@ assert(not pcall(ctx.kv.set,string.rep('a',257),''))
         .run(
             "site",
             r#"
+assert(not pcall(ctx.kv.set,'k'))
+assert(not pcall(ctx.kv.set,'k',nil,'extra'))
+assert(not pcall(ctx.kv.set,'k',1))
+assert(not pcall(ctx.kv.get,1))
 assert(#ctx.kv.get('k')==65534)
 ctx.kv.set('k',nil)
 assert(ctx.kv.get('k')==nil)
