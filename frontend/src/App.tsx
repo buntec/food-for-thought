@@ -474,16 +474,17 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
         const original = entry && originalUrl(entry)
         if (original) window.open(original, '_blank', 'noopener,noreferrer')
       },
-      markAll,
+      // While an article covers the list, nobody could see what this does to it.
+      ...(!isCovered && { markAll }),
     }),
     ...(!isEmpty && {
       unread: () => show('unread'), all: () => show('all'), starred: () => show('starred'),
     }),
-    ...((hasArrivals || isElsewhere) && {
+    ...(((hasArrivals && !isCovered) || isElsewhere) && {
       showNew() {
         setMoved(undefined)
         setWaiting(undefined)
-        if (hasArrivals) showArrivals()
+        if (hasArrivals && !isCovered) showArrivals()
         else {
           showUpdated()
           focusTab('unread')
