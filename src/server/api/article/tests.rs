@@ -216,3 +216,11 @@ fn mailto_only_for_explicit_anchors() {
     );
     assert!(web_url("mailto:x", None).is_none());
 }
+
+#[test]
+fn math_text_omits_invisible_contents() {
+    let html = clean(
+        "<math><mi>x</mi><mrow hidden><mi>private</mi></mrow><mtext><script>secret()</script></mtext><mo>+</mo><mn>2</mn><annotation encoding='application/x-tex'>x+2</annotation></math>",
+    );
+    assert_eq!(html, "x+2");
+}

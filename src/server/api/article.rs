@@ -205,6 +205,7 @@ fn sanitize(html: &str, base: Option<&Url>) -> String {
     let doc = parse::fragment(html);
     let mut out = String::new();
     let mut skip = None;
+    let mut math = None;
     for edge in doc.tree.root().traverse() {
         // A long base repeated by many short relative URLs can amplify a
         // small feed. Stop at a token boundary and let the browser close tags.
@@ -234,14 +235,35 @@ fn sanitize(html: &str, base: Option<&Url>) -> String {
             skip = Some(node.id());
             continue;
         }
+        // Keep traversing formulas without emitting markup. Collecting
+        // all descendant text would expose hidden and alternate encodings.
+        if let Some(root) = math {
+            if !open && node.id() == root {
+                math = None;
+            } else if open
+                && matches!(
+                    name,
+                    "script"
+                        | "style"
+                        | "template"
+                        | "noscript"
+                        | "annotation"
+                        | "annotation-xml"
+                        | "mphantom"
+                        | "svg"
+                )
+            {
+                skip = Some(node.id());
+            }
+            continue;
+        }
         if &*element.name.ns != "http://www.w3.org/1999/xhtml" {
             if name == "math" && &*element.name.ns == "http://www.w3.org/1998/Math/MathML" {
-                if let Some(alt) = element.attr("alttext") {
+                if let Some(alt) = element.attr("alttext").filter(|s| !s.trim().is_empty()) {
                     out.push_str(&escape(alt));
                 } else {
-                    for text in ElementRef::wrap(node).unwrap().text() {
-                        out.push_str(&escape(text));
-                    }
+                    math = Some(node.id());
+                    continue;
                 }
             }
             skip = Some(node.id());
