@@ -44,13 +44,22 @@ enum Claim {
     Skipped(Skip),
 }
 
-struct FetchLock(File);
+type Progress = Arc<dyn Fn(i64, bool) + Send + Sync>;
+
+struct FetchLock {
+    file: File,
+    progress: Option<(i64, Progress)>,
+}
 
 impl Drop for FetchLock {
     fn drop(&mut self) {
+        // Report completion before another attempt can claim this feed.
+        if let Some((id, notify)) = &self.progress {
+            notify(*id, false);
+        }
         // A concurrently forked child may briefly hold a duplicate descriptor.
         // Release ownership now instead of waiting for the last close.
-        if let Err(error) = self.0.unlock() {
+        if let Err(error) = self.file.unlock() {
             tracing::warn!(%error, "could not unlock feed file");
         }
     }
@@ -58,6 +67,8 @@ impl Drop for FetchLock {
 
 #[derive(Clone)]
 pub struct Scheduler {
+    shutdown: Option<watch::Receiver<()>>,
+    progress: Option<Progress>,
     db: Storage,
     plugins: Option<super::PluginSource>,
     source: Arc<dyn Source<Error = FetchError>>,
@@ -86,6 +97,8 @@ impl Scheduler {
     pub fn new(db: Storage, source: impl Source<Error = FetchError> + 'static) -> Self {
         Self {
             db,
+            shutdown: None,
+            progress: None,
             source: Arc::new(source),
             plugins: None,
             interval: DEFAULT_INTERVAL,
@@ -110,6 +123,28 @@ impl Scheduler {
             s if s.starts_with("plugin:") => Some(self.plugins.as_ref()?),
             _ => None,
         }
+    }
+
+    pub(crate) fn with_shutdown(mut self, shutdown: watch::Receiver<()>) -> Self {
+        self.shutdown = Some(shutdown);
+        self
+    }
+
+    pub(crate) async fn cancelled(&self) {
+        match self.shutdown.clone() {
+            Some(mut stop) => {
+                let _ = stop.changed().await;
+            }
+            None => std::future::pending().await,
+        }
+    }
+
+    pub(crate) fn with_progress(
+        mut self,
+        notify: impl Fn(i64, bool) + Send + Sync + 'static,
+    ) -> Self {
+        self.progress = Some(Arc::new(notify));
+        self
     }
 
     pub fn with_interval(mut self, seconds: NonZeroU32) -> Self {
@@ -153,9 +188,17 @@ impl Scheduler {
     }
 
     async fn manual(&self, id: i64, mode: Mode) -> Result<Refresh, StorageError> {
-        match self.claim(id, mode).await? {
+        // A batch may still be filling slots while the server drains.
+        let stop = self.cancelled();
+        tokio::pin!(stop);
+        let claim = tokio::select! {
+            biased;
+            _ = &mut stop => return Ok(Refresh::Skipped(Skip::Cancelled)),
+            claim = self.claim(id, mode) => claim?,
+        };
+        match claim {
             Claim::Skipped(reason) => Ok(Refresh::Skipped(reason)),
-            Claim::Ready(feed, lock) => self.fetch(feed, lock, std::future::pending()).await,
+            Claim::Ready(feed, lock) => self.fetch(feed, lock, stop).await,
         }
     }
 
@@ -281,7 +324,10 @@ impl Scheduler {
                 .truncate(false)
                 .open(path)?;
             match file.try_lock() {
-                Ok(()) => Ok(Some(FetchLock(file))),
+                Ok(()) => Ok(Some(FetchLock {
+                    file,
+                    progress: None,
+                })),
                 Err(std::fs::TryLockError::WouldBlock) => Ok(None),
                 Err(std::fs::TryLockError::Error(e)) => Err(e),
             }
@@ -324,13 +370,17 @@ impl Scheduler {
     async fn fetch(
         &self,
         current: Box<Feed>,
-        lock: FetchLock,
+        mut lock: FetchLock,
         stop: impl Future<Output = ()>,
     ) -> Result<Refresh, StorageError> {
         let id = current.id;
         let source = self
             .adapter(&current.config.source)
             .expect("checked at claim");
+        if let Some(notify) = &self.progress {
+            lock.progress = Some((id, notify.clone()));
+            notify(id, true);
+        }
         let result = tokio::select! {
             biased;
             _ = stop => return Ok(Refresh::Skipped(Skip::Cancelled)),

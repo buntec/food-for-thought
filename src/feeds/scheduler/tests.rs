@@ -60,6 +60,22 @@ async fn tick(
 }
 
 #[tokio::test]
+async fn shutdown_stops_batch_before_claiming_another_feed() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Storage::open(dir.path()).await.unwrap();
+    let id = add(&db, "queued").await;
+    let (s, _requests) = scheduler(db);
+    let (stop, shutdown) = watch::channel(());
+    let s = s.with_shutdown(shutdown);
+    stop.send(()).unwrap();
+    assert!(matches!(
+        s.refresh_in_batch(id).await.unwrap(),
+        Refresh::Skipped(Skip::Cancelled)
+    ));
+    assert!(!dir.path().join(format!("fetch-{id}.lock")).exists());
+}
+
+#[tokio::test]
 async fn overdue_and_external_changes() {
     let dir = tempfile::tempdir().unwrap();
     let (mut s, mut requests) = scheduler(Storage::open(dir.path()).await.unwrap());

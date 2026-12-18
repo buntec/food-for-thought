@@ -2,7 +2,7 @@
 
 All routes below are relative to `/api`. The [listener rules](architecture.md#access) apply.
 Use JSON for requests with bodies. Timestamps are Unix seconds. Render metadata as text
-and validate link schemes before navigation. No route serves article bodies yet.
+and validate link schemes before navigation.
 
 The wire types live in [api.generated.ts](../frontend/src/api.generated.ts).
 After changing the Rust structs, run `just api-types` and commit the result.
@@ -46,9 +46,44 @@ Batch refreshes run up to eight jobs at once, subject to the shared four-request
 limit per host. They skip gone feeds and return results in ascending feed ID order.
 A storage failure for one feed produces an internal error for that item and the
 other attempts continue. The request stays open until the batch finishes.
-Disconnecting may cancel outstanding attempts.
+Disconnecting may cancel outstanding attempts. On shutdown the server stops
+starting batch jobs and cancels pending manual fetches. Cancelled attempts
+return a result with error code `busy`. Interrupted subscription discovery
+returns HTTP 409 with the same code. Writes already in progress drain normally.
 
 ## Reading
+
+GET /entries/{id} returns EntryDetail with `entry` metadata and `content_html`.
+Only insert that field as an HTML fragment in a normal HTML article container.
+Keep metadata in text nodes. A missing body is null and a fully stripped body
+can be empty. Missing or deleted entries return 404. Reading leaves state unchanged.
+
+The server rebuilds the stored original on every detail request. It preserves
+article structure, direction, list numbering and code. MathML becomes escaped
+alternative text or formula text. Forms lose their controls and wrapper.
+Scripts, publisher styling and hidden subtrees are removed.
+
+Relative URLs resolve against the first usable entry, site or feed URL.
+Article and entry URLs use HTTP(S) without credentials. Only explicit anchor
+links also accept mailto. Links open with `target="_blank"` and
+`rel="noopener noreferrer"`. Frames, video and audio become links to a
+validated source when available. Inside an existing link, media becomes a
+text label and the surrounding link keeps its destination. No players or
+objects embed.
+
+Only images embed. The browser loads them directly with lazy loading and no
+referrer. After an unusable or missing src, the server tries srcset, data-src
+and data-srcset in order, emitting one validated URL. It checks up to 32
+candidates per list and skips URL inputs over 16 KiB. Positive integer image
+dimensions up to 4096 are retained. Hidden and tiny images are filtered
+heuristically. Other images can still track readers.
+
+Two article jobs can run at once. To bound malformed HTML expansion the parser
+checks every 64 input bytes or less. It stops at 192 parser handles (including
+open elements and active formatting), 40,000 nodes, an 8 MiB attribute budget
+or one second of parsing. Serialization stops at a token boundary after reaching
+16 MiB. These thresholds can be exceeded by the last chunk or token. The reader
+may receive a partial article. Keep a link to the original available.
 
 GET /entries takes EntryQuery parameters. Combine feed_id, folder_id, unread and
 starred by intersection. Omit either boolean to accept both states, or send true
@@ -93,3 +128,53 @@ building the frontend. This generates 300,000 entries in 300 feeds and 30 folder
 and prints SQLite plans and timings. Page timings average 20 SQL executions and
 exclude HTTP and JSON. Folder filters can use a temporary sort across feed IDs.
 The inner limit bounds article lookups to the requested page plus one.
+
+## Live updates
+
+Open one same-origin `new EventSource("/api/events")` per visible reader.
+With HTTP/1.1, browsers typically allow about six connections per origin across
+all tabs. Each stream holds one connection and enough tabs can stall API calls.
+Close the stream and cancel pending retries when a tab becomes hidden or the
+reader unmounts. Reopen on visibility and use the initial reload to catch up.
+Sharing one stream across tabs also works.
+
+Parse `message.data` as JSON using `LibraryEvent` from `frontend/src/api.generated.ts`.
+Use `onmessage` for all types. The stream carries hints. Fetch current details
+through the reader API and coalesce invalidations arriving together.
+
+| JSON example | Reader action |
+|---|---|
+| `{"type":"reload"}` | Clear transient fetch indicators and reload library queries, including the first page with a fresh snapshot. |
+| `{"type":"feeds"}` | Refresh feeds, folders and counts. Invalidate lists affected by a move, rename or removal. Invalidate cached article details if the feed’s `url` or `site_url` changes. |
+| `{"type":"entries","added":3}` | Refresh lists, article details and counts. Offer a fresh first page for arrivals. Zero added can mean edits or deletions. |
+| `{"type":"state"}` | Refresh read and starred flags in lists and article details. Recheck filtered lists and unread counts. Covers bulk writes. |
+| `{"type":"fetch","feed_id":42,"active":true}` | Show activity for this feed. False ends it, including on cancellation. Applies to scheduled and manual HTTP attempts in this server. |
+| `{"type":"refresh","completed":4,"failed":1}` | Four committed results include one failure. Check feeds for error details. Includes CLI refreshes and the first scheduled fetch after import. |
+
+Relative links in articles without a usable entry URL can depend on the
+site or feed URL. A change to that base can produce a `feeds` event without
+an `entries` event because the stored article is unchanged.
+
+Adding a new subscription through `fft add` or `POST /api/feeds` sends
+`feeds` and, if articles were inserted, `entries`. Do not wait for a `refresh`
+event after adding a feed.
+
+Every connection starts with reload, including automatic reconnects.
+A slow consumer that overruns the shared buffer also gets reload and resumes
+with new events. There is no replay or Last-Event-ID requirement. Progress
+is advisory and can start or finish while disconnected. Counts cover changes
+across the library between samples. They can include work unrelated to the
+current request. Use the HTTP response for a particular batch.
+
+The usual listener rules apply. Password streams recheck the session before
+sending updates and every second while idle. Disable response buffering on
+any reverse proxy.
+
+In the error handler, check the source's `readyState`.
+
+- For `EventSource.CONNECTING`, let the browser retry.
+- For `EventSource.CLOSED`, the browser has stopped retrying. Probe
+  `GET /api/health`. On 401 return to sign-in. On 403 stop and check listener
+  policy. Otherwise, even if the probe fails, create a new EventSource after
+  a delay with exponential backoff. Reset the delay on success. Only retry
+  while the reader is visible and mounted.

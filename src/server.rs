@@ -7,11 +7,14 @@ use tokio::net::TcpListener;
 use crate::storage::Storage;
 mod access;
 mod api;
+mod events;
 pub use access::{Listener, set_password};
 use tokio::{sync::watch, task::JoinSet};
 
 #[derive(Debug, Error)]
 pub enum ServerError {
+    #[error(transparent)]
+    Storage(#[from] crate::storage::StorageError),
     #[error(transparent)]
     Http(#[from] crate::http::HttpError),
     #[error(transparent)]
@@ -26,7 +29,7 @@ pub enum ServerError {
     Invalid(&'static str),
     #[error("password operation failed: {0}")]
     Password(#[from] io::Error),
-    #[error("listener task failed: {0}")]
+    #[error("server task failed: {0}")]
     Task(#[from] tokio::task::JoinError),
     #[error("cannot bind {address}: {source}")]
     Bind {
@@ -47,13 +50,20 @@ pub async fn serve(
     plugins: crate::plugins::Plugins,
 ) -> Result<(), ServerError> {
     let http = crate::http::HttpClient::new()?;
+    let (stop, stopped) = watch::channel(());
+    let events = events::Events::new(128);
+    let progress = events.clone();
     let scheduler =
         crate::feeds::Scheduler::new(storage.clone(), crate::feeds::FeedSource::new(http.clone()))
             .with_plugins(crate::feeds::PluginSource::new(
                 plugins,
                 http.clone(),
                 storage.clone(),
-            ));
+            ))
+            .with_shutdown(stopped.clone())
+            .with_progress(move |feed_id, active| {
+                let _ = progress.send(events::LibraryEvent::Fetch { feed_id, active });
+            });
     let mut bound = Vec::new();
     for config in &listeners {
         config.validate()?;
@@ -71,13 +81,16 @@ pub async fn serve(
         let policy = config.policy(address, &storage.data_dir)?;
         let app = router()
             .layer(Extension(storage.clone()))
-            .layer(Extension(http.clone()))
+            .layer(Extension(events.clone()))
+            .layer(Extension(stopped.clone()))
+            .layer(Extension(policy.clone()))
             .layer(Extension(scheduler.clone()))
+            .layer(Extension(http.clone()))
             .layer(axum::middleware::from_fn_with_state(policy, access::guard));
         bound.push((address, listener, app));
     }
     let mut signal = shutdown_signals().map_err(ServerError::Signal)?;
-    let (stop, stopped) = watch::channel(());
+    let initial = events::Counters::read(&storage).await?;
     let mut servers = JoinSet::new();
     for (address, listener, app) in bound {
         let mut stopped = stopped.clone();
@@ -90,28 +103,48 @@ pub async fn serve(
                 let _ = stopped.changed().await;
             })
             .await
+            .map_err(ServerError::Serve)
         });
         tracing::info!(%address, "listening");
     }
-    let drain = async {
-        while let Some(result) = servers.join_next().await {
-            result?.map_err(ServerError::Serve)?;
-        }
-        Ok(())
-    };
-    tokio::pin!(drain);
-    tokio::select! {
-        result = &mut drain => return result,
-        _ = signal() => {}
+    if servers.is_empty() {
+        return Err(ServerError::Invalid("no listeners configured"));
     }
+    let mut shutdown = stopped.clone();
+    servers.spawn(async move {
+        scheduler
+            .run(async move {
+                let _ = shutdown.changed().await;
+            })
+            .await
+            .map_err(ServerError::Storage)
+    });
+    servers.spawn(async move {
+        events::monitor(initial, storage, events, stopped).await;
+        Ok(())
+    });
+    let first = tokio::select! {
+        result = servers.join_next() => result,
+        _ = signal() => None,
+    };
     tracing::info!("draining connections");
     let _ = stop.send(());
+    let mut outcome = first.map_or(Ok(()), |result| {
+        result.unwrap_or_else(|e| Err(ServerError::Task(e)))
+    });
+    let drain = async {
+        while let Some(result) = servers.join_next().await {
+            if outcome.is_ok() {
+                outcome = result.unwrap_or_else(|e| Err(ServerError::Task(e)));
+            }
+        }
+    };
     tokio::select! {
-        result = drain => return result,
+        _ = drain => {},
         _ = signal() => tracing::warn!("second signal interrupted shutdown"),
         _ = tokio::time::sleep(Duration::from_secs(5)) => tracing::warn!("shutdown timed out"),
     }
-    Ok(())
+    outcome
 }
 
 #[cfg(unix)]
@@ -137,7 +170,9 @@ fn shutdown_signals() -> io::Result<impl AsyncFnMut()> {
 }
 
 fn router() -> Router {
-    let api = api::routes().route("/health", get(|| async { "ok" }));
+    let api = api::routes()
+        .route("/events", get(events::subscribe))
+        .route("/health", get(|| async { "ok" }));
     let app = Router::new().nest_service("/api", api);
     #[cfg(embed_frontend)]
     let app = app.fallback_service(get(frontend::serve));

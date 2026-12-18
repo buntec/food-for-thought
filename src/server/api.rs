@@ -16,6 +16,7 @@ use futures_util::{StreamExt, stream};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
+mod article;
 mod entries;
 #[cfg(test)]
 mod tests;
@@ -30,6 +31,7 @@ pub(super) fn routes() -> Router {
         .route("/folders/{id}", put(rename).delete(delete_folder))
         .route("/folders/{id}/refresh", post(refresh_folder))
         .route("/entries", get(entries::list))
+        .route("/entries/{id}", get(article::detail))
         .route("/entries/state", patch(entries::update))
         .route("/entries/mark-read", post(entries::mark_read))
         .fallback(|| async { Code::NotFound })
@@ -303,12 +305,18 @@ async fn check_folder(db: &Storage, folder: Option<i64>) -> Result<(), Code> {
 async fn add(
     Extension(db): Db,
     Extension(http): Http,
+    Extension(scheduler): Extension<Scheduler>,
     Json(input): Json<AddFeed>,
 ) -> Result<Json<Subscription>, ApiError> {
     let url = FeedConfig::parse_url(&input.url).map_err(|_| Code::InvalidUrl)?;
     check_folder(&db, input.folder_id).await?;
     let config = FeedConfig::builtin(url.into());
-    let mut candidates = discover(&db, http, config).await.map_err(|e| match e {
+    let mut candidates = tokio::select! {
+        biased;
+        _ = scheduler.cancelled() => return Err(Code::Busy.into()),
+        result = discover(&db, http, config) => result,
+    }
+    .map_err(|e| match e {
         DiscoveryError::Fetch(err) => ApiError::from(err),
         DiscoveryError::Storage(err) => ApiError::from(err),
     })?;

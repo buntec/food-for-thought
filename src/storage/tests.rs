@@ -448,3 +448,33 @@ async fn plugin_storage_upgrade_preserves_reader_data() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn live_updates_upgrade_keeps_plugin_state_and_tracks_existing_feeds() {
+    let dir = tempdir().unwrap();
+    let old = Storage::initialize(dir.path(), &MIGRATIONS[..8]).unwrap();
+    old.write(|conn| {
+        conn.execute_batch(
+            "INSERT INTO plugin_kv(plugin,key,value) VALUES('demo','cursor','next');
+             INSERT INTO feeds(id,url,source,config) VALUES(1,'https://example.org','feed','null');",
+        )
+    })
+    .await
+    .unwrap();
+    drop(old);
+
+    let db = Storage::open(dir.path()).await.unwrap();
+    db.write(|conn| {
+        conn.execute("UPDATE feeds SET custom_title='Daily' WHERE id=1", [])?;
+        let result = conn.query_row(
+            "SELECT value, feeds FROM plugin_kv CROSS JOIN library_changes
+             WHERE plugin='demo' AND key='cursor'",
+            [],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+        )?;
+        assert_eq!(result, ("next".to_owned(), 1));
+        Ok(())
+    })
+    .await
+    .unwrap();
+}

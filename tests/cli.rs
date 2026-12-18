@@ -308,6 +308,150 @@ mod serve {
         .unwrap();
     }
 
+    async fn next_event(stream: &mut reqwest::Response, buffer: &mut String) -> serde_json::Value {
+        timeout(LIMIT, async {
+            loop {
+                if let Some(end) = buffer.find("\n\n") {
+                    let frame = buffer.drain(..end + 2).collect::<String>();
+                    if let Some(json) = frame.strip_prefix("data: ") {
+                        return serde_json::from_str::<serde_json::Value>(json).unwrap();
+                    }
+                } else {
+                    let chunk = stream.chunk().await.unwrap().unwrap();
+                    buffer.push_str(std::str::from_utf8(&chunk).unwrap());
+                }
+            }
+        })
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn live_updates_from_import_scheduler_and_state_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut child, _logs, addr) = start(tmp.path()).await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("http://{addr}/api/events");
+        let mut stream = client.get(&url).send().await.unwrap();
+        assert_eq!(stream.headers()["content-type"], "text/event-stream");
+        let mut buffer = String::new();
+        let mut next = async || next_event(&mut stream, &mut buffer).await;
+        assert_eq!(next().await["type"], "reload");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let feed = listener.local_addr().unwrap();
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let failing = Arc::new(AtomicBool::new(false));
+        let fail = failing.clone();
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::get(move || {
+                let failed = fail.load(Ordering::Relaxed);
+                async move {
+                    if failed {
+                        Err(axum::http::StatusCode::INTERNAL_SERVER_ERROR)
+                    } else {
+                        Ok(include_str!("fixtures/feed.json"))
+                    }
+                }
+            }),
+        );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let path = tmp.path().join("feeds.opml");
+        std::fs::write(
+            &path,
+            format!(r#"<opml><body><outline xmlUrl="http://{feed}/"/></body></opml>"#),
+        )
+        .unwrap();
+        let output = Command::from(super::fft(tmp.path()))
+            .arg("import")
+            .arg(path)
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let mut seen = Vec::new();
+        loop {
+            let event = next().await;
+            match event["type"].as_str().unwrap() {
+                "feeds" => seen.push("feeds"),
+                "fetch" => {
+                    assert_eq!(event["feed_id"], 1);
+                    seen.push(if event["active"] == true {
+                        "start"
+                    } else {
+                        "end"
+                    });
+                }
+                "entries" => {
+                    assert_eq!(event["added"], 1);
+                    seen.push("entries");
+                }
+                "refresh" => {
+                    assert_eq!(event["completed"], 1);
+                    assert_eq!(event["failed"], 0);
+                    seen.push("refresh");
+                }
+                _ => panic!("{event}"),
+            }
+            if ["feeds", "start", "end", "entries", "refresh"]
+                .iter()
+                .all(|kind| seen.contains(kind))
+            {
+                break;
+            }
+        }
+        let db = fft_core::storage::Storage::open(tmp.path().join("data"))
+            .await
+            .unwrap();
+        let id = db.entries(1).await.unwrap()[0].id;
+        for (read, starred) in [(Some(true), None), (None, Some(true))] {
+            db.set_entry_state(id, read, starred).await.unwrap();
+            assert_eq!(next().await["type"], "state");
+        }
+        db.ensure_folder("News".into()).await.unwrap();
+        assert_eq!(next().await["type"], "feeds");
+        failing.store(true, Ordering::Relaxed);
+        let output = Command::from(super::fft(tmp.path()))
+            .args(["refresh", "1"])
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(output.status.code(), Some(3), "{output:?}");
+        assert_eq!(next().await["type"], "feeds");
+        assert_eq!(
+            next().await,
+            serde_json::json!({"type":"refresh","completed":1,"failed":1})
+        );
+
+        let mut reconnect = client
+            .get(url)
+            .header("last-event-id", "old")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            reconnect.chunk().await.unwrap().unwrap(),
+            "data: {\"type\":\"reload\"}\n\n"
+        );
+        #[cfg(unix)]
+        {
+            signal(&child, "-TERM").await;
+            assert!(
+                timeout(Duration::from_secs(4), child.wait())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .success()
+            );
+            assert!(stream.chunk().await.unwrap().is_none());
+        }
+        #[cfg(not(unix))]
+        child.kill().await.unwrap();
+    }
+
     #[tokio::test]
     async fn subscriptions_share_the_running_servers_database() {
         let tmp = tempfile::tempdir().unwrap();
@@ -340,6 +484,69 @@ mod serve {
         assert!(run(&["entries"]).await.contains("Article"));
         assert!(run(&["remove", "1", "-y"]).await.contains("Removed"));
         health(addr).await;
+        child.kill().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn server_schedules_plugin_feeds_and_serves_sanitized_entries() {
+        use fft_core::{feeds::FeedConfig, storage::Storage};
+        use serde_json::json;
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut child, _logs, addr) = start(tmp.path()).await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let api = format!("http://{addr}/api");
+        let mut stream = client.get(format!("{api}/events")).send().await.unwrap();
+        let mut buffer = String::new();
+        assert_eq!(next_event(&mut stream, &mut buffer).await["type"], "reload");
+
+        let dir = tmp.path().join("config/plugins");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(
+            dir.join("daily.lua"),
+            r#"return {name="daily",api_version=1,hosts={},
+                fetch=function(ctx) return {entries={{title=ctx.config.url,
+                    content="<script>unsafe()</script><a href='story'>Read</a>"}}} end}"#,
+        )
+        .unwrap();
+        let db = Storage::open(tmp.path().join("data")).await.unwrap();
+        let id = db
+            .add_feed(
+                FeedConfig {
+                    source: "plugin:daily".into(),
+                    config: json!({}),
+                    url: "https://example.org/".into(),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        for active in [true, false] {
+            loop {
+                let event = next_event(&mut stream, &mut buffer).await;
+                if event["type"] == "fetch" {
+                    assert_eq!(event, json!({"type":"fetch","feed_id":id,"active":active}));
+                    break;
+                }
+            }
+        }
+        let feed = db.feed(id).await.unwrap();
+        assert_eq!(
+            feed.next_fetch_at,
+            Some(feed.last_success_at.unwrap() + 3600)
+        );
+        let entry = db.entries(id).await.unwrap().pop().unwrap();
+        assert_eq!(entry.title.as_ref(), Some(&feed.config.url));
+        assert!(entry.content.unwrap().contains("unsafe"));
+        let response = client
+            .get(format!("{api}/entries/{}", entry.id))
+            .send()
+            .await
+            .unwrap();
+        let detail: serde_json::Value =
+            serde_json::from_str(&response.text().await.unwrap()).unwrap();
+        let html = detail["content_html"].as_str().unwrap();
+        assert!(html.contains("https://example.org/story"));
+        assert!(!html.contains("unsafe"));
         child.kill().await.unwrap();
     }
 
@@ -436,6 +643,62 @@ mod serve {
             feeds[0]["retry_after_until"]
         );
         child.kill().await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shutdown_answers_manual_refresh_and_discovery_while_publisher_hangs() {
+        use fft_core::{feeds::FeedConfig, storage::Storage};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let publisher = listener.local_addr().unwrap();
+        let db = Storage::open(tmp.path().join("data")).await.unwrap();
+        let id = db
+            .add_feed(
+                FeedConfig::builtin(format!("http://{publisher}/feed")),
+                None,
+            )
+            .await
+            .unwrap();
+        db.write(|conn| conn.execute("UPDATE feeds SET next_fetch_at=unixepoch()+3600", []))
+            .await
+            .unwrap();
+        let (mut child, _logs, addr) = start(tmp.path()).await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let post = |path: &str| {
+            client
+                .post(format!("http://{addr}/api/{path}"))
+                .header("origin", format!("http://{addr}"))
+        };
+        let refresh = tokio::spawn(post(&format!("feeds/{id}/refresh")).send());
+        let add = tokio::spawn(
+            post("feeds")
+                .header("content-type", "application/json")
+                .body(serde_json::json!({"url":format!("http://{publisher}/new")}).to_string())
+                .send(),
+        );
+
+        // Hold both connections open without ever sending response headers.
+        let _first = timeout(LIMIT, listener.accept()).await.unwrap().unwrap();
+        let _second = timeout(LIMIT, listener.accept()).await.unwrap().unwrap();
+        signal(&child, "-TERM").await;
+        timeout(Duration::from_secs(3), async {
+            let refresh = refresh.await.unwrap().unwrap();
+            assert_eq!(refresh.status(), 200);
+            let result: serde_json::Value =
+                serde_json::from_slice(&refresh.bytes().await.unwrap()).unwrap();
+            assert_eq!(result["error"]["code"], "busy");
+            let add = add.await.unwrap().unwrap();
+            assert_eq!(add.status(), 409);
+            let error: serde_json::Value =
+                serde_json::from_slice(&add.bytes().await.unwrap()).unwrap();
+            assert_eq!(error["code"], "busy");
+            assert!(child.wait().await.unwrap().success());
+        })
+        .await
+        .unwrap();
+        assert_eq!(db.feed(id).await.unwrap().error_count, 0);
     }
 
     #[cfg(unix)]
@@ -1091,62 +1354,6 @@ mod subscriptions {
         assert_eq!(
             run(root, &["refresh", "1"], 3).await[0]["skipped"],
             "retry_at"
-        );
-    }
-
-    #[tokio::test]
-    async fn scheduler_picks_up_due_plugin_subscriptions() {
-        use fft_core::{
-            feeds::{FeedConfig, FeedSource, PluginSource, Scheduler},
-            http::HttpClient,
-            plugins::Plugins,
-            storage::Storage,
-        };
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        let dir = root.join("plugins");
-        std::fs::create_dir(&dir).unwrap();
-        std::fs::write(
-            dir.join("daily.lua"),
-            r#"return {name="daily",api_version=1,hosts={},
-            fetch=function(ctx) return {entries={{title=ctx.config.url}}} end}"#,
-        )
-        .unwrap();
-        let db = Storage::open(root.join("data")).await.unwrap();
-        let id = db
-            .add_feed(
-                FeedConfig {
-                    source: "plugin:daily".into(),
-                    config: json!({}),
-                    url: "https://example.org/".into(),
-                },
-                None,
-            )
-            .await
-            .unwrap();
-        let http = HttpClient::new().unwrap();
-        let plugins = Plugins::new(root, env!("CARGO_BIN_EXE_fft").into());
-        let scheduler = Scheduler::new(db.clone(), FeedSource::new(http.clone()))
-            .with_plugins(PluginSource::new(plugins, http, db.clone()));
-        timeout(
-            Duration::from_secs(10),
-            scheduler.run(async {
-                while db.feed(id).await.unwrap().next_fetch_at == Some(0) {
-                    tokio::time::sleep(Duration::from_millis(25)).await;
-                }
-            }),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        let feed = db.feed(id).await.unwrap();
-        assert_eq!(
-            feed.next_fetch_at,
-            Some(feed.last_success_at.unwrap() + 3600)
-        );
-        assert_eq!(
-            db.entries(id).await.unwrap()[0].title.as_ref(),
-            Some(&feed.config.url)
         );
     }
 
