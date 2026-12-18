@@ -110,11 +110,15 @@ through the reader API and coalesce invalidations arriving together.
 | JSON example | Reader action |
 |---|---|
 | `{"type":"reload"}` | Clear transient fetch indicators and reload library queries, including the first page with a fresh snapshot. |
-| `{"type":"feeds"}` | Refresh feeds, folders and counts. Invalidate lists affected by a move, rename or removal. |
+| `{"type":"feeds"}` | Refresh feeds, folders and counts. Invalidate lists affected by a move, rename or removal. Invalidate cached article details if the feed’s `url` or `site_url` changes. |
 | `{"type":"entries","added":3}` | Refresh lists, article details and counts. Offer a fresh first page for arrivals. Zero added can mean edits or deletions. |
-| `{"type":"state"}` | Refetch read and starred flags, filtered lists and unread counts. Covers bulk writes. |
+| `{"type":"state"}` | Refresh read and starred flags in lists and article details. Recheck filtered lists and unread counts. Covers bulk writes. |
 | `{"type":"fetch","feed_id":42,"active":true}` | Show activity for this feed. False ends it, including on cancellation. Applies to scheduled and manual HTTP attempts in this server. |
 | `{"type":"refresh","completed":4,"failed":1}` | Four committed results include one failure. Check feeds for error details. Includes CLI refreshes and the first scheduled fetch after import. |
+
+Relative links in articles without a usable entry URL can depend on the
+site or feed URL. A change to that base can produce a `feeds` event without
+an `entries` event because the stored article is unchanged.
 
 Adding a new subscription through `fft add` or `POST /api/feeds` sends
 `feeds` and, if articles were inserted, `entries`. Do not wait for a `refresh`
