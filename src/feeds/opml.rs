@@ -285,6 +285,12 @@ fn parse(xml: &str) -> Result<Plan, ImportError> {
                 }
                 depth -= 1;
             }
+            Event::Decl(_) | Event::DocType(_) if root => {
+                return Err(error("XML declarations and doctypes must precede opml"));
+            }
+            Event::CData(_) | Event::GeneralRef(_) if depth == 0 => {
+                return Err(error("unexpected content outside opml"));
+            }
             Event::Text(text) if depth == 0 && !text.iter().all(u8::is_ascii_whitespace) => {
                 return Err(error("unexpected text outside opml"));
             }

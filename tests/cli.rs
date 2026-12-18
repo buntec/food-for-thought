@@ -790,6 +790,10 @@ fn incomplete_or_unrelated_documents_do_not_import_any_feeds() {
         "<opml><body></opml>",
         "<html><body/></html>",
         "<opml/>",
+        "<opml><body><outline xmlUrl='https://lost.example/'/></body></opml><![CDATA[extra]]>",
+        "&amp;<opml><body/></opml>",
+        "<opml><body/></opml><?xml version='1.0'?>",
+        "<opml><body/></opml><!DOCTYPE opml>",
     ] {
         fs::write(&file, xml).unwrap();
         let result = fft(tmp.path()).arg("import").arg(&file).output().unwrap();
