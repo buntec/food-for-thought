@@ -20,6 +20,7 @@ fn bindings() -> String {
         FolderName,
         FolderId,
         RefreshResult,
+        RefreshQuery,
         EntryQuery,
         Entry,
         EntryPage,
@@ -476,6 +477,87 @@ async fn changing_a_url_keeps_the_subscription_and_its_articles() {
         None
     );
     server.abort();
+}
+
+#[tokio::test]
+async fn resubmitting_the_current_url_is_a_named_retry() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let hits = Arc::new(AtomicUsize::new(0));
+    let feed_hits = hits.clone();
+    const SITE: &str = r#"<link rel="alternate" type="application/rss+xml" href="/feed">"#;
+    const RSS: &str = r#"<rss version="2.0"><channel><title>Sample</title></channel></rss>"#;
+    let site = Router::new()
+        .route("/", get(|| async { axum::response::Html(SITE) }))
+        .route(
+            "/feed",
+            get(move || {
+                feed_hits.fetch_add(1, Ordering::Relaxed);
+                async { RSS }
+            }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, site).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let db = Storage::open(dir.path()).await.unwrap();
+    let app = app(&db);
+    let current = format!("{origin}/feed");
+    let alias = FeedConfig::builtin("https://former.test/".into());
+    let id = db
+        .add_feed(FeedConfig::builtin(current.clone()), None)
+        .await
+        .unwrap();
+    db.remember_redirect(id, alias.clone()).await.unwrap();
+    db.write(|db| {
+        db.execute(
+            "UPDATE feeds SET error_count=1,last_error='rate limited: 429 Too Many Requests',
+             retry_after_until=unixepoch()+600",
+            [],
+        )
+    })
+    .await
+    .unwrap();
+    // Directly, and through the site's link back to the same feed.
+    for url in [format!("{current}#top"), origin.clone()] {
+        let error = request(&app, "PUT", "feeds/1/url", json!({"url":url}), 429).await;
+        assert_eq!(error["code"], "rate_limited");
+        assert!(error["retry_after_seconds"].as_u64().unwrap() > 500);
+    }
+    assert_eq!(hits.load(Ordering::Relaxed), 0);
+    db.write(|db| db.execute("UPDATE feeds SET retry_after_until=NULL", []))
+        .await
+        .unwrap();
+    for (url, count) in [(current, 1), (origin, 2)] {
+        request(&app, "PUT", "feeds/1/url", json!({"url":url}), 200).await;
+        assert_eq!(hits.load(Ordering::Relaxed), count);
+        assert!(read(&app, "feeds").await[0]["last_error"].is_null());
+        assert_eq!(db.subscription_id(alias.clone()).await.unwrap(), Some(id));
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn batch_refresh_of_one_feed_never_probes_a_gone_feed() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Storage::open(dir.path()).await.unwrap();
+    let app = app(&db);
+    // Port 1 on loopback refuses connections, so a probe would be a failure.
+    db.add_feed(FeedConfig::builtin("http://127.0.0.1:1/".into()), None)
+        .await
+        .unwrap();
+    db.write(|db| db.execute("UPDATE feeds SET gone_at=1,next_fetch_at=NULL", []))
+        .await
+        .unwrap();
+    let skipped = request(&app, "POST", "feeds/1/refresh?batch=true", Value::Null, 200).await;
+    assert_eq!(skipped["error"]["code"], "gone");
+    assert!(skipped["error"]["problem"].is_null());
+    let probed = request(&app, "POST", "feeds/1/refresh", Value::Null, 200).await;
+    assert_eq!(probed["error"]["problem"], "unreachable");
+    request(&app, "POST", "feeds/9/refresh?batch=true", Value::Null, 404).await;
+    assert!(!dir.path().join("fetch-9.lock").exists());
 }
 
 #[tokio::test]

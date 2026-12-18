@@ -12,6 +12,7 @@ export type FeedSettings = { custom_title: string | null, folder_id: number | nu
 export type FolderName = { name: string, };
 export type FolderId = { id: number, };
 export type RefreshResult = { feed_id: number, added: number, error: ApiError | null, retry_at: number | null, };
+export type RefreshQuery = { batch?: boolean, };
 export type EntryQuery = { unread?: boolean, starred?: boolean, feed_id?: number, folder_id?: number, before?: number, snapshot?: number, limit?: number, };
 export type Entry = { id: number, feed_id: number, title: string | null, url: string | null, author: string | null, published_at: number | null, updated_at: number | null, fetched_at: number, read: boolean, starred: boolean, };
 export type EntryPage = { entries: Array<Entry>, snapshot: number, next_before: number | null, };

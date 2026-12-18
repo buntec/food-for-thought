@@ -289,9 +289,9 @@ impl Scheduler {
     }
 
     async fn claim(&self, id: i64, mode: Mode) -> Result<Claim, StorageError> {
-        // Never create a permanent lock file for a typo. Batch and scheduled
-        // IDs already came from the database. Recheck every mode under lock.
-        if mode == Mode::Explicit
+        // Never create a permanent lock file for a typo or a stale client's ID.
+        // Scheduled IDs just came from the database. Recheck every mode under lock.
+        if mode != Mode::Scheduled
             && !self
                 .db
                 .read(move |db| {

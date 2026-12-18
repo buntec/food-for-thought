@@ -8,7 +8,7 @@ use crate::{
 };
 use axum::{
     Extension, Json, Router,
-    extract::Path,
+    extract::{Path, Query},
     http::StatusCode as Status,
     response::{IntoResponse, Response},
     routing::{get, patch, post, put},
@@ -394,13 +394,14 @@ async fn change_url(
 ) -> Result<Json<Subscription>, ApiError> {
     let url = FeedConfig::parse_url(&input.url).map_err(|_| Code::InvalidUrl)?;
     let config = FeedConfig::builtin(url.into());
-    if db.feed(id).await?.config.source != config.source {
+    let current = db.feed(id).await?;
+    if current.config.source != config.source {
         return Err(Code::Unsupported.into());
     }
     let mut candidates = tokio::select! {
         biased;
         _ = scheduler.cancelled() => return Err(Code::Busy.into()),
-        result = discover_replacement(&db, http, config, id) => result?,
+        result = discover_replacement(&db, http, config, &current) => result?,
     };
     if candidates.is_empty() {
         return Err(Code::NotFeed.into());
@@ -409,8 +410,21 @@ async fn change_url(
         return choices(&db, candidates).await;
     }
     let found = candidates.pop().unwrap();
-    let Discovery::Fetched(feed) = found.result? else {
-        return Err(Code::Conflict.into());
+    let feed = match found.result? {
+        Discovery::Fetched(feed) => feed,
+        // Still the same address, so this is a named retry.
+        Discovery::Existing { id: owner, .. } if owner == id => {
+            let result = outcome(id, scheduler.refresh(id).await?);
+            if let Some(mut error) = result.error {
+                if let Some(at) = result.retry_at {
+                    let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
+                    error.retry_after_seconds = Some((at as u64).saturating_sub(now.as_secs()));
+                }
+                return Err(error);
+            }
+            return Ok(Json(Subscription::Subscribed { id, created: false }));
+        }
+        Discovery::Existing { .. } => return Err(Code::Conflict.into()),
     };
     if !db
         .replace_url(id, found.config, *feed, scheduler.default_interval())
@@ -541,11 +555,25 @@ fn outcome(feed_id: i64, r: Refresh) -> RefreshResult {
     };
     result
 }
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+struct RefreshQuery {
+    // Part of a client's refresh-all, which must not probe gone feeds.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
+    batch: bool,
+}
 async fn refresh(
     Extension(scheduler): Extension<Scheduler>,
     Path(id): Path<i64>,
+    Query(query): Query<RefreshQuery>,
 ) -> Reply<RefreshResult> {
-    let r = scheduler.refresh(id).await?;
+    let r = if query.batch {
+        scheduler.refresh_in_batch(id).await?
+    } else {
+        scheduler.refresh(id).await?
+    };
     if matches!(r, Refresh::Skipped(Skip::Missing)) {
         return Err(Code::NotFound);
     }

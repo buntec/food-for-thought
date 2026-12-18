@@ -215,10 +215,15 @@ impl Storage {
             {
                 return Ok(false);
             }
-            tx.execute("UPDATE feeds SET url=? WHERE id=?", (&config.url, id))?;
+            let changed = tx.execute(
+                "UPDATE feeds SET url=?1 WHERE id=?2 AND url<>?1",
+                (&config.url, id),
+            )?;
             // The old address was wrong, not moved. Leave it and its aliases
             // free for another subscription. store_success records a new redirect.
-            tx.execute("DELETE FROM feed_urls WHERE feed_id=?", [id])?;
+            if changed > 0 {
+                tx.execute("DELETE FROM feed_urls WHERE feed_id=?", [id])?;
+            }
             let now = tx.query_row("SELECT unixepoch()", [], |row| row.get(0))?;
             super::store_success(&tx, id, result, now, default_interval)?;
             tx.commit()?;

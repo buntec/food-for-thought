@@ -117,7 +117,7 @@ Use `FeedConfig::builtin(url)` for source `feed` and JSON null. The CLI and API 
 
 ## Changing a feed's address (task 203)
 
-`discover_replacement` is discovery that treats the subscription's own current and former URLs as new, so they are fetched. Commit the result with `Storage::replace_url`. One transaction changes the URL and stores the fetch as a success, which clears errors, a gone mark and any retry deadline. Entries match as on any refresh, so existing articles and their state stay. A fetch of the old URL still in flight is discarded as Changed. Unlike a permanent redirect, this forgets former URLs in `feed_urls`, because the user said the address was wrong.
+`discover_replacement` is discovery that treats the subscription's former URLs as new, so they are fetched. Its current URL comes back as `Existing`. Pass that to `scheduler.refresh`, which holds the lock, respects Retry-After and keeps former URLs. Commit the result with `Storage::replace_url`. One transaction changes the URL and stores the fetch as a success, which clears errors, a gone mark and any retry deadline. Entries match as on any refresh, so existing articles and their state stay. A fetch of the old URL still in flight is discarded as Changed. Unlike a permanent redirect, this forgets former URLs in `feed_urls`, because the user said the address was wrong.
 
 `feeds::Problem` classifies the stored `last_error` text for clients. When changing the wording of a `FetchError`, update its prefixes too. A test covers them.
 
