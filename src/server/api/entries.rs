@@ -155,6 +155,34 @@ pub(super) async fn update(
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub(super) struct EntryLookup {
+    ids: Vec<i64>,
+}
+
+/// Current metadata for entries a client already shows. Missing IDs are gone.
+pub(super) async fn lookup(Extension(db): Db, Json(input): Json<EntryLookup>) -> Reply<Vec<Entry>> {
+    if input.ids.is_empty() || input.ids.len() > 1000 {
+        return Err(Code::InvalidRequest);
+    }
+    let ids = serde_json::json!(input.ids).to_string();
+    Ok(Json(
+        db.read(move |db| {
+            db.prepare(
+                "SELECT e.id,e.feed_id,e.title,e.url,e.author,e.published_at,e.updated_at,e.fetched_at,
+                        s.read_at IS NOT NULL,s.starred_at IS NOT NULL
+                 FROM entries e JOIN entry_state s ON s.entry_id=e.id
+                 WHERE e.id IN (SELECT value FROM json_each(?)) ORDER BY e.id DESC",
+            )?
+            .query_map([ids], entry)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .await?,
+    ))
+}
+
+#[derive(Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
 #[serde(deny_unknown_fields)]
 pub(super) struct MarkRead {

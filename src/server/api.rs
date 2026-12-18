@@ -33,6 +33,7 @@ pub(super) fn routes() -> Router {
         .route("/entries", get(entries::list))
         .route("/entries/{id}", get(article::detail))
         .route("/entries/state", patch(entries::update))
+        .route("/entries/lookup", post(entries::lookup))
         .route("/entries/mark-read", post(entries::mark_read))
         .fallback(|| async { Code::NotFound })
         .method_not_allowed_fallback(|| async { Code::MethodNotAllowed })

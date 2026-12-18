@@ -153,7 +153,10 @@ pub(super) async fn subscribe(
     );
     (
         [("x-accel-buffering", "no"), ("cache-control", "no-store")],
-        Sse::new(stream).keep_alive(KeepAlive::default()),
+        // A named event, as scripts cannot see the default comment. Its absence
+        // tells the reader that the connection died without an error.
+        Sse::new(stream)
+            .keep_alive(KeepAlive::new().event(Event::default().event("ping").data("1"))),
     )
 }
 
