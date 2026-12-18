@@ -1465,6 +1465,21 @@ mod subscriptions {
     }
 
     #[tokio::test]
+    async fn css_does_not_use_icon_title_as_feed_title() {
+        let tmp = tempfile::tempdir().unwrap();
+        const PAGE: &str =
+            r#"<svg><title>Menu icon</title></svg><article><a href="/story">Story</a></article>"#;
+        let site = serve_fixture(Router::new().route("/", get(|| async { PAGE }))).await;
+        let added = run(
+            tmp.path(),
+            &["add", &site, "--item", "article", "--link", "a"],
+            0,
+        )
+        .await;
+        assert_eq!(added["title"], Value::Null);
+    }
+
+    #[tokio::test]
     async fn css_preview_and_refresh_preserve_entries_on_layout_change() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();

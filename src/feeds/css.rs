@@ -130,7 +130,7 @@ impl Selectors {
             Document::parse_bounded(&body, response.url.clone(), deadline).map_err(Invalid)?;
         result.details = Some(FeedDetails {
             title: doc
-                .select(&scrape::selector("title").unwrap())
+                .select(&scrape::selector("head > title").unwrap())
                 .next()
                 .and_then(text),
             site_url: Some(response.url.into()),
