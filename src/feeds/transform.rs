@@ -7,15 +7,20 @@ use serde_json::Value;
 #[serde(deny_unknown_fields)]
 pub struct Transform {
     pub name: String,
-    #[serde(default = "empty_config")]
+    #[serde(default = "empty_config", deserialize_with = "parse_config")]
     pub config: Value,
+}
+
+fn parse_config<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Value, D::Error> {
+    let raw: &serde_json::value::RawValue = serde::Deserialize::deserialize(de)?;
+    PluginSource::parse_config(raw.get()).map_err(serde::de::Error::custom)
 }
 
 fn empty_config() -> Value {
     serde_json::json!({})
 }
 
-fn output(mut value: Value) -> Result<Option<(Entry, Vec<String>)>, String> {
+fn output(mut value: Value, previous: &Entry) -> Result<Option<(Entry, Vec<String>)>, String> {
     if value.is_null() {
         return Ok(None);
     }
@@ -34,7 +39,7 @@ fn output(mut value: Value) -> Result<Option<(Entry, Vec<String>)>, String> {
             .collect::<Result<_, _>>()?,
         _ => return Err("tags must be a dense array".into()),
     };
-    Ok(Some((plugin::entry(value)?, tags)))
+    Ok(Some((plugin::entry(value, Some(previous))?, tags)))
 }
 
 pub(super) struct Batch {
@@ -69,7 +74,10 @@ pub(super) async fn prepare(
         .read(move |conn| {
             let tx = conn.unchecked_transaction()?;
             let plan = identity::plan(&tx, feed.unwrap_or(0), &result.entries)?;
-            let chain = assignments(&tx, feed)?;
+            let mut chain = assignments(&tx, None)?;
+            if feed.is_some() {
+                chain.extend(assignments(&tx, feed)?);
+            }
             Ok((
                 Batch {
                     result,
@@ -87,13 +95,18 @@ pub(super) async fn prepare(
     let Some(source) = plugins else {
         return Err(StorageError::MissingRuntime);
     };
-    for item in &mut batch.plan.items {
+    let mut limited = std::collections::HashSet::new();
+    'entries: for item in &mut batch.plan.items {
         if !item.changed {
             continue;
         }
         let original = &mut batch.result.entries[item.index];
         let mut current = original.clone();
+        let mut contributions = Vec::new();
         for step in &chain {
+            if limited.contains(&step.name) {
+                continue 'entries;
+            }
             let mut config = step.config.clone();
             config["url"] = url.into();
             let mut input = serde_json::to_value(&current).expect("serializable entry");
@@ -104,38 +117,51 @@ pub(super) async fn prepare(
             }
             match source
                 .plugins
-                .transform(&source.host, &step.name, &config, &input, output)
+                .transform(&source.host, &step.name, &config, &input, |value| {
+                    output(value, &current)
+                })
                 .await
             {
                 Ok(Some((mut edited, tags))) => {
                     edited.source_id = original.source_id.clone();
                     current = edited;
                     for tag in tags {
-                        item.tags.push((tag, format!("transform:{}", step.name)));
+                        contributions.push((tag, format!("transform:{}", step.name)));
                     }
                 }
                 Ok(None) => {
                     item.drop_entry = true;
-                    break;
+                    continue 'entries;
                 }
                 Err(error) => {
+                    if error.rate_limit.is_some() {
+                        limited.insert(&step.name);
+                    }
                     let error = FetchError::Plugin(error);
                     let message = format!("entry {}: {error}", item.index + 1);
                     tracing::warn!(?feed, "{message}");
                     batch.warning.get_or_insert(message);
                     batch.retry = batch.retry.max(error.retry_after_seconds());
-                    item.tags.clear();
-                    current = original.clone();
-                    break;
+                    continue 'entries;
                 }
             }
         }
+        item.tags = contributions;
         *original = current;
     }
     Ok(batch)
 }
 
 impl Storage {
+    pub async fn transforms(&self, feed: Option<i64>) -> Result<Vec<Transform>, StorageError> {
+        self.read(move |db| {
+            let tx = db.unchecked_transaction()?;
+            check_feed(&tx, feed)?;
+            assignments(&tx, feed)
+        })
+        .await
+    }
+
     pub async fn set_transforms(
         &self,
         feed: Option<i64>,
@@ -143,9 +169,7 @@ impl Storage {
     ) -> Result<(), StorageError> {
         self.write(move |db| {
             let tx = db.transaction()?;
-            if let Some(id) = feed {
-                tx.query_row("SELECT id FROM feeds WHERE id=?", [id], |_| Ok(()))?;
-            }
+            check_feed(&tx, feed)?;
             tx.execute("DELETE FROM transforms WHERE feed_id IS ?", [feed])?;
             for (position, step) in steps.into_iter().enumerate() {
                 tx.execute(
@@ -159,8 +183,15 @@ impl Storage {
     }
 }
 
+fn check_feed(db: &rusqlite::Connection, feed: Option<i64>) -> rusqlite::Result<()> {
+    if let Some(id) = feed {
+        db.query_row("SELECT id FROM feeds WHERE id=?", [id], |_| Ok(()))?;
+    }
+    Ok(())
+}
+
 fn assignments(db: &rusqlite::Connection, feed: Option<i64>) -> rusqlite::Result<Vec<Transform>> {
-    db.prepare("SELECT name,config FROM transforms WHERE feed_id IS NULL OR feed_id=? ORDER BY feed_id NULLS FIRST,position")?
+    db.prepare("SELECT name,config FROM transforms WHERE feed_id IS ? ORDER BY position")?
         .query_map([feed], |row| {
             let config: String = row.get(1)?;
             Ok(Transform {

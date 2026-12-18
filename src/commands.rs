@@ -6,7 +6,7 @@ use fft_core::{
     },
     http::HttpClient,
     plugins::Plugins,
-    storage::Storage,
+    storage::{Storage, StorageError},
 };
 use reqwest::Url;
 use serde::Serialize;
@@ -32,7 +32,7 @@ pub enum Command {
         #[arg(long, requires = "plugin", value_name = "JSON")]
         config: Option<String>,
     },
-    /// Replace the ordered transform list for a feed or all feeds
+    /// Show or replace the ordered transform list for a feed or all feeds
     Transforms {
         #[arg(required_unless_present = "all", conflicts_with = "all")]
         id: Option<i64>,
@@ -40,7 +40,7 @@ pub enum Command {
         all: bool,
         /// Ordered array of plugin names and optional config objects
         #[arg(long, value_name = "JSON")]
-        set: String,
+        set: Option<String>,
     },
     /// Import subscriptions from an OPML file without fetching them
     Import { file: std::path::PathBuf },
@@ -91,11 +91,29 @@ fn prompt(question: &str) -> Result<String> {
     Ok(answer.trim().into())
 }
 
+fn feed_error(id: Option<i64>, error: StorageError) -> CliError {
+    if let Some(id) = id
+        && matches!(
+            error,
+            StorageError::Sql(rusqlite::Error::QueryReturnedNoRows)
+        )
+    {
+        return CliError::Message(format!("unknown feed {id}"));
+    }
+    error.into()
+}
+
 impl Command {
     pub async fn run(self, db: Storage, json: bool, plugins: Plugins) -> Result<()> {
         let interactive = !json && io::stdin().is_terminal() && io::stderr().is_terminal();
         match self {
             Self::Transforms { id, set, .. } => {
+                let Some(set) = set else {
+                    let steps = db.transforms(id).await.map_err(|e| feed_error(id, e))?;
+                    return print_rows(json, &steps, |step| {
+                        format!("{}  {}", step.name, step.config)
+                    });
+                };
                 let steps: Vec<Transform> = serde_json::from_str(&set)
                     .map_err(|e| CliError::Message(format!("invalid transform list: {e}")))?;
                 for step in &steps {
@@ -117,7 +135,9 @@ impl Command {
                     })?;
                 }
                 let count = steps.len();
-                db.set_transforms(id, steps).await?;
+                db.set_transforms(id, steps)
+                    .await
+                    .map_err(|e| feed_error(id, e))?;
                 if json {
                     writeln!(io::stdout(), "{}", json!({"feed_id":id,"transforms":count}))?;
                 } else {
@@ -220,12 +240,7 @@ impl Command {
                 added(&db, id, created, json).await
             }
             Self::Remove { id, yes } => {
-                let feed = match db.feed(id).await {
-                    Err(fft_core::storage::StorageError::Sql(
-                        rusqlite::Error::QueryReturnedNoRows,
-                    )) => return Err(CliError::Message(format!("unknown feed {id}"))),
-                    result => result?,
-                };
+                let feed = db.feed(id).await.map_err(|e| feed_error(Some(id), e))?;
                 if !yes {
                     if !interactive {
                         return Err(CliError::Message("confirm removal with --yes".into()));

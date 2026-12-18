@@ -781,6 +781,254 @@ mod subscriptions {
     const JSON: &str = r#"{"version":"https://jsonfeed.org/version/1","title":"Notes","items":[{"id":"1","title":"Note","content_text":"Hello","date_published":"2025-01-01T00:00:00Z"}]}"#;
 
     #[tokio::test]
+    async fn transforms_preserve_builtin_fields_outside_the_source_schema() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let dir = root.join("config/plugins");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("tag.lua"),
+            r#"return {api_version=1,name="tag",hosts={},
+          transform=function(ctx,e) e.tags={"seen"} return e end}"#,
+        )
+        .unwrap();
+        const UNUSUAL_RSS: &str = r#"<rss version="2.0"><channel><title>News</title>
+            <item><guid>a</guid><link>https://user@example.org/x</link></item>
+            <item><guid>b</guid><link>https://example.org/?q=a\b</link></item>
+            <item><guid>c</guid><enclosure url="https://example.org/clip" type="audio/mpeg" length="10"/></item>
+            </channel></rss>"#;
+        let site = serve_fixture(Router::new().route("/", get(|| async { UNUSUAL_RSS }))).await;
+        run(
+            root,
+            &["transforms", "--all", "--set", r#"[{"name":"tag"}]"#],
+            0,
+        )
+        .await;
+        run(root, &["add", &site], 0).await;
+        let db = fft_core::storage::Storage::open(root.join("data"))
+            .await
+            .unwrap();
+        assert_eq!(db.feed(1).await.unwrap().last_error, None);
+        let entries = db.entries(1).await.unwrap();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(
+            entries[0].url.as_deref(),
+            Some("https://user@example.org/x")
+        );
+        assert_eq!(
+            entries[1].url.as_deref(),
+            Some(r"https://example.org/?q=a\b")
+        );
+        let bare = &entries[2];
+        assert!(bare.url.is_none() && bare.title.is_none() && bare.content.is_none());
+        assert_eq!(
+            db.read(|db| db.query_row(
+                "SELECT count(*) FROM entry_tags WHERE origin='transform:tag'",
+                [],
+                |r| r.get::<_, i64>(0)
+            ))
+            .await
+            .unwrap(),
+            3
+        );
+    }
+
+    #[tokio::test]
+    async fn transforms_stop_calling_a_rate_limited_plugin_in_the_same_batch() {
+        use std::sync::atomic::AtomicUsize;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let dir = root.join("config/plugins");
+        std::fs::create_dir_all(&dir).unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let site = serve_fixture(Router::new().route("/", get(|| async { RSS })).route(
+            "/limited",
+            get(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                async { (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "7200")]) }
+            }),
+        ))
+        .await;
+        std::fs::write(
+            dir.join("edit.lua"),
+            r#"return {api_version=1,name="edit",hosts={},
+            transform=function(ctx,e) e.title="edited" e.tags={"partial"} return e end}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("limited.lua"),
+            r#"return {api_version=1,name="limited",hosts={"127.0.0.1"},
+            transform=function(ctx,e) ctx.http.get(ctx.config.url.."limited") return e end}"#,
+        )
+        .unwrap();
+        run(
+            root,
+            &[
+                "transforms",
+                "--all",
+                "--set",
+                r#"[{"name":"edit"},{"name":"limited"}]"#,
+            ],
+            0,
+        )
+        .await;
+        run(root, &["add", &site], 0).await;
+        let db = fft_core::storage::Storage::open(root.join("data"))
+            .await
+            .unwrap();
+        let feed = db.feed(1).await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(feed.last_error.unwrap().contains("429"));
+        assert!(feed.retry_after_until.unwrap() >= feed.last_success_at.unwrap() + 7200);
+        assert_eq!(feed.next_fetch_at, feed.retry_after_until);
+        let entries = db.entries(1).await.unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].title.as_deref(), Some("New"));
+        assert_eq!(entries[1].title.as_deref(), Some("Old"));
+        assert_eq!(
+            db.read(
+                |db| db.query_row("SELECT count(*) FROM entry_tags", [], |r| r
+                    .get::<_, i64>(0))
+            )
+            .await
+            .unwrap(),
+            0
+        );
+        db.write(|db| db.execute("UPDATE feeds SET retry_after_until=NULL", []))
+            .await
+            .unwrap();
+        run(root, &["refresh", "1"], 0).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn transforms_validate_and_round_trip_each_assignment_list() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let dir = root.join("config/plugins");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("same.lua"),
+            r#"return {api_version=1,name="same",hosts={},config={n="number"},
+            transform=function(ctx,e) return e end}"#,
+        )
+        .unwrap();
+        for args in [
+            vec!["transforms", "99"],
+            vec!["transforms", "99", "--set", "[]"],
+        ] {
+            assert_eq!(run(root, &args, 1).await["error"], "unknown feed 99");
+        }
+        let db = fft_core::storage::Storage::open(root.join("data"))
+            .await
+            .unwrap();
+        db.add_feed(
+            fft_core::feeds::FeedConfig::builtin("https://example.org/".into()),
+            None,
+        )
+        .await
+        .unwrap();
+        let set =
+            async |text: &str, code| run(root, &["transforms", "--all", "--set", text], code).await;
+        set(
+            r#"[{"name":"same","config":{"n":3.0}},{"name":"same","config":{"n":2}}]"#,
+            0,
+        )
+        .await;
+        for bad in [
+            r#"[{"name":"same","config":{"n":"bad","n":2}}]"#,
+            r#"[{"name":"same","config":{"n":1,"\u006e":2}}]"#,
+            r#"[{"name":"other","name":"same","config":{"n":2}}]"#,
+            r#"[{"name":"same","config":{},"config":{"n":2}}]"#,
+        ] {
+            let error = set(bad, 1).await;
+            assert!(
+                error["error"].as_str().unwrap().contains("duplicate"),
+                "{error}"
+            );
+        }
+        let list = run(root, &["transforms", "--all"], 0).await;
+        assert_eq!(
+            list,
+            json!([{"name":"same","config":{"n":3}},{"name":"same","config":{"n":2}}])
+        );
+        assert_eq!(run(root, &["transforms", "1"], 0).await, json!([]));
+        run(root, &["transforms", "1", "--set", &list.to_string()], 0).await;
+        assert_eq!(run(root, &["transforms", "1"], 0).await, list);
+    }
+
+    #[tokio::test]
+    async fn transforms_seed_legacy_hashes_without_backfill() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let dir = root.join("config/plugins");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("tag.lua"),
+            r#"return {api_version=1,name="tag",hosts={},
+            transform=function(ctx,e) e.title="edited" e.tags={"seen"} return e end}"#,
+        )
+        .unwrap();
+        let changed = Arc::new(AtomicBool::new(false));
+        let publisher = changed.clone();
+        let site = serve_fixture(Router::new().route(
+            "/",
+            get(move || {
+                let title = if publisher.load(Ordering::SeqCst) {
+                    "new"
+                } else {
+                    "old"
+                };
+                async move {
+                    format!(
+                        r#"<rss version="2.0"><channel><title>News</title>
+              <item><guid>story</guid><title>{title}</title></item></channel></rss>"#
+                    )
+                }
+            }),
+        ))
+        .await;
+        run(root, &["add", &site], 0).await;
+        let db = fft_core::storage::Storage::open(root.join("data"))
+            .await
+            .unwrap();
+        let saved = db.entries(1).await.unwrap();
+        assert_eq!(
+            db.write(|db| db.execute("UPDATE entry_identities SET publisher_hash=NULL", []))
+                .await
+                .unwrap(),
+            1
+        );
+        run(
+            root,
+            &["transforms", "1", "--set", r#"[{"name":"tag"}]"#],
+            0,
+        )
+        .await;
+        let observed = || {
+            db.read(|db| {
+                db.query_row(
+                    "SELECT length(publisher_hash), (SELECT count(*) FROM entry_tags)
+                 FROM entry_identities",
+                    [],
+                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+                )
+            })
+        };
+        run(root, &["refresh", "1"], 0).await;
+        assert_eq!(db.entries(1).await.unwrap(), saved);
+        assert_eq!(observed().await.unwrap(), (32, 0));
+        changed.store(true, Ordering::SeqCst);
+        run(root, &["refresh", "1"], 0).await;
+        let entries = db.entries(1).await.unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, saved[0].id);
+        assert_eq!(entries[0].title.as_deref(), Some("edited"));
+        assert_eq!(observed().await.unwrap(), (32, 1));
+    }
+
+    #[tokio::test]
     async fn global_transforms_run_first_and_starred_articles_survive_drops() {
         use fft_core::storage::Storage;
         use std::{fs, sync::atomic::AtomicUsize};

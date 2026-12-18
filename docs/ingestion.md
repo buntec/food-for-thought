@@ -129,7 +129,9 @@ Use title then text for names. An outline with children and a missing or blank U
 
 Use `fft transforms --all --set '[{"name":"clean"}]'` for the global list and
 `fft transforms 12 --set '[{"name":"label","config":{"topic":"news"}}]'` for
-feed 12. Each command replaces one list. Both default to empty. Global transforms
+feed 12. Omit `--set` and its argument to inspect just the selected list.
+Add `--json` to reuse the result with `--set`. Repeated fields in an assignment
+or its options are errors. Each command with `--set` replaces one list. Both default to empty. Global transforms
 run first, including on initial subscription. A drop leaves a tombstone unless
 the item is starred at commit time. In that case keep its payload, tags and
 reader state and remember the publisher fingerprint to skip repeat processing.
@@ -141,6 +143,9 @@ Return a complete entry, optionally with `tags = {"news", "local"}`, or return n
 to stop processing and drop it. Each hook sees the previous hook's edited fields
 with the original publisher ID. Tags are separate contributions from each hook.
 Use dense arrays of nonblank strings. Names are trimmed and case sensitive.
+Unchanged fields pass through verbatim, including built-in feed values outside
+the source plugin schema. Edits follow the source field rules. Keep at least
+one of url, title or content if the incoming entry had any of them.
 
 The scheduler holds the feed lock during processing. A short read transaction
 matches the whole publisher response and snapshots assignments. The worker runs
@@ -154,6 +159,13 @@ If a hook fails or returns invalid data, discard the chain's edits and tags for
 that item and store the publisher version. Other items continue. The feed keeps
 the first diagnostic in last_error until the next successful refresh and honors
 the longest failed hook Retry-After. The source fetch still succeeds.
+
+After a failed invocation reports a rate limit, fft skips that plugin by name
+for the rest of this fetch. Earlier hooks may still drop entries. For items
+that reach the skipped plugin, fft discards partial edits and tags just as it
+does for the failed item. Both failed and skipped items stay as published until
+the publisher changes them. The retry deadline delays future fetches and
+does not trigger a backfill.
 
 E32 should use `tags(id,name)` and `entry_tags(entry_id,tag_id,origin)`.
 Manual assignments default to `manual`. Each plugin contributes as
