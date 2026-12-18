@@ -153,7 +153,10 @@ pub(super) async fn subscribe(
     );
     (
         [("x-accel-buffering", "no"), ("cache-control", "no-store")],
-        Sse::new(stream).keep_alive(KeepAlive::default()),
+        // A named event, as scripts cannot see the default comment. Its absence
+        // tells the reader that the connection died without an error.
+        Sse::new(stream)
+            .keep_alive(KeepAlive::new().event(Event::default().event("ping").data("1"))),
     )
 }
 
@@ -190,6 +193,12 @@ mod tests {
             body.next().await.unwrap().unwrap(),
             "data: {\"type\":\"feeds\"}\n\n"
         );
+        tokio::time::pause();
+        assert_eq!(
+            body.next().await.unwrap().unwrap(),
+            "event: ping\ndata: 1\n\n"
+        );
+        tokio::time::resume();
         stop.send(()).unwrap();
         assert!(body.next().await.is_none());
     }

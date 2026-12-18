@@ -23,7 +23,7 @@ export const shortcuts = [
   { action: 'original', group: 'Entry', label: 'Open original in a new tab', keys: ['v'] },
   { action: 'markAll', group: 'Lists', label: 'Mark all read', keys: ['shift+a'] },
   { action: 'refresh', group: 'Lists', label: 'Refresh feeds in this list', keys: ['r'] },
-  { action: 'showNew', group: 'Lists', label: 'Show new articles after a refresh', keys: ['.'] },
+  { action: 'showNew', group: 'Lists', label: 'Show new entries', keys: ['.'] },
   { action: 'nextList', group: 'Lists', label: 'Next feed or folder', keys: ['shift+n'], repeats: true },
   { action: 'previousList', group: 'Lists', label: 'Previous feed or folder', keys: ['shift+p'], repeats: true },
   { action: 'unread', group: 'Lists', label: 'Show unread', keys: ['g u'] },

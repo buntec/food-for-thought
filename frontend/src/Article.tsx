@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useRef, type Ref } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState, type Ref } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { HStack, Layout, LayoutContent, LayoutHeader, VStack } from '@astryxdesign/core/Layout'
 import { EmptyState } from '@astryxdesign/core/EmptyState'
@@ -58,6 +58,9 @@ export function Article({ id, reading, scroller }: {
     gcTime: 0,
     queryFn: ({ signal }) => api<EntryDetail>('entries/' + id, { signal }),
   })
+  // An edit by the publisher must not replace the text under the reader.
+  const [shown, setShown] = useState<EntryDetail>()
+  if (!shown && detail.data) setShown(detail.data)
   const opened = useRef(false)
   const entry = detail.data && reading.project(detail.data.entry)
   const { mutate } = reading
@@ -76,6 +79,9 @@ export function Article({ id, reading, scroller }: {
   </VStack>
 
   const original = originalUrl(entry)
+  const { content_html, entry: { title, author } } = shown ?? detail.data!
+  const edited = content_html !== detail.data!.content_html || title !== entry.title || author !== entry.author
+
   return <Layout contentWidth={640} header={
     <LayoutHeader hasDivider padding={4}>
       <HStack gap={2} wrap="wrap">
@@ -85,15 +91,16 @@ export function Article({ id, reading, scroller }: {
           onClick={() => mutate({ entry, patch: { starred: !entry.starred } })} />
         {original &&
           <Button variant="ghost" href={original} target="_blank" rel="noopener noreferrer" label="Open original ↗" />}
+        {edited && <Button variant="ghost" label="Show updated article" onClick={() => setShown(detail.data)} />}
       </HStack>
     </LayoutHeader>
   }>
     <LayoutContent ref={scroller} tabIndex={-1} isScrollable padding={6}>
       <VStack gap={4}>
-        <Heading level={1} wordBreak="break-word">{entry.title || 'Untitled'}</Heading>
-        <Text color="secondary" wordBreak="break-word">{[entry.author, date(entry)].filter(Boolean).join(' · ')}</Text>
-        {detail.data?.content_html
-          ? <Body html={detail.data.content_html} />
+        <Heading level={1} wordBreak="break-word">{title || 'Untitled'}</Heading>
+        <Text color="secondary" wordBreak="break-word">{[author, date(entry)].filter(Boolean).join(' · ')}</Text>
+        {content_html
+          ? <Body html={content_html} />
           : <Text>No article text available.</Text>}
       </VStack>
     </LayoutContent>

@@ -27,6 +27,7 @@ fn bindings() -> String {
         article::EntryDetail,
         StateChange,
         Updated,
+        EntryLookup,
         MarkRead,
         crate::server::events::LibraryEvent
     );
@@ -167,6 +168,18 @@ async fn pages_and_bulk_state_survive_concurrent_ingestion() {
         "entries?starred=true&unread=true&folder_id=1&feed_id=1",
     )
     .await;
+    let current = request(
+        &app,
+        "POST",
+        "entries/lookup",
+        json!({"ids":[1,999,2]}),
+        200,
+    )
+    .await;
+    assert_eq!(current.as_array().unwrap().len(), 2);
+    assert_eq!(current[0]["id"], 2);
+    assert_eq!(current[0]["read"], true);
+    assert_eq!(current[1], filtered["entries"][0]);
     assert_eq!(filtered["entries"].as_array().unwrap().len(), 1);
     assert_eq!(filtered["entries"][0]["id"], 1);
     assert_eq!(read(&app, "folders").await[0]["unread"], 3);
@@ -216,6 +229,8 @@ async fn invalid_requests_return_codes() {
         ("GET", "entries?starred=1", json!(null), 400),
         ("GET", "entries?bad=1", json!(null), 400),
         ("POST", "entries/mark-read", json!({}), 422),
+        ("POST", "entries/lookup", json!({"ids":[]}), 400),
+        ("POST", "entries/lookup", json!({"ids":vec![1; 1001]}), 400),
         (
             "POST",
             "entries/mark-read",

@@ -15,13 +15,27 @@ type Handler = (body: never, route: Route) => unknown
 /** Serves a small library. Handlers are keyed by method and path and can change it. */
 async function open(page: Page, feeds: Feed[], handlers: Record<string, Handler> = {}, path = '/') {
   const library = { feeds, folders: [{ id: 5, name: 'Science', unread: 0 }] as Folder[], requests: [] as [string, unknown][] }
-  const entry = (feed: Feed, id: number) => ({ id, title: `${feed.title} story ${id}`, feed_id: feed.id,
-    read: false, starred: false, fetched_at: 1700000000, url: null })
+  // Like the server, number entries as they arrive and not by feed.
+  const ids = new Map<string, number>()
+  const entry = (feed: Feed, number: number) => {
+    const title = `${feed.title} story ${number}`
+    if (!ids.has(title)) ids.set(title, ids.size + 1)
+    return { id: ids.get(title)!, title, feed_id: feed.id, read: false, starred: false, fetched_at: 1700000000, url: null }
+  }
   const stories = new Map(feeds.map(feed => [feed.id, feed.unread]))
   await page.route('**/api/**', async route => {
     const request = route.request()
     const { pathname, searchParams } = new URL(request.url())
     const key = request.method() + ' ' + pathname.slice(5)
+    const entries = () => library.feeds.flatMap(feed =>
+      Array.from({ length: stories.get(feed.id) ?? feed.unread }, (_, i) => entry(feed, feed.id * 10 + i)))
+      .sort((a, b) => b.id - a.id)
+    // Live updates send one reload and then stay silent.
+    if (key === 'GET events') return route.fulfill({ contentType: 'text/event-stream', body: 'retry: 600000\ndata: {"type":"reload"}\n\n' })
+    if (key === 'POST entries/lookup') {
+      const wanted = request.postDataJSON().ids as number[]
+      return route.fulfill({ json: entries().filter(e => wanted.includes(e.id)) })
+    }
     if (request.method() !== 'GET') library.requests.push([key + (searchParams.get('batch') ? ' batch' : ''), request.postDataJSON()])
     const handler = handlers[key]
     if (handler) {
@@ -36,9 +50,9 @@ async function open(page: Page, feeds: Feed[], handlers: Record<string, Handler>
       case 'GET folders': return route.fulfill({ json: library.folders })
       case 'GET entries': {
         const id = Number(searchParams.get('feed_id'))
-        return route.fulfill({ json: { snapshot: 9, next_before: null, entries: library.feeds
-          .filter(feed => !id || feed.id === id)
-          .flatMap(feed => Array.from({ length: stories.get(feed.id) ?? feed.unread }, (_, i) => entry(feed, feed.id * 10 + i))) } })
+        const snapshot = Number(searchParams.get('snapshot') ?? Math.max(0, ...entries().map(e => e.id)))
+        return route.fulfill({ json: { snapshot, next_before: null,
+          entries: entries().filter(e => (!id || e.feed_id === id) && e.id <= snapshot) } })
       }
       default: return route.fulfill({ status: 404, json: error('not_found') })
     }
@@ -266,8 +280,11 @@ test('refreshes all feeds with progress and offers new articles', async ({ page 
   await expect(page.getByText('2 new articles. 1 feed couldn’t be refreshed.')).toBeVisible()
   // The list stays put until the user asks for the new articles.
   await expect(page.getByText('Feed 1 story 11')).toHaveCount(0)
-  await button(page, 'Show').click()
+  // This list has them all, so the notice beside its tabs is the only offer.
+  await expect(button(page, 'Show')).toHaveCount(0)
+  await button(page, '2 new entries').click()
   await expect(page.getByText('Feed 1 story 11')).toBeVisible()
+  await expect(page.getByText('2 new articles. 1 feed couldn’t be refreshed.')).toHaveCount(0)
   expect(library.requests).toHaveLength(5)
   // The server decides under its lock which feeds to leave alone.
   expect(library.requests.every(([key]) => key.endsWith(' batch'))).toBe(true)
@@ -319,7 +336,7 @@ test('Show opens a list that has the new articles', async ({ page }) => {
   await expect(page.getByText('Journal story 11')).toBeVisible()
   await button(page, 'All').click()
   await act(page, 'Journal', 'Refresh')
-  await button(page, 'Show').click()
+  await button(page, '1 new entry').click()
   await expect(page.getByText('Journal story 12')).toBeVisible()
   await expect(page).toHaveURL(/#library\/all$/)
 })
@@ -357,8 +374,8 @@ test('a lost connection waits for running refreshes and keeps their results', as
   const gate = new Promise<void>(resolve => { release = resolve })
   const feeds = [1, 2, 3, 4, 5].map(id => ({ ...journal, id, title: 'Feed ' + id }))
   const ok = (id: number, added: number) => ({ feed_id: id, added, error: null, retry_at: null })
-  const { library } = await open(page, feeds, {
-    'POST feeds/1/refresh': async () => { await gate; return ok(1, 2) },
+  const { library, stories } = await open(page, feeds, {
+    'POST feeds/1/refresh': async () => { await gate; stories.set(1, 3); return ok(1, 2) },
     'POST feeds/2/refresh': async () => { await gate; return ok(2, 0) },
   })
   await page.route('**/feeds/3/refresh*', route => route.abort())
@@ -369,7 +386,7 @@ test('a lost connection waits for running refreshes and keeps their results', as
   await expect(page.getByText('0 of 5')).toBeVisible()
   release()
   await expect(page.getByText(/^2 new articles, but not all feeds were refreshed\. Couldn’t reach fft/)).toBeVisible()
-  await expect(button(page, 'Show')).toBeVisible()
+  await expect(button(page, '2 new entries')).toBeVisible()
   // Feeds 4 and 5 never started.
   expect(library.requests).toHaveLength(2)
 })
@@ -403,7 +420,27 @@ test('Show ignores a feed removed after the refresh', async ({ page }) => {
   await act(page, 'Journal', 'Remove…')
   await button(page, 'Remove').click()
   await expect(page.getByRole('alertdialog')).toHaveCount(0)
-  await button(page, 'Show').click()
-  await expect(page.getByText('Other story 20')).toBeVisible()
   await expect(page).toHaveURL(/#library\/unread$/)
+  await expect(page.getByText('Other story 20')).toBeVisible()
+  await expect(button(page, 'Show')).toHaveCount(0)
+})
+
+test('moving a feed out of an open folder keeps the other rows in place', async ({ page }) => {
+  const feeds = [{ ...journal, folder_id: 5 }, { ...journal, id: 2, title: 'Other', folder_id: 5 }]
+  const { library, stories } = await open(page, feeds, {
+    'PUT feeds/1': (settings: object) => {
+      library.feeds = [{ ...library.feeds[0], ...settings }, library.feeds[1]]
+      stories.set(2, 2)
+    },
+  }, '/#folder-5/all')
+  await expect(page.getByText('Journal story 10')).toBeVisible()
+  await act(page, 'Journal', 'Edit…')
+  await page.getByRole('dialog').getByRole('combobox', { name: 'Folder' }).click()
+  await page.getByRole('option', { name: 'No folder' }).click()
+  await button(page, 'Save').click()
+  await expect(page.getByText('Journal story 10')).toHaveCount(0)
+  await expect(page.getByText('Other story 20')).toBeVisible()
+  // An article that arrived meanwhile is offered and not added.
+  await expect(button(page, '1 new entry')).toBeVisible()
+  await expect(page.getByText('Other story 21')).toHaveCount(0)
 })

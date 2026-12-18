@@ -114,6 +114,10 @@ preserved. One transaction updates the surviving entries and skips missing IDs.
 The updated count includes each distinct existing ID once, even if it already
 had the requested state. An entirely stale selection returns zero.
 
+POST /entries/lookup takes EntryLookup with 1–1000 IDs and returns their current
+Entry metadata by descending ID. It omits missing IDs. Use it to refresh rows
+that may no longer match the list's filter.
+
 POST /entries/mark-read takes MarkRead. Pass the original snapshot and repeat
 any feed_id, folder_id and starred constraints in the JSON body. Query parameters
 and explicit null filters are rejected. Omitting those filters marks the
@@ -180,6 +184,10 @@ with new events. There is no replay or Last-Event-ID requirement. Progress
 is advisory and can start or finish while disconnected. Counts cover changes
 across the library between samples. They can include work unrelated to the
 current request. Use the HTTP response for a particular batch.
+
+An idle stream carries a named `ping` event every 15 seconds. It does not reach
+`onmessage`. Replace the stream after about 40 seconds without any event, since
+a connection lost to sleep or a network change may never report an error.
 
 The usual listener rules apply. Password streams recheck the session before
 sending updates and every second while idle. Disable response buffering on

@@ -24,6 +24,8 @@ test.each([
   ['offline', 'Unable to open the reader. Reload to try again.'],
 ] as const)('Reader handles health response %s', async (status, text) => {
   const request = mockFetch(status)
+  // jsdom has no event streams.
+  vi.stubGlobal('EventSource', class extends EventTarget { close() {} })
   render(<Reader />)
   await screen.findAllByText(text)
   expect(request).toHaveBeenCalledWith('/api/health', expect.anything())

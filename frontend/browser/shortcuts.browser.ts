@@ -23,10 +23,13 @@ test.beforeEach(async ({ page }) => {
       ]; break
       case '/api/folders': json = [{ id: 2, name: 'Science', unread }]; break
       case '/api/entries': {
+        const snapshot = Number(params.get('snapshot') ?? entries[0].id)
         const before = Number(params.get('before') ?? Infinity)
-        const items = entries.filter(e => e.id < before && !(params.has('unread') && e.read)
-          && (!params.has('starred') || e.starred)).slice(0, 50)
-        json = { entries: items, snapshot: 80, next_before: items.length === 50 ? items.at(-1)?.id : null }
+        const limit = Number(params.get('limit') ?? 50)
+        const found = entries.filter(e => e.id <= snapshot && e.id < before && !(params.has('unread') && e.read)
+          && (!params.has('starred') || e.starred))
+        const items = found.slice(0, limit)
+        json = { entries: items, snapshot, next_before: found.length > limit ? items.at(-1)?.id : null }
         break
       }
       case '/api/entries/state': {
@@ -35,6 +38,15 @@ test.beforeEach(async ({ page }) => {
         json = { updated: 1 }
         break
       }
+      case '/api/entries/lookup': {
+        const { ids } = req.postDataJSON()
+        json = entries.filter(e => ids.includes(e.id))
+        break
+      }
+      // One stream, with no reconnect during the test.
+      case '/api/events':
+        await route.fulfill({ contentType: 'text/event-stream', body: 'retry: 600000\ndata: {"type":"reload"}\n\n' })
+        return
       case '/api/entries/mark-read':
         entries.forEach(e => { e.read = true })
         json = { updated: unread }
@@ -55,6 +67,7 @@ test.beforeEach(async ({ page }) => {
   })
   await page.goto('/')
   await row(page, 80).waitFor()
+  await page.getByRole('link', { name: /^Journal/ }).waitFor()
 })
 
 test('j and k open entries while focus follows, across pages and Back', async ({ page }) => {
@@ -169,6 +182,7 @@ test('r refreshes the feeds in this list, and . shows what is new', async ({ pag
   await page.keyboard.press('r')
   await expect(page.getByText('1 new article. 1 feed couldn’t be refreshed.')).toBeVisible()
   expect(paths.sort()).toEqual(['feeds/1/refresh?batch=true', 'feeds/3/refresh?batch=true'])
+  await expect(button(page, '1 new entry')).toBeVisible()
   await expect(row(page, 81)).toHaveCount(0)
   await page.keyboard.press('n')
   await page.keyboard.press('.')
@@ -176,6 +190,20 @@ test('r refreshes the feeds in this list, and . shows what is new', async ({ pag
   await expect(button(page, 'Unread')).toBeFocused()
   await page.keyboard.press('Space')
   await expect(page).toHaveURL(/#library\/unread\/81$/)
+})
+
+test('. opens the list that has what is new', async ({ page }) => {
+  await page.keyboard.press('r')
+  await expect(page.getByText('1 new article. 1 feed couldn’t be refreshed.')).toBeVisible()
+  await page.getByRole('link', { name: /^Notes/ }).click()
+  await page.keyboard.press('g')
+  await page.keyboard.press('s')
+  await expect(page.getByRole('heading', { name: 'No starred entries' })).toBeVisible()
+  await expect(button(page, 'Show')).toBeVisible()
+  await page.keyboard.press('.')
+  await expect(page).toHaveURL(/#feed-1\/unread$/)
+  await expect(row(page, 81)).toBeVisible()
+  await expect(button(page, 'Unread')).toBeFocused()
 })
 
 test('r in a folder or feed leaves out the others', async ({ page }) => {
@@ -333,6 +361,8 @@ test('a step waiting for a page ends on navigation or failure', async ({ page })
   await page.goto('/#library/all/10')
   await read
   await page.reload()
+  // The live updates on connecting would clear the error of a failed page.
+  await page.waitForLoadState('networkidle')
   await row(page, 80).waitFor()
   await expect(button(page, 'Mark unread')).toBeVisible()
   await page.keyboard.press('k')
