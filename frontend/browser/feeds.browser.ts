@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
+import { closeFeeds, openFeeds } from './layout'
 import type { ApiError, Feed, Folder, RefreshResult, Subscription } from '../src/api.generated'
 
 const error = (code: ApiError['code'], problem: ApiError['problem'] = null): ApiError =>
@@ -62,8 +63,14 @@ async function open(page: Page, feeds: Feed[], handlers: Record<string, Handler>
 }
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
+/** Clicks a button above the feeds. */
+async function press(page: Page, name: string) {
+  await openFeeds(page)
+  await button(page, name).click()
+}
 const address = (page: Page) => page.getByLabel('Website or feed address')
 async function act(page: Page, feed: string, action: string) {
+  await openFeeds(page)
   await button(page, 'Actions for ' + feed).click()
   await page.getByRole('menuitem', { name: action }).click()
 }
@@ -112,7 +119,7 @@ test('adds a feed to a new folder, created only once the feed is found', async (
     },
     'PUT feeds/3': (settings: object) => { library.feeds = [journal, { ...library.feeds[1], ...settings }] },
   })
-  await button(page, 'Add feed').click()
+  await press(page, 'Add feed')
   const dialog = page.getByRole('dialog', { name: 'Add a feed' })
   await expect(address(page)).toBeFocused()
   await dialog.getByRole('combobox', { name: 'Folder' }).click()
@@ -139,7 +146,7 @@ test('says when a feed is already followed', async ({ page }) => {
   const { library } = await open(page, [journal], {
     'POST feeds': () => ({ kind: 'subscribed', id: 1, created: false }),
   })
-  await button(page, 'Add feed').click()
+  await press(page, 'Add feed')
   await page.getByRole('combobox', { name: 'Folder' }).click()
   await page.getByRole('option', { name: 'Science' }).click()
   await address(page).fill('journal.test/feed')
@@ -157,16 +164,16 @@ test('closing the dialog abandons a slow search', async ({ page }) => {
   await open(page, [journal], {
     'POST feeds': async () => { await gate; return { kind: 'subscribed', id: 1, created: false } },
   })
-  await button(page, 'Add feed').click()
+  await press(page, 'Add feed')
   await address(page).fill('slow.test')
   const aborted = page.waitForEvent('requestfailed')
   await address(page).press('Enter')
   await page.keyboard.press('Escape')
   await aborted
-  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.getByRole('dialog', { name: 'Add a feed' })).toHaveCount(0)
   await expect(button(page, 'Add feed')).toBeFocused()
   answer()
-  await button(page, 'Add feed').click()
+  await press(page, 'Add feed')
   await expect(address(page)).toHaveValue('')
   await expect(page).not.toHaveURL(/#feed/)
 })
@@ -201,8 +208,9 @@ test('edits title, folder and interval', async ({ page }) => {
 })
 
 test('removes a feed only after confirmation', async ({ page }) => {
-  const { library } = await open(page, [journal, { ...journal, id: 4, title: 'Other' }], {
+  const { library } = await open(page, [journal, { ...journal, id: 4, title: 'Other' }, { ...journal, id: 5, title: 'Third' }], {
     'DELETE feeds/1': () => { library.feeds = library.feeds.filter(feed => feed.id !== 1) },
+    'DELETE feeds/5': () => { library.feeds = library.feeds.filter(feed => feed.id !== 5) },
   }, '/#feed-1/all')
   await act(page, 'Journal', 'Remove…')
   const dialog = page.getByRole('alertdialog', { name: 'Remove Journal?' })
@@ -216,6 +224,12 @@ test('removes a feed only after confirmation', async ({ page }) => {
   await expect(page).toHaveURL(/#library\/unread$/)
   await expect(page.getByText('Other story 40')).toBeVisible()
   await expect(page.getByText('Journal')).toHaveCount(0)
+  // The menu that opened the dialog has gone.
+  await expect(page.locator(':focus')).toBeVisible()
+  await act(page, 'Third', 'Remove…')
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click()
+  await expect(page.getByText('Third')).toHaveCount(0)
+  await expect(page.locator(':focus')).toBeVisible()
 })
 
 test('explains a failing feed and lets the user retry, fix or remove it', async ({ page }) => {
@@ -228,14 +242,25 @@ test('explains a failing feed and lets the user retry, fix or remove it', async 
     },
     'DELETE feeds/2': () => undefined,
   })
+  await openFeeds(page)
   await page.getByRole('link', { name: /^Broken/ }).click()
+  await closeFeeds(page)
+  await button(page, 'There’s nothing at this address').click()
+  await expect(page.getByRole('dialog', { name: 'There’s nothing at this address' })).toContainText('Check it for typos.')
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await openFeeds(page)
+  await expect(page.getByRole('link', { name: 'Broken Has a problem 0 unread' })).toBeVisible()
   const problem = page.getByRole('region', { name: 'Problem with Broken' })
-  await expect(problem).toContainText('There’s nothing at this address')
   await page.getByRole('link', { name: /^Feeds with problems/ }).click()
   await expect(problem).toContainText('Broken: There’s nothing at this address')
   await expect(page.getByRole('region', { name: /^Problem/ })).toHaveCount(1)
+  await closeFeeds(page)
   await problem.getByRole('button', { name: 'Retry' }).click()
-  await expect(page.getByText('Couldn’t refresh Broken.')).toBeVisible()
+  await openFeeds(page)
+  // The message is also announced, as it would be hidden while the drawer is closed.
+  await expect(page.getByText('Couldn’t refresh Broken.').first()).toBeVisible()
+  await closeFeeds(page)
   await problem.getByRole('button', { name: 'Remove feed' }).click()
   await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click()
   await problem.getByRole('button', { name: 'Change address' }).click()
@@ -246,6 +271,7 @@ test('explains a failing feed and lets the user retry, fix or remove it', async 
   await address(page).fill('broken.test')
   await address(page).press('Enter')
   await expect(page.getByRole('heading', { name: 'All feeds are working' })).toBeVisible()
+  await openFeeds(page)
   await expect(page.getByText('Couldn’t refresh Broken.')).toHaveCount(0)
   await expect(page.getByRole('link', { name: /^Feeds with problems/ })).toHaveCount(0)
   expect(library.requests.map(([key]) => key)).toEqual(['POST feeds/2/refresh', 'PUT feeds/2/url', 'PUT feeds/2/url'])
@@ -273,7 +299,7 @@ test('refreshes all feeds with progress and offers new articles', async ({ page 
     ...refresh(5, { error: error('gone') }),
   })
   await expect(page.getByText('Feed 1 story 10')).toBeVisible()
-  await button(page, 'Refresh all').click()
+  await press(page, 'Refresh all')
   await expect(page.getByText('4 of 5')).toBeVisible()
   await expect(button(page, 'Refresh all')).toBeDisabled()
   release()
@@ -282,6 +308,7 @@ test('refreshes all feeds with progress and offers new articles', async ({ page 
   await expect(page.getByText('Feed 1 story 11')).toHaveCount(0)
   // This list has them all, so the notice beside its tabs is the only offer.
   await expect(button(page, 'Show')).toHaveCount(0)
+  await closeFeeds(page)
   await button(page, '2 new entries').click()
   await expect(page.getByText('Feed 1 story 11')).toBeVisible()
   await expect(page.getByText('2 new articles. 1 feed couldn’t be refreshed.')).toHaveCount(0)
@@ -310,7 +337,7 @@ test('counts a feed that turns out to be gone as a failure, alone and with other
   })
   await act(page, 'Journal', 'Refresh')
   await expect(page.getByText('Couldn’t refresh Journal.')).toBeVisible()
-  await button(page, 'Refresh all').click()
+  await press(page, 'Refresh all')
   await expect(page.getByText('No new articles. 1 feed couldn’t be refreshed.')).toBeVisible()
   expect(library.requests[0][0]).toBe('POST feeds/1/refresh')
 })
@@ -326,16 +353,19 @@ test('Show opens a list that has the new articles', async ({ page }) => {
   await button(page, 'Show').click()
   await expect(page).toHaveURL(/#feed-2\/unread$/)
   await expect(page.getByText('Other story 21')).toBeVisible()
+  await closeFeeds(page)
   await button(page, 'Starred').click()
   await act(page, 'Other', 'Refresh')
   await button(page, 'Show').click()
   await expect(page).toHaveURL(/#feed-2\/unread$/)
-  await button(page, 'Refresh all').click()
+  await press(page, 'Refresh all')
   await button(page, 'Show').click()
   await expect(page).toHaveURL(/#library\/unread$/)
   await expect(page.getByText('Journal story 11')).toBeVisible()
+  await closeFeeds(page)
   await button(page, 'All').click()
   await act(page, 'Journal', 'Refresh')
+  await closeFeeds(page)
   await button(page, '1 new entry').click()
   await expect(page.getByText('Journal story 12')).toBeVisible()
   await expect(page).toHaveURL(/#library\/all$/)
@@ -358,14 +388,14 @@ test('a list requested before a change cannot undo it', async ({ page }) => {
   })
   await page.reload()
   await expect.poll(() => delayed.some(route => route.request().url().endsWith('/feeds'))).toBe(true)
-  await button(page, 'Add feed').click()
+  await press(page, 'Add feed')
   await address(page).fill('journal.test')
   hold = false
   await address(page).press('Enter')
   await expect(page).toHaveURL(/#feed-3\/unread$/)
   // The abandoned requests answer last, with the library as it was.
   for (const route of delayed) await route.fulfill({ json: [] }).catch(() => {})
-  await expect(page.getByRole('link', { name: 'Journal 1', exact: true })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Journal 1 unread', exact: true })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Add your first feed' })).toHaveCount(0)
 })
 
@@ -380,7 +410,7 @@ test('a lost connection waits for running refreshes and keeps their results', as
   })
   await page.route('**/feeds/3/refresh*', route => route.abort())
   const lost = page.waitForEvent('requestfailed')
-  await button(page, 'Refresh all').click()
+  await press(page, 'Refresh all')
   await lost
   await expect(button(page, 'Refresh all')).toBeDisabled()
   await expect(page.getByText('0 of 5')).toBeVisible()
@@ -398,13 +428,13 @@ test('a failed change of address updates what the reader says about the feed', a
       return error('gone', 'gone')
     },
   }, '/#feed-2/all')
-  const problem = page.getByRole('region', { name: 'Problem with Broken' })
-  await expect(problem).toContainText('There’s nothing at this address')
-  await problem.getByRole('button', { name: 'Change address' }).click()
+  await button(page, 'There’s nothing at this address').click()
+  await button(page, 'Change address').click()
   await button(page, 'Find feed').click()
   await expect(page.getByRole('dialog').getByRole('alert')).toContainText('This feed was removed')
   await button(page, 'Cancel').click()
-  await expect(problem).toContainText('fft no longer checks this one')
+  await button(page, 'This feed was removed').click()
+  await expect(page.getByRole('dialog')).toContainText('fft no longer checks this one')
 })
 
 test('Show ignores a feed removed after the refresh', async ({ page }) => {

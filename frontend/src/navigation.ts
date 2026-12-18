@@ -1,0 +1,46 @@
+const route = /^#(library|feed-\d+|folder-\d+)\/(unread|all|starred)(?:\/(\d+))?$/
+
+/** The list and open article of an address. Anything else is the unread library. */
+export function parse(hash: string) {
+  const [, scope = 'library', filter = 'unread', id] = route.exec(hash) ?? []
+  return { scope, filter, id, url: '#' + scope + '/' + filter }
+}
+
+export const isList = (hash: string) => route.test(hash)
+
+export function subscribe(update: () => void) {
+  window.addEventListener('hashchange', update)
+  return () => window.removeEventListener('hashchange', update)
+}
+
+export function go(hash: string) {
+  location.hash = hash
+}
+
+/** Changes the address without adding a history entry. */
+export function replace(hash: string) {
+  history.replaceState(history.state, '', hash)
+  window.dispatchEvent(new HashChangeEvent('hashchange'))
+}
+
+// Each history entry remembers the address it was opened from. Entries already
+// visited have a state, so one without it is new and not reached by Back.
+if (!history.state) history.replaceState({}, '')
+window.addEventListener('hashchange', ({ oldURL, newURL }) => {
+  if (oldURL && newURL === location.href && !history.state) history.replaceState({ from: new URL(oldURL).hash }, '')
+})
+
+// Going back takes a moment. A second tap meanwhile would leave the list too.
+let isLeaving = false
+window.addEventListener('hashchange', () => { isLeaving = false })
+
+/** Leaves an article for its list, like the browser's Back if that's where it was opened. */
+export function closeArticle() {
+  if (isLeaving) return
+  const { url } = parse(location.hash)
+  const from: unknown = history.state?.from
+  if (typeof from === 'string' && (!from || isList(from)) && !parse(from).id && parse(from).url === url) {
+    isLeaving = true
+    history.back()
+  } else replace(url)
+}

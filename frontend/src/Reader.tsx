@@ -3,6 +3,8 @@ import { Theme } from '@astryxdesign/core/theme'
 import { defaultThemeSlug, themes } from './astryx-themes'
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { Center } from '@astryxdesign/core/Center'
+import { Button } from '@astryxdesign/core/Button'
+import { EmptyState } from '@astryxdesign/core/EmptyState'
 import { Text } from '@astryxdesign/core/Text'
 import { RequestError } from './reading'
 import { App } from './App'
@@ -20,6 +22,13 @@ export function Reader() {
       return 'system'
     }
   })
+  // The browser's bars follow the system. An override picks one of the two colors.
+  useEffect(() => {
+    for (const scheme of ['light', 'dark']) {
+      document.querySelector('meta[name="theme-color"][data-scheme="' + scheme + '"]')?.setAttribute('media',
+        mode === 'system' ? `(prefers-color-scheme: ${scheme})` : mode === scheme ? 'all' : 'not all')
+    }
+  }, [mode])
   function cycle() {
     const next = modes[(modes.indexOf(mode) + 1) % modes.length]
     setMode(next)
@@ -68,14 +77,18 @@ function Session({ mode, cycle }: { mode: string, cycle: () => void }) {
   </QueryClientProvider>
   if (status === 'login') {
     return (
-      <Suspense fallback={<Center height="100%"><Text>Loading sign-in…</Text></Center>}>
+      <Suspense fallback={<Center role="main" height="100dvh"><Text>Loading sign-in…</Text></Center>}>
         <SignIn onSignedIn={() => window.location.reload()} />
       </Suspense>
     )
   }
   return (
-    <Center height="100%">
-      <Text>{status === 'checking' ? 'Opening reader…' : 'Unable to open the reader. Reload to try again.'}</Text>
+    <Center role="main" height="100dvh" padding={6}>
+      {status === 'checking' ? <Text>Opening reader…</Text>
+        // An app on the home screen has no browser button to reload.
+        : <EmptyState role="alert" headingLevel={1} title="Unable to open the reader"
+          description="Check that fft is running and that you can reach it from here."
+          actions={<Button label="Try again" onClick={() => location.reload()} />} />}
     </Center>
   )
 }

@@ -8,14 +8,17 @@ Every food-for-thought epic holds a copy of this file. Epic E26 commits it to th
 - Rust backend; React/Vite frontend in TypeScript, fully embedded in the binary.
 
 ## Frontend
-- [Astryx](https://github.com/meta/astryx) for components, layout and theming, starting from its neutral theme. No other component library, Tailwind or hand-written stylesheets. `frontend/AGENTS.md` has the working rules.
+- [Astryx](https://github.com/meta/astryx) for components, layout and theming, with a theme of our own that extends its neutral one. No other component library, Tailwind or hand-written stylesheets. `frontend/AGENTS.md` has the working rules.
 - All `@astryxdesign/*` packages stay on the same exact version.
+- One layout for all sizes: sidebar, list and article from 1024 pixels, with the sidebar in a drawer below that, and one pane at a time below 768 pixels or on a phone held sideways. The address decides what is shown, so that the browser's Back always works.
+- Every feature must work by touch, by keyboard and with a screen reader, in both color schemes and at 400% zoom. The theme makes controls 44 pixels high on touch screens. Browser tests check all screens with axe.
+- A web app manifest lets the reader be added to a home screen. There is no service worker, as reading needs the server.
 - TanStack Query for server state, with [Reader API](api.md) types generated from Rust using ts-rs and checked by the test suite.
 - Keyboard shortcuts are defined once in `frontend/src/shortcuts.ts`, which also generates the `?` overlay. They use plain keys without Ctrl, Alt or Cmd, and users can turn them off. Every action is also available without them.
 - The app's own files, fonts and icons included, never load from other servers. Only feed content may, such as images in articles.
 
 ## Backend
-- `tokio` and `axum`; `feed-rs` for parsing RSS, Atom and JSON Feed; `rust-embed` for the frontend.
+- `tokio` and `axum`; `feed-rs` for parsing RSS, Atom and JSON Feed; `rust-embed` for the frontend. The build also stores a gzipped copy of scripts and styles for the server to send, as phones may be on slow connections.
 - The CLI and server share one core library. CLI commands work on the database directly, with or without a server running.
 - Each `fft serve` process runs one scheduler across listeners. Manual HTTP refreshes share it and the HTTP transport. Stop scheduling and close live streams when draining listeners.
 - SQLite triggers update a single row of library change counters in the transaction that owns each change. One server task samples that row twice a second for all clients, including changes from CLI processes. A bounded broadcast channel carries [live updates](api.md#live-updates). Reload on every connection or overflow.

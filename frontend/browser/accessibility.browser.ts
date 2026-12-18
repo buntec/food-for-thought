@@ -1,0 +1,247 @@
+import { AxeBuilder } from '@axe-core/playwright'
+import { expect, test, type Page } from '@playwright/test'
+import { serve } from './fixture'
+import { closeFeeds, isPhone, openFeeds, settle, title } from './layout'
+
+const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
+
+async function choose(page: Page) {
+  await page.getByLabel('Website or feed address').fill('example.org')
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('radio').first()).toBeChecked()
+}
+
+const screens: Record<string, { hash?: string, library?: Parameters<typeof serve>[1], open?: (page: Page) => Promise<void> }> = {
+  'the list': {},
+  'an article': { hash: 'library/unread/119', open: page => expect(page.getByText('The end')).toBeAttached() },
+  'a missing article': { hash: 'library/unread/999', async open(page) {
+    await page.route('**/entries/999', route => route.fulfill({ status: 404 }))
+    await page.reload()
+    await expect(page.getByRole('alert').filter({ hasText: 'no longer exists' })).toBeVisible()
+  } },
+  'an empty list': { hash: 'feed-5/unread', open: page => expect(page.getByRole('heading', { name: 'All caught up' })).toBeVisible() },
+  'feeds with problems': { hash: 'problems', open: page => expect(page.getByRole('button', { name: 'Retry' })).toHaveCount(2) },
+  'the first run': { library: { feeds: 0 } },
+  'sign-in': { library: { isSignedIn: false } },
+  'the feeds': { open: openFeeds },
+  'a feed menu': { async open(page) {
+    await openFeeds(page)
+    await button(page, 'Actions for Feed 1').click()
+    await expect(page.getByRole('menuitem', { name: 'Edit…' })).toBeInViewport({ ratio: 1 })
+  } },
+  'adding a feed': { async open(page) {
+    await openFeeds(page)
+    await button(page, 'Add feed').click()
+    await expect(page.getByLabel('Website or feed address')).toBeFocused()
+  } },
+  'editing a feed': { async open(page) {
+    await openFeeds(page)
+    await button(page, 'Actions for Feed 1').click()
+    await page.getByRole('menuitem', { name: 'Edit…' }).click()
+    await expect(page.getByRole('dialog').getByLabel('Title')).toBeFocused()
+  } },
+  'removing a feed': { async open(page) {
+    await openFeeds(page)
+    await button(page, 'Actions for Feed 1').click()
+    await page.getByRole('menuitem', { name: 'Remove…' }).click()
+    await expect(page.getByRole('alertdialog')).toBeVisible()
+  } },
+  'a choice of feeds': { async open(page) {
+    await openFeeds(page)
+    await button(page, 'Add feed').click()
+    await choose(page)
+  } },
+  'a choice of feeds on the first run': { library: { feeds: 0 }, open: choose },
+  'a folder': { hash: 'folder-2/unread', open: page => expect(button(page, 'Refresh')).toBeEnabled() },
+  'a failing feed': { hash: 'feed-2/unread', async open(page) {
+    await button(page, 'There’s nothing at this address').click()
+    await expect(page.getByRole('dialog')).toBeVisible()
+  } },
+  'the shortcuts': { async open(page) {
+    await openFeeds(page)
+    await button(page, 'Keyboard shortcuts').click()
+    await expect(page.getByRole('dialog', { name: 'Keyboard shortcuts' })).toBeVisible()
+  } },
+}
+
+/** What needs sideways scrolling or is cut off. Code and tables may scroll, and text may end in an ellipsis. */
+const overflow = (page: Page) => page.evaluate(() => [...document.querySelectorAll<HTMLElement>('*')].filter(node => {
+  const { overflowX, textOverflow, webkitLineClamp } = getComputedStyle(node)
+  if (!node.checkVisibility({ visibilityProperty: true }) || node.closest('[data-scrolls]')) return false
+  // Text only for screen readers is a pixel wide.
+  if (node.clientWidth <= 1 || textOverflow === 'ellipsis' || webkitLineClamp !== 'none') return false
+  return node.scrollWidth > node.clientWidth + 1 && (overflowX !== 'visible' || node.matches('html, button'))
+}).map(node => `${node.scrollWidth} in ${node.clientWidth}: ${node.outerHTML.slice(0, 200)}`))
+
+for (const [name, { hash = 'library/unread', library, open }] of Object.entries(screens)) {
+  test(name + ' is accessible in both color schemes', async ({ page }) => {
+    await serve(page, library)
+    await page.goto('/#' + hash)
+    // A phone has one pane, so a missing article's message is its main heading.
+    await expect(title(page).first()).toBeVisible()
+    await open?.(page)
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme })
+      await settle(page)
+      const { violations } = await new AxeBuilder({ page })
+        .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'])
+        // Takes links to lists for links within the page.
+        .disableRules('skip-link')
+        .analyze()
+      expect(violations.map(({ id, nodes }) => [id, nodes.map(node => node.failureSummary + '\n' + node.html)]), colorScheme).toEqual([])
+    }
+    expect(await overflow(page)).toEqual([])
+    expect(await title(page).count()).toBe(1)
+  })
+
+  test(name + ' fits at 400 percent zoom', async ({ page }) => {
+    // 1280 by 1024 pixels at 400 percent.
+    await page.setViewportSize({ width: 320, height: 256 })
+    await serve(page, library)
+    await page.goto('/#' + hash)
+    await expect(title(page).first()).toBeVisible()
+    await open?.(page)
+    await settle(page)
+    expect(await overflow(page)).toEqual([])
+  })
+}
+
+test('the layout fits the size', async ({ page }) => {
+  await serve(page)
+  await page.goto('/#library/all/120')
+  await expect(page.getByRole('heading', { name: 'Story 120' })).toBeVisible()
+  const { width } = page.viewportSize()!
+  await expect(page.getByRole('region', { name: 'Entries' })).toBeVisible({ visible: width >= 768 })
+  await expect(page.getByTestId('mobile-nav-toggle')).toBeVisible({ visible: width >= 768 && width < 1024 })
+  await expect(page.getByRole('link', { name: /^Feed 1 / })).toBeVisible({ visible: width >= 1024 })
+  await expect(button(page, 'Back to list')).toBeVisible({ visible: width < 768 })
+})
+
+test('the page title follows the visible heading', async ({ page }) => {
+  const { entries } = await serve(page)
+  entries[1].title = null
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/entries/119', async route => { await gate; await route.fallback() })
+  await page.route('**/entries/118', route => route.fulfill({ status: 404 }))
+  await page.route('**/entries/117', route => route.fulfill({ status: 500 }))
+  await page.goto('/#library/all/120')
+  for (const [id, heading] of [
+    [120, 'Story 120'], [119, 'Loading article…'], [119, 'Untitled'],
+    [118, 'This article no longer exists'], [117, 'Couldn’t load article'],
+  ] as const) {
+    await page.evaluate(id => { location.hash = 'library/all/' + id }, id)
+    await expect(page.getByRole('region', { name: 'Reading pane' }).getByRole('heading', { name: heading })).toBeVisible()
+    await expect(page).toHaveTitle(heading + ' · food-for-thought')
+    if (heading === 'Loading article…') release()
+  }
+})
+
+test('the skip link, landmarks and page title tell where you are', async ({ page }) => {
+  await serve(page)
+  await page.goto('/#feed-1/all')
+  await expect(page).toHaveTitle('Feed 1 · food-for-thought')
+  await page.keyboard.press('Tab')
+  await expect(page.getByRole('link', { name: 'Skip to content' })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('main')).toBeFocused()
+  await expect(page).toHaveURL(/#feed-1\/all$/)
+  await expect(page.getByRole('navigation', { name: 'Show' })).toBeVisible()
+  const entries = page.getByRole('region', { name: 'Entries' })
+  await expect(entries.getByRole('list')).toHaveCount(1)
+  await expect(entries.getByRole('listitem').first()).toHaveAttribute('aria-posinset', '1')
+  await entries.getByRole('link').first().click()
+  await expect(page).toHaveTitle('Story 120 · food-for-thought')
+  // One main heading, also beside the list.
+  await expect(title(page)).toHaveText(isPhone(page) ? 'Story 120' : 'Feed 1')
+  await expect(page.getByRole('region', { name: 'Reading pane' })).toBeVisible()
+  await page.goBack()
+  await expect(page).toHaveTitle('Feed 1 · food-for-thought')
+  await page.goto('/#problems')
+  await expect(page).toHaveTitle('Feeds with problems · food-for-thought')
+})
+
+test('closing an article returns the focus to its row', async ({ page }) => {
+  await serve(page)
+  await page.goto('/')
+  const row = page.locator('a[href$="/unread/120"]')
+  await row.click()
+  // Click into the text, so that the focused element goes with the article.
+  await page.getByText('Another paragraph').first().click()
+  await page.goBack()
+  await expect(row).toBeFocused()
+})
+
+test('wide code and tables scroll by keyboard, and fitting ones are no stop', async ({ page }) => {
+  await serve(page)
+  await page.goto('/#library/unread/120')
+  const article = page.getByRole('article')
+  const table = article.getByRole('region', { name: 'Table' })
+  await expect(table.getByRole('rowheader', { name: 'Head' })).toBeVisible()
+  await table.focus()
+  await page.keyboard.press('ArrowRight')
+  await expect.poll(() => table.evaluate(el => el.scrollLeft)).toBeGreaterThan(0)
+  await expect(article.getByRole('region', { name: 'Code' })).toHaveCount(1)
+  await expect(article.locator('pre')).toHaveCount(2)
+})
+
+test('nothing moves with reduced motion', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await serve(page)
+  await page.goto('/')
+  await expect(page.getByText('Story 120')).toBeVisible()
+  await page.evaluate(() => {
+    const moving = new Set<string>()
+    Object.assign(window, { moving })
+    document.addEventListener('transitionrun', event => {
+      const { target, propertyName } = event as TransitionEvent
+      const [longest] = (target as Element).getAnimations().map(animation => Number(animation.effect?.getComputedTiming().duration)).sort((a, b) => b - a)
+      if (/transform|translate|scale|inset|top|left|height|width/.test(propertyName) && longest > 20) moving.add(propertyName)
+    }, true)
+  })
+  await openFeeds(page)
+  await button(page, 'Keyboard shortcuts').click()
+  await page.keyboard.press('Escape')
+  await closeFeeds(page)
+  await page.getByText('Story 120').click()
+  await expect(page.getByText('The end')).toBeAttached()
+  expect(await page.evaluate(() => [...(window as unknown as { moving: Set<string> }).moving])).toEqual([])
+})
+
+test('a slow connection shows what is loading, and long lists stay usable', async ({ page }) => {
+  await serve(page, { feeds: 300, delay: 600 })
+  await page.goto('/')
+  await expect(page.getByText('Opening reader…')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Loading entries…' })).toBeVisible()
+  await page.getByText('Story 120').click()
+  await expect(page.getByRole('heading', { name: 'Loading article…' })).toBeVisible()
+  await expect(page.getByText('The end')).toBeAttached()
+  if (isPhone(page)) await button(page, 'Back to list').click()
+  await openFeeds(page)
+  const last = page.getByRole('link', { name: /^Feed 300 / })
+  await last.scrollIntoViewIfNeeded()
+  await last.click()
+  await expect(title(page).first()).toHaveText('Feed 300')
+})
+
+test('can be installed on the home screen', async ({ page, request }) => {
+  await serve(page)
+  await page.goto('/')
+  const client = await page.context().newCDPSession(page)
+  const { errors, data } = await client.send('Page.getAppManifest')
+  expect(errors).toEqual([])
+  const manifest = JSON.parse(data!)
+  expect(manifest).toMatchObject({ name: 'food-for-thought', display: 'standalone', start_url: '/' })
+  for (const { src, sizes } of [...manifest.icons, { src: '/apple-touch-icon.png', sizes: '180x180' }]) {
+    const png = await (await request.get(src)).body()
+    // The size is at a fixed place in a PNG's header.
+    expect(`${png.readUInt32BE(16)}x${png.readUInt32BE(20)}`).toBe(sizes)
+  }
+  const shown = () => page.locator('meta[name="theme-color"]').evaluateAll(metas =>
+    metas.filter(meta => matchMedia((meta as HTMLMetaElement).media).matches).map(meta => meta.getAttribute('data-scheme')))
+  await page.emulateMedia({ colorScheme: 'dark' })
+  expect(await shown()).toEqual(['dark'])
+  await openFeeds(page)
+  await button(page, 'Appearance · system').click()
+  await expect.poll(shown).toEqual(['light'])
+})

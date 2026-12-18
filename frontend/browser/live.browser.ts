@@ -143,16 +143,73 @@ test('new entries while reading leave the list and article in place', async ({ p
 
 test('an edited article waits for the reader', async ({ page }) => {
   await row(page, 100).click()
-  await expect(page.getByRole('article')).toContainText('Article text')
+  const paragraph = page.getByRole('article').getByText('Article text').first()
+  const before = await paragraph.boundingBox()
   library.text = '<p>Corrected</p>'
   library.send({ type: 'entries', added: 0 })
   const update = page.getByRole('button', { name: 'Show updated article' })
-  await expect(update).toBeVisible()
-  await expect(page.getByRole('article')).toContainText('Article text')
+  await expect(update).toBeInViewport({ ratio: 1 })
+  expect(await paragraph.boundingBox()).toEqual(before)
   await update.click()
   await expect(page.getByRole('article')).toHaveText('Corrected')
   await expect(update).toHaveCount(0)
 })
+
+test.describe('by touch', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+
+  test('the end of an edited article stays in reach', async ({ page }) => {
+    library.text += '<p><a href="#library/all">A link as wide as the text</a></p>'
+    await row(page, 100).click()
+    const link = page.getByRole('article').getByRole('link')
+    await link.scrollIntoViewIfNeeded()
+    library.text += '<p>Corrected</p>'
+    library.send({ type: 'entries', added: 0 })
+    const update = page.getByRole('button', { name: 'Show updated article' })
+    await expect(update).toBeInViewport({ ratio: 1 })
+    await page.getByRole('group', { name: 'Article' }).evaluate(el => el.scrollTo(0, el.scrollHeight))
+    await expect(link).toBeInViewport({ ratio: 1 })
+    // Clicking would scroll to a free place if something covered it.
+    expect(await link.evaluate(el => {
+      const { x, y, width, height } = el.getBoundingClientRect()
+      return el.contains(document.elementFromPoint(x + width / 2, y + height / 2))
+    })).toBe(true)
+    await link.tap()
+    await expect(page).toHaveURL(/#library\/all$/)
+  })
+})
+
+for (const width of [1280, 320]) {
+  test(`new entries and a failing feed move nothing at ${width} pixels`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 700 })
+    await page.goto('/#feed-1/unread')
+    await expect(page.getByRole('heading', { name: 'Journal' })).toBeVisible()
+    const before = await row(page, 100).boundingBox()
+    library.arrive(120)
+    library.send({ type: 'entries', added: 120 })
+    const notice = page.getByRole('button', { name: '50+ new entries' })
+    await expect(notice).toBeInViewport({ ratio: 1 })
+    Object.assign(library.feed, { last_error: 'temporary HTTP failure: 404 Not Found', problem: 'not_found' })
+    library.send({ type: 'refresh', completed: 1, failed: 1 })
+    const problem = page.getByRole('button', { name: 'There’s nothing at this address' })
+    await expect(problem).toBeInViewport({ ratio: 1 })
+    expect(await row(page, 100).boundingBox()).toEqual(before)
+
+    // Closing the explanation returns to its button.
+    await problem.click()
+    await expect(page.getByRole('dialog')).toContainText('404')
+    await page.keyboard.press('Escape')
+    await expect(problem).toBeFocused()
+    // It explains a problem only while there is one.
+    Object.assign(library.feed, { last_error: null, problem: null })
+    library.send({ type: 'refresh', completed: 1, failed: 0 })
+    await expect(problem).toHaveCount(0)
+    expect(await row(page, 100).boundingBox()).toEqual(before)
+    await notice.click()
+    await expect(row(page, 220)).toBeInViewport()
+    await expect(page.getByRole('button', { name: 'Unread', exact: true })).toBeFocused()
+  })
+}
 
 test('changes elsewhere update rows, the open article and feed status', async ({ page }) => {
   await row(page, 100).click()
@@ -160,7 +217,7 @@ test('changes elsewhere update rows, the open article and feed status', async ({
   library.set(100, { read: false, starred: true })
   library.set(99, { read: true })
   library.send({ type: 'state' })
-  await expect(row(page, 100)).toHaveAccessibleName(/★ Story 100 Unread/)
+  await expect(row(page, 100)).toHaveAccessibleName(/Starred Story 100 Unread/)
   await expect(row(page, 99)).toHaveAccessibleName(/Story 99 Read/)
   await expect(page.getByRole('button', { name: 'Unstar' })).toBeVisible()
   // The open article must not mark itself read again.
@@ -237,7 +294,7 @@ test('tabs follow each other and hidden tabs hold no connection', async ({ conte
   await expect.poll(() => library.streams.size).toBe(2)
   await row(page, 100).click()
   await page.getByRole('button', { name: 'Star', exact: true }).click()
-  await expect(row(other, 100)).toHaveAccessibleName(/★ Story 100 Read/)
+  await expect(row(other, 100)).toHaveAccessibleName(/Starred Story 100 Read/)
   await expect(other.getByRole('link', { name: 'All feeds 99' })).toBeVisible()
 
   await hide(other, true)
@@ -274,11 +331,11 @@ test('a reconnect is not held up by an earlier request that never finished', asy
   library.set(98, { starred: true })
   library.arrive(1)
   library.disconnect()
-  await expect(row(page, 98)).toHaveAccessibleName(/★ Story 98/)
+  await expect(row(page, 98)).toHaveAccessibleName(/Starred Story 98/)
   await expect(page.getByRole('button', { name: '1 new entry' })).toBeVisible()
   held.release()
   await page.waitForTimeout(200)
-  await expect(row(page, 98)).toHaveAccessibleName(/★ Story 98/)
+  await expect(row(page, 98)).toHaveAccessibleName(/Starred Story 98/)
   await expect(row(page, 99)).toHaveAccessibleName(/^Story 99/)
 })
 
@@ -302,7 +359,7 @@ test('an article that loads during a remote change gets the new flags', async ({
   library.set(100, { read: true, starred: true })
   library.requests = []
   library.send({ type: 'state' })
-  await expect(row(page, 100)).toHaveAccessibleName(/★ Story 100 Read/)
+  await expect(row(page, 100)).toHaveAccessibleName(/Starred Story 100 Read/)
   held.release()
   await expect(page.getByRole('button', { name: 'Unstar' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Mark unread' })).toBeVisible()
@@ -320,10 +377,10 @@ test('a delayed fresh queue does not undo a newer change', async ({ page }) => {
   held.pass()
   library.set(100, { starred: true })
   library.send({ type: 'state' })
-  await expect(row(page, 100)).toHaveAccessibleName(/★ Story 100/)
+  await expect(row(page, 100)).toHaveAccessibleName(/Starred Story 100/)
   held.release()
   await expect(row(page, 101)).toBeVisible()
-  await expect(row(page, 100)).toHaveAccessibleName(/★ Story 100/)
+  await expect(row(page, 100)).toHaveAccessibleName(/Starred Story 100/)
 })
 
 const scans = () => library.requests.filter(url => url.includes('snapshot='))
@@ -416,7 +473,8 @@ test('a fresh queue that fails to load offers a retry', async ({ page }) => {
 test('a refused stream says that live updates stopped', async ({ page }) => {
   library.status = 403
   library.disconnect()
-  await expect(page.getByText('Live updates stopped. Reload to try again.')).toBeVisible()
+  await expect(page.getByText('Live updates stopped.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Reload' })).toBeVisible()
   await expect(page.getByText('Reconnecting…')).toHaveCount(0)
 })
 

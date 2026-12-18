@@ -6,7 +6,10 @@ Project-specific guidance for AI coding agents.
 
 - Build the UI from Astryx components and theme tokens. Don't add another component library, Tailwind or
   hand-written stylesheets.
-- The app's theme is in `src/astryx-themes.ts`, which `npx astryx theme` generates. Don't edit it by hand.
+- The app's theme is `src/themes/reader/readerTheme.ts`. Run `npm run theme` after changing it. Don't edit the files
+  built beside it, or `src/astryx-themes.ts`, by hand.
+- Every screen must work at phone, tablet and desktop sizes, by touch and by keyboard. Add new ones to
+  `browser/accessibility.browser.ts`, and run `just test-browser`.
 - All `@astryxdesign/*` packages have the same exact version, as each theme works with one Core release.
   Upgrade them together, then run `npx astryx upgrade --from <old version> --apply`.
 - The app's own files, fonts and icons included, never load from other servers, so that fft works offline.

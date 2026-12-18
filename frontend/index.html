@@ -2,11 +2,20 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <!-- The theme's page background. Reader.tsx switches them for an appearance override. -->
+    <meta name="theme-color" data-scheme="light" media="(prefers-color-scheme: light)" content="#f1f1f1" />
+    <meta name="theme-color" data-scheme="dark" media="(prefers-color-scheme: dark)" content="#1b1b1b" />
+    <meta name="apple-mobile-web-app-title" content="fft" />
+    <!-- A proxy in front of fft may need its cookies on this request too. -->
+    <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <title>food-for-thought</title>
   </head>
   <body>
-    <div id="root"></div>
+    <!-- Shown until the script has loaded. -->
+    <div id="root">Opening reader…</div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -1,0 +1,67 @@
+import type { Page } from '@playwright/test'
+import type { Entry, Feed, RefreshResult, Subscription } from '../src/api.generated'
+
+export const longTitle = 'An exceptionally long headline about the Donaudampfschifffahrtsgesellschaftskapitänsmützenabzeichen '
+  + 'and everything that followed, in two parts, with an appendix'
+
+/** Serves feeds, folders and 120 entries. Every third entry and feed 2 have a very long title, and feeds 2 and 8 fail.
+ * Any address leads to a site with two similar feeds. Refreshes find nothing new. */
+export async function serve(page: Page, { feeds: count = 12, entries: total = 120, isSignedIn = true, delay = 0 } = {}) {
+  const feeds = Array.from({ length: count }, (_, i): Feed => {
+    const isFailing = i === 1 || i === 7
+    return {
+      id: i + 1, source: 'feed', url: `https://feed${i + 1}.test/a/long/path/to/the/feed.xml`,
+      title: i === 1 ? longTitle : 'Feed ' + (i + 1), custom_title: null, site_url: null,
+      folder_id: i < 4 ? 1 : i < 8 ? 2 : null, unread: i * 1111,
+      last_error: isFailing ? 'temporary HTTP failure: 404 Not Found' : null, problem: isFailing ? 'not_found' : null,
+      fetch_interval_seconds: null, last_success_at: 1700000000, retry_after_until: null, gone_at: null,
+    }
+  })
+  const entries = Array.from({ length: total }, (_, i) => ({
+    id: total - i, title: i % 3 === 1 ? longTitle : 'Story ' + (total - i), feed_id: 1 + i % 2, author: 'Someone',
+    read: i % 4 === 3, starred: i % 5 === 4, published_at: null, fetched_at: 1700000000, url: 'https://example.org/article',
+  }) as Entry)
+  const content_html = '<h2>Section</h2><p>Text with <a href="https://example.org">a link</a> and <code>code</code>.</p>'
+    + `<pre>${'wide code '.repeat(30)}</pre><pre>short</pre><table><tr><th>Head</th><td>${'long'.repeat(100)}</td></tr></table>`
+    + '<blockquote><p>Quote</p></blockquote><p>Another paragraph of the article.</p>'.repeat(20) + '<p>The end</p>'
+  await page.route('**/api/**', async route => {
+    const request = route.request()
+    const { pathname, searchParams: params } = new URL(request.url())
+    const path = pathname.slice('/api/'.length)
+    if (path === 'events') {
+      return route.fulfill({ contentType: 'text/event-stream', body: 'retry: 600000\ndata: {"type":"reload"}\n\n' })
+    }
+    if (!isSignedIn) return route.fulfill({ status: 401 })
+    const refreshed = /^feeds\/(\d+)\/refresh$/.exec(path)
+    const answer = () => {
+      if (refreshed) return { feed_id: Number(refreshed[1]), added: 0, error: null, retry_at: null } satisfies RefreshResult
+      if (path === 'feeds' && request.method() === 'POST') return { kind: 'choices', choices: [1, 2].map(number => ({
+        url: `https://feeds.example.org/${'a-long-path-without-spaces-'.repeat(3)}/archive/syndication-${number}.xml`,
+        title: longTitle + ' ' + number, error: null,
+      })) } satisfies Subscription
+      switch (path) {
+        case 'health': return {}
+        case 'feeds': return feeds
+        case 'folders': return count ? [{ id: 1, name: 'Science', unread: 0 }, { id: 2, name: longTitle, unread: 0 }] : []
+        case 'entries': {
+          const found = entries.filter(entry => entry.id < Number(params.get('before') ?? Infinity)
+            && (!params.has('feed_id') || entry.feed_id === Number(params.get('feed_id')))
+            && !(params.has('unread') && entry.read) && !(params.has('starred') && !entry.starred))
+          const page = found.slice(0, 50)
+          return { entries: page, snapshot: total, next_before: found.length > 50 ? page.at(-1)!.id : null }
+        }
+        case 'entries/lookup': return entries.filter(entry => request.postDataJSON().ids.includes(entry.id))
+        case 'entries/state': {
+          const { ids, ...patch } = request.postDataJSON()
+          entries.filter(entry => ids.includes(entry.id)).forEach(entry => Object.assign(entry, patch))
+          return { updated: ids.length }
+        }
+        default: return { entry: entries.find(entry => 'entries/' + entry.id === path), content_html }
+      }
+    }
+    if (delay) await new Promise(resolve => setTimeout(resolve, delay))
+    // The page may have closed or given up on a delayed request.
+    await route.fulfill({ json: answer() }).catch(() => {})
+  })
+  return { feeds, entries }
+}

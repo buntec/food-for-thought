@@ -20,7 +20,7 @@ import type { AddFeed, Choice, Feed, FeedSettings, FeedUrl, Folder, FolderId, Fo
 import { advice, explain, name, reload, trouble, type useRefresh } from './management'
 import { RequestError, send } from './reading'
 
-export type Managing = { action: 'add' } | { action: 'edit' | 'url', feed: Feed } | { action: 'remove', feed: Feed }
+export type Managing = { action: 'add' } | { action: 'edit' | 'url' | 'problem', feed: Feed } | { action: 'remove', feed: Feed }
 type Manage = (managing: Managing) => void
 type Refresh = ReturnType<typeof useRefresh>
 
@@ -114,8 +114,11 @@ function FindFeed({ action, initial = '', request, onFound, onClose, isReady = t
           onChange={value => { setUrl(value); setChoices([]); search.reset() }} />
         {choices.length > 0 && <RadioList label="Choose a feed" value={selected} onChange={setSelected}
           description={`This site has ${choices.length} feeds.`} isDisabled={search.isPending}>
-          {choices.map(choice => <RadioListItem key={choice.url} value={choice.url} label={choice.title || choice.url}
-            description={choice.error ? advice(choice.error).title + ' · ' + choice.url : choice.url} />)}
+          {choices.map(choice => <RadioListItem key={choice.url} value={choice.url}
+            label={<Text wordBreak="break-word">{choice.title || choice.url}</Text>}
+            description={<Text type="supporting" color="secondary" wordBreak="break-all">
+              {choice.error ? advice(choice.error).title + ' · ' + choice.url : choice.url}
+            </Text>} />)}
         </RadioList>}
         {children}
       </FormLayout>
@@ -224,8 +227,8 @@ function EditFeed({ feed, folders, onClose }: { feed: Feed, folders: Folder[], o
 
 const titles = { add: 'Add a feed', edit: 'Edit feed', url: 'Change feed address' }
 
-export function ManageDialogs({ managing, folders, onClose, onAdded, onRemoved, onFixed }: {
-  managing: Managing | null, folders: Folder[], onClose: () => void,
+export function ManageDialogs({ managing, manage, feeds, refresh, folders, onClose, onAdded, onRemoved, onFixed }: {
+  managing: Managing | null, manage: Manage, feeds: Feed[], refresh: Refresh, folders: Folder[], onClose: () => void,
   onAdded: (notice?: string) => void, onRemoved: (feed: Feed) => void,
   /** The last refresh result may complain about a feed that has changed since. */
   onFixed: () => void,
@@ -253,14 +256,23 @@ export function ManageDialogs({ managing, folders, onClose, onAdded, onRemoved, 
   }
   const removing = managing?.action === 'remove' ? managing.feed : null
   const form = managing && managing.action !== 'remove' ? managing : null
+  // Unlike a form, an explanation follows the feed's current state.
+  const explained = form?.action === 'problem' ? feeds.find(feed => feed.id === form.feed.id) : undefined
   return <>
-    <Dialog isOpen={!!form} onOpenChange={open => { if (!open) close() }} purpose="form" width={480}>
-      {form && <Layout header={<DialogHeader title={titles[form.action]} onOpenChange={close}
+    <Dialog isOpen={!!form} onOpenChange={open => { if (!open) close() }}
+      purpose={form?.action === 'problem' ? 'info' : 'form'} width={480}>
+      {form && <Layout header={<DialogHeader onOpenChange={close}
+        title={form.action !== 'problem' ? titles[form.action]
+          : explained ? trouble(explained)?.title ?? 'This feed works again' : 'You no longer follow this feed'}
         subtitle={form.action === 'add' ? undefined : name(form.feed)} />}
         content={<LayoutContent>
           {form.action === 'add' ? <AddFeedForm folders={folders} onAdded={onAdded} onClose={close} />
             : form.action === 'edit' ? <EditFeed feed={form.feed} folders={folders} onClose={close} />
-              : <ChangeAddress feed={form.feed} onClose={close} onFixed={onFixed} />}
+              : form.action === 'url' ? <ChangeAddress feed={form.feed} onClose={close} onFixed={onFixed} />
+                : explained && <VStack gap={4}>
+                  <TroubleDetails feed={explained} hasHelp />
+                  {trouble(explained) && <TroubleActions feed={explained} manage={manage} refresh={refresh} />}
+                </VStack>}
         </LayoutContent>} />}
     </Dialog>
     <AlertDialog isOpen={!!removing} onOpenChange={open => { if (!open) close() }}
@@ -290,32 +302,41 @@ export const FeedMenu = memo(function FeedMenu({ feed, manage, refresh, isBusy, 
     ]} />
 })
 
-/** Says what is wrong with a feed and what the user can do about it. */
-export function Trouble({ feed, manage, refresh, isNamed = false }: {
-  feed: Feed, manage: Manage, refresh: Refresh, isNamed?: boolean,
-}) {
+function TroubleDetails({ feed, hasHelp = false }: { feed: Feed, hasHelp?: boolean }) {
   const problem = trouble(feed)
-  if (!problem) return null
   const updated = feed.last_success_at
     ? 'Last updated ' + new Date(feed.last_success_at * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
     : 'Never updated'
+  return <VStack gap={1}>
+    {hasHelp && problem && <Text>{problem.help}</Text>}
+    <Text wordBreak="break-word">{feed.url}</Text>
+    {feed.last_error && <Text color="secondary" wordBreak="break-word">{feed.last_error}</Text>}
+    <Text color="secondary">{updated}</Text>
+  </VStack>
+}
+
+function TroubleActions({ feed, manage, refresh }: { feed: Feed, manage: Manage, refresh: Refresh }) {
+  return <HStack gap={2} wrap="wrap">
+    <Button size="sm" variant="secondary" label="Retry" isLoading={refresh.has(feed)}
+      isDisabled={refresh.isPending && !refresh.has(feed)} onClick={() => refresh.one(feed)} />
+    {feed.source === 'feed' && <Button size="sm" variant="secondary" label="Change address"
+      onClick={() => manage({ action: 'url', feed })} />}
+    <Button size="sm" variant="ghost" label="Remove feed" onClick={() => manage({ action: 'remove', feed })} />
+  </HStack>
+}
+
+/** Says what is wrong with a feed and what the user can do about it. */
+export function Trouble({ feed, manage, refresh }: { feed: Feed, manage: Manage, refresh: Refresh }) {
+  const problem = trouble(feed)
+  if (!problem) return null
   return <section aria-label={'Problem with ' + name(feed)}>
-    <Banner status="warning" container={isNamed ? 'card' : 'section'}
-      title={isNamed ? name(feed) + ': ' + problem.title : problem.title} description={problem.help}
-      collapsible={{ defaultIsOpen: false }}>
-      <VStack gap={1}>
-        <Text wordBreak="break-word">{feed.url}</Text>
-        {feed.last_error && <Text color="secondary" wordBreak="break-word">{feed.last_error}</Text>}
-        <Text color="secondary">{updated}</Text>
-      </VStack>
-    </Banner>
-    <HStack gap={2} padding={2} wrap="wrap">
-      <Button size="sm" variant="secondary" label="Retry" isLoading={refresh.has(feed)}
-        isDisabled={refresh.isPending && !refresh.has(feed)} onClick={() => refresh.one(feed)} />
-      {feed.source === 'feed' && <Button size="sm" variant="secondary" label="Change address"
-        onClick={() => manage({ action: 'url', feed })} />}
-      <Button size="sm" variant="ghost" label="Remove feed" onClick={() => manage({ action: 'remove', feed })} />
-    </HStack>
+    <VStack gap={2}>
+      <Banner status="warning" container="card" title={name(feed) + ': ' + problem.title} description={problem.help}
+        collapsible={{ defaultIsOpen: false }}>
+        <TroubleDetails feed={feed} />
+      </Banner>
+      <TroubleActions feed={feed} manage={manage} refresh={refresh} />
+    </VStack>
   </section>
 }
 

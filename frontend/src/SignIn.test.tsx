@@ -20,8 +20,8 @@ function mockFetch(status: number | 'offline') {
 test.each([
   [200, 'food-for-thought'],
   [401, 'Password'],
-  [403, 'Unable to open the reader. Reload to try again.'],
-  ['offline', 'Unable to open the reader. Reload to try again.'],
+  [403, 'Unable to open the reader'],
+  ['offline', 'Unable to open the reader'],
 ] as const)('Reader handles health response %s', async (status, text) => {
   const request = mockFetch(status)
   // jsdom has no event streams.

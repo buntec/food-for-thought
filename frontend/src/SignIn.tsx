@@ -1,5 +1,5 @@
 // Adapted from the Astryx login template, copyright Meta Platforms, Inc. and affiliates.
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { VStack } from '@astryxdesign/core/Layout'
 import { Center } from '@astryxdesign/core/Center'
 import { Text, Heading } from '@astryxdesign/core/Text'
@@ -12,6 +12,8 @@ export default function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
   const [password, setPassword] = useState('')
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
+
+  useEffect(() => { document.title = 'Sign in · food-for-thought' }, [])
 
   async function signIn() {
     setPending(true)
@@ -33,7 +35,7 @@ export default function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
   }
 
   return (
-    <Center role="main" axis="both" padding={6} style={{ minHeight: '100%', backgroundColor: 'var(--color-background-body)' }}>
+    <Center role="main" axis="both" padding={6} style={{ minHeight: '100dvh', backgroundColor: 'var(--color-background-body)' }}>
       <VStack gap={4} hAlign="center" style={{ width: '100%', maxWidth: '25rem' }}>
         <Text type="body" weight="bold" size="lg">food-for-thought</Text>
         <Card padding={8} width="100%">
@@ -43,7 +45,7 @@ export default function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
           }}>
             <VStack gap={4} hAlign="stretch">
               <Heading level={2} accessibilityLevel={1}>Sign in</Heading>
-              {error && <Banner status="error" title={error} container="card" />}
+              {error && <Banner role="alert" status="error" title={error} container="card" />}
               <TextInput label="Password" value={password} onChange={setPassword}
                 autoComplete="current-password" type="password" size="lg" />
               <Button type="submit" label="Sign in" variant="primary" size="lg"

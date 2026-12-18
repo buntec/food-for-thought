@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { closeFeeds, isPhone, openFeeds, showList } from './layout'
 
 test.beforeEach(async ({ page }) => {
   const entries = Array.from({ length: 150 }, (_, i) => ({
@@ -51,7 +52,8 @@ test.beforeEach(async ({ page }) => {
 })
 
 test('open, flag, reload, mark unread and read the feed', async ({ page }) => {
-  await page.getByText('Journal', { exact: true }).first().click()
+  await openFeeds(page)
+  await page.getByRole('link', { name: /^Journal/ }).click()
   await page.getByText('Story 150', { exact: true }).click()
   await expect(page).toHaveURL(/#feed-1\/unread\/150$/)
   await expect(page.getByText('Article text')).toBeVisible()
@@ -62,8 +64,10 @@ test('open, flag, reload, mark unread and read the feed', async ({ page }) => {
   await expect(button('Unstar')).toBeVisible()
   await button('Mark unread').click()
   await expect(button('Mark read')).toBeVisible()
+  await showList(page)
   await button('Starred').click()
-  await page.getByText('★ Story 150').click()
+  await page.getByRole('link', { name: 'Starred Story 150' }).click()
+  await showList(page)
   await button('All').click()
   const request = page.waitForRequest('**/entries/mark-read')
   await button('Mark all read').click()
@@ -81,11 +85,13 @@ test('reverts a refused change', async ({ page }) => {
   })
   await page.getByText('Story 150', { exact: true }).click()
   await expect(page.getByRole('button', { name: 'Mark unread' })).toBeVisible()
-  await expect(page.getByRole('link', { name: 'Science 149' })).toBeVisible()
+  if (!isPhone(page)) await expect(page.getByRole('link', { name: 'Science 149' })).toBeVisible()
   refuse()
-  await expect(page.getByRole('link', { name: 'Science 150' })).toBeVisible()
   await expect(page.getByRole('alert').filter({ hasText: 'Couldn’t save' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Mark read', exact: true })).toBeVisible()
+  await showList(page)
+  await openFeeds(page)
+  await expect(page.getByRole('link', { name: 'Science 150' })).toBeVisible()
 })
 
 test('pages through a bounded list and preserves scroll on Back', async ({ page }) => {
@@ -100,12 +106,13 @@ test('pages through a bounded list and preserves scroll on Back', async ({ page 
   await list.getByText('Story 100').click()
   await expect(page.getByText('Article text')).toBeVisible()
   await page.goBack()
-  await expect(page.getByRole('heading', { name: 'Select an entry' })).toBeVisible()
-  expect(await top()).toBe(position)
+  await expect(page.getByText('Article text')).toHaveCount(0)
+  await expect.poll(top).toBe(position)
   expect(await list.getByRole('link').count()).toBeLessThan(50)
 })
 
 test('follows system appearance and remembers an override', async ({ page }) => {
+  await openFeeds(page)
   const heading = page.getByRole('heading', { name: 'food-for-thought' })
   const color = () => heading.evaluate(el => getComputedStyle(el).color)
   await page.emulateMedia({ colorScheme: 'light' })
@@ -114,19 +121,23 @@ test('follows system appearance and remembers an override', async ({ page }) => 
   await expect.poll(color).not.toBe(light)
   await page.getByRole('button', { name: 'Appearance · system' }).click()
   await page.reload()
+  await openFeeds(page)
   await expect(page.getByRole('button', { name: 'Appearance · light' })).toBeVisible()
   await expect.poll(color).toBe(light)
 })
 
 test('folder bulk action rolls back counts and rows on failure', async ({ page }) => {
+  await openFeeds(page)
   await page.getByRole('link', { name: 'Science 150' }).click()
+  await closeFeeds(page)
   await page.route('**/entries/mark-read', route => route.fulfill({ status: 503 }))
   const request = page.waitForRequest('**/entries/mark-read')
   await page.getByRole('button', { name: 'Mark all read' }).click()
   expect((await request).postDataJSON()).toEqual({ folder_id: 2, snapshot: 150 })
   await expect(page.getByText('Couldn’t save the change.')).toBeVisible()
-  await expect(page.getByRole('link', { name: 'Science 150' })).toBeVisible()
   await expect(page.getByRole('link', { name: /Story 150 Unread/ })).toBeVisible()
+  await openFeeds(page)
+  await expect(page.getByRole('link', { name: 'Science 150' })).toBeVisible()
 })
 
 test('loads a long article without expanding the reading pane', async ({ page }) => {
@@ -147,6 +158,7 @@ test('loads a long article without expanding the reading pane', async ({ page })
 test('marking the unread queue read includes entries beyond page one', async ({ page }) => {
   await page.getByRole('button', { name: 'Mark all read' }).click()
   await expect(page.getByRole('heading', { name: 'All caught up' })).toBeVisible()
+  await openFeeds(page)
   await expect(page.getByRole('link', { name: 'All feeds 0' })).toBeVisible()
 })
 
@@ -184,12 +196,12 @@ test('a delayed page keeps the panes steady and cannot undo a committed read', a
   await list.evaluate(el => el.parentElement!.scrollTop = el.scrollHeight)
   await expect(page.getByRole('heading', { name: 'Loading entries…' })).toBeVisible()
   expect(await top()).toBe(before)
-  await expect(page.getByRole('link', { name: 'All feeds 150' })).toBeVisible()
   const committed = page.waitForResponse('**/api/feeds')
   await list.getByText('Story 103').click()
   await committed
+  await showList(page)
   release()
-  await expect(list.getByText('Story 100')).toBeVisible()
+  await expect(list.getByText('Story 100')).toBeAttached()
   await expect(list.getByRole('link', { name: /Story 103 Read/ })).toBeVisible()
   expect(await top()).toBe(before)
 })
@@ -201,6 +213,7 @@ test('offline notification still allows local requests and mutations', async ({ 
   await page.getByText('Story 150').click()
   await expect(page.getByText('Article text')).toBeVisible()
   expect((await saved).ok()).toBe(true)
+  await showList(page)
   await page.getByRole('button', { name: 'Starred' }).click()
   await expect(page.getByRole('heading', { name: 'No starred entries' })).toBeVisible()
 })
@@ -228,6 +241,7 @@ test('retry list and article errors, with no retry for a missing article', async
   await page.unroute('**/entries/150')
   await retry.click()
   await expect(page.getByText('Article text')).toBeVisible()
+  await showList(page)
   await page.route('**/entries/149', route => route.fulfill({ status: 404 }))
   await page.getByText('Story 149').click()
   await expect(page.getByRole('heading', { name: 'This article no longer exists' })).toBeVisible()
@@ -247,6 +261,11 @@ test('Back restores list position across filters and feeds', async ({ page }) =>
   await expect.poll(top).toBe(position)
   await list.getByText('Story 120').click()
   await expect(page.getByText('Article text')).toBeVisible()
+  if (isPhone(page)) {
+    await page.goBack()
+    await expect.poll(top).toBe(position)
+    return
+  }
   await page.getByRole('link', { name: /Journal 149/ }).click()
   await expect(list.getByText('Story 150')).toBeVisible()
   await page.goBack()
@@ -261,8 +280,10 @@ test('appearance stays usable when the browser blocks storage', async ({ page })
     })
   })
   await page.reload()
+  await openFeeds(page)
   await page.getByRole('button', { name: 'Appearance · system' }).click()
   await expect(page.getByRole('button', { name: 'Appearance · light' })).toBeVisible()
+  await closeFeeds(page)
   await expect(page.getByText('Story 150')).toBeVisible()
 })
 
@@ -271,14 +292,16 @@ test('a bulk read does not resurrect a deleted article', async ({ page }) => {
   await page.getByText('Story 150').click()
   await saved
   await page.goBack()
-  await expect(page.getByRole('heading', { name: 'Select an entry' })).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Reading pane' }).getByRole('heading', { name: 'Story 150' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Mark all read' })).toBeVisible()
   await page.route('**/entries/150', route => route.fulfill({ status: 404 }))
   await page.getByText('Story 150').click()
   const missing = page.getByRole('heading', { name: 'This article no longer exists' })
   await expect(missing).toBeVisible()
+  await showList(page)
   await page.getByRole('button', { name: 'Mark all read' }).click()
   await expect(page.getByRole('heading', { name: 'All caught up' })).toBeVisible()
-  await expect(missing).toBeVisible()
+  await expect(missing).toHaveCount(isPhone(page) ? 0 : 1)
 })
 
 test('reopening an article marked unread elsewhere marks it read again', async ({ page }) => {
@@ -286,7 +309,8 @@ test('reopening an article marked unread elsewhere marks it read again', async (
   await page.getByText('Story 150').click()
   await first
   await page.goBack()
-  await expect(page.getByRole('heading', { name: 'Select an entry' })).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Reading pane' }).getByRole('heading', { name: 'Story 150' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Mark all read' })).toBeVisible()
   await page.route('**/entries/150', route => route.fulfill({ json: {
     entry: { id: 150, title: 'Story 150', feed_id: 1, read: false, starred: false, fetched_at: 1700000000 },
     content_html: '<p>Fresh copy</p>',
