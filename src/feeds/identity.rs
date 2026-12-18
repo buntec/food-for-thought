@@ -287,8 +287,8 @@ pub(super) fn store(tx: &Transaction<'_>, feed: i64, entries: &[Entry]) -> Resul
                 VALUES(?,?,?,?,?,?,?,?)",
             )?
             .execute(fields)?;
-            tx.prepare_cached("INSERT INTO entry_state(entry_id) VALUES(?)")?
-                .execute([key])?;
+            tx.prepare_cached("INSERT INTO entry_state(entry_id,feed_id) VALUES(?,?)")?
+                .execute([key, feed])?;
         } else {
             // UPDATE only. A missing payload is a tombstone.
             tx.prepare_cached("UPDATE entries SET url=?3,title=?4,author=?5,published_at=?6,updated_at=?7,content=?8

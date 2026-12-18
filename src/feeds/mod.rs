@@ -237,14 +237,35 @@ impl Storage {
         read: Option<bool>,
         starred: Option<bool>,
     ) -> Result<(), StorageError> {
-        self.write(move |db| {
-            let changed = db.execute("UPDATE entry_state SET
+        self.set_entries_state(vec![id], read, starred)
+            .await
+            .map(|_| ())
+    }
+
+    pub(crate) async fn set_entries_state(
+        &self,
+        ids: Vec<i64>,
+        read: Option<bool>,
+        starred: Option<bool>,
+    ) -> Result<usize, StorageError> {
+        const UPDATE: &str = "UPDATE entry_state SET
                 read_at=CASE ?1 WHEN 1 THEN coalesce(read_at,unixepoch()) WHEN 0 THEN NULL ELSE read_at END,
                 starred_at=CASE ?2 WHEN 1 THEN coalesce(starred_at,unixepoch()) WHEN 0 THEN NULL ELSE starred_at END
-                WHERE entry_id=?3", params![read,starred,id])?;
-            if changed == 0 {return Err(rusqlite::Error::QueryReturnedNoRows);}
-            Ok(())
-        }).await
+                WHERE entry_id=?3";
+        self.write(move |db| {
+            let tx = db.transaction()?;
+            {
+                let mut stmt = tx.prepare_cached(UPDATE)?;
+                for id in &ids {
+                    if stmt.execute(params![read, starred, id])? == 0 {
+                        return Err(rusqlite::Error::QueryReturnedNoRows);
+                    }
+                }
+            }
+            tx.commit()?;
+            Ok(ids.len())
+        })
+        .await
     }
 
     /// Returns the number of newly inserted articles.

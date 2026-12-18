@@ -128,6 +128,15 @@ impl Storage {
         config: FeedConfig,
         result: FetchResult,
     ) -> Result<(i64, bool), StorageError> {
+        self.subscribe_in(config, result, None).await
+    }
+
+    pub(crate) async fn subscribe_in(
+        &self,
+        config: FeedConfig,
+        result: FetchResult,
+        folder: Option<i64>,
+    ) -> Result<(i64, bool), StorageError> {
         self.write(move |db| {
             let tx = db.transaction()?;
             if let Some(id) = existing(&tx, &config, result.permanent_url.as_deref())? {
@@ -141,8 +150,8 @@ impl Storage {
             let state = result.state;
             let id = tx.query_row(
                 "INSERT INTO feeds(url,source,config,title,site_url,etag,last_modified,
-                    source_state,last_success_at)
-                 VALUES(?,?,?,?,?,?,?,?,unixepoch()) RETURNING id",
+                    source_state,folder_id,last_success_at,next_fetch_at)
+                 VALUES(?,?,?,?,?,?,?,?,?,unixepoch(),unixepoch()+?) RETURNING id",
                 params![
                     result.permanent_url.as_deref().unwrap_or(&config.url),
                     config.source,
@@ -152,6 +161,8 @@ impl Storage {
                     state.etag,
                     state.last_modified,
                     state.source_state.to_string(),
+                    folder,
+                    super::scheduler::DEFAULT_INTERVAL,
                 ],
                 |row| row.get(0),
             )?;
