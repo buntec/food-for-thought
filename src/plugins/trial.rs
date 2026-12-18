@@ -146,20 +146,40 @@ impl Replay {
                 e.column()
             )
         })?;
+        if exchange.request.len() > super::host::URL_LIMIT {
+            return Err("recorded request URL too long".into());
+        }
         if exchange.request != request {
             return Err(format!(
                 "expected saved request {}, got {request}. Record again with --save",
                 exchange.request
             ));
         }
-        if let Ok((url, _)) = &exchange.response {
+        // Reply also represents KV reads. HTTP successes always carry a page.
+        // Validate edited recordings before sending data through the worker pipes.
+        if let Ok((url, body)) = &exchange.response {
+            let body = body.as_ref().ok_or("expected a string response body")?;
+            if body.len() > crate::scrape::PAGE_LIMIT {
+                return Err("decoded response exceeds 8 MiB".into());
+            }
+            if url.len() > super::host::URL_LIMIT {
+                return Err("final URL too long".into());
+            }
             for target in [request, url] {
                 let url = reqwest::Url::parse(target).map_err(|e| e.to_string())?;
+                if !matches!(url.scheme(), "http" | "https")
+                    || !url.username().is_empty()
+                    || url.password().is_some()
+                {
+                    return Err("expected an HTTP(S) URL without credentials".into());
+                }
                 let host = url.host_str().unwrap_or_default();
                 if !hosts.iter().any(|h| h == host) {
                     return Err(super::host::undeclared_host(host));
                 }
             }
+        } else if line.len() > super::worker::FRAME {
+            return Err("recorded error exceeds the worker message limit".into());
         }
         Ok(exchange)
     }

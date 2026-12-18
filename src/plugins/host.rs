@@ -14,6 +14,7 @@ use std::{
 };
 
 pub(super) const QUOTA: usize = 64 * 1024;
+pub(super) const URL_LIMIT: usize = 8192;
 const CACHE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone)]
@@ -102,7 +103,7 @@ impl Host {
             *rate_limit = Some(limit);
         }
         let url = &response.url;
-        if url.as_str().len() > 8192 {
+        if url.as_str().len() > URL_LIMIT {
             return Err("final URL too long".into());
         }
         let revalidated = response.status == StatusCode::NOT_MODIFIED;

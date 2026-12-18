@@ -1849,6 +1849,28 @@ mod subscriptions {
             );
             assert!(!error.contains("at line 1"), "{error}");
         }
+        for (url, body, expected) in [
+            ("https://example.com/", Value::Null, "string response body"),
+            ("ftp://example.com/", json!(""), "HTTP(S)"),
+            (
+                "https://user@example.com/",
+                json!(""),
+                "without credentials",
+            ),
+            (
+                "https://example.com/",
+                Value::String("x".repeat(8 * 1024 * 1024 + 1)),
+                "exceeds 8 MiB",
+            ),
+        ] {
+            let extra = json!({"request":"https://example.com/","response":{"Ok":[url,body]}});
+            fs::write(path, format!("{record}{extra}")).unwrap();
+            let (error, _) = plugin_failure(root, &args);
+            assert!(
+                error.starts_with(&format!("{file}:5: {path}:2:")) && error.contains(expected),
+                "{error}"
+            );
+        }
         fs::write(path, record.repeat(3)).unwrap();
         let (error, _) = plugin_failure(root, &args);
         assert!(
