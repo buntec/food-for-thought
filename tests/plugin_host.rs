@@ -483,3 +483,38 @@ assert(#links == 2 and links[1]:text() == "first" and links[2]:text() == "second
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn json_preserves_literal_number_keys_and_numeric_values() {
+    let f = Fixture::new(Router::new()).await;
+    let result = f
+        .run(
+            "numbers",
+            r#"
+local data=ctx.json.decode('[{"$serde_json::private::Number":"42"},1.25,-3,1e-2]')
+assert(data[1]["$serde_json::private::Number"]=="42")
+return ctx.json.decode(ctx.json.encode(data))
+"#,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        result,
+        json!([{"$serde_json::private::Number":"42"},1.25,-3,0.01])
+    );
+    let config = json!({"$serde_json::private::Number":"7"});
+    fs::write(
+        f.root.path().join("plugins/echo.lua"),
+        r#"
+return {name="echo",api_version=1,hosts={},fetch=function(ctx) return ctx.config end}
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        f.plugins
+            .invoke(&f.host, "echo", Hook::Fetch, &config, &Value::Null)
+            .await
+            .unwrap(),
+        config
+    );
+}

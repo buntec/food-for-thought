@@ -177,6 +177,7 @@ impl Plugins {
             &mut rate_limit,
         )
         .await
+        .map(|(manifest, data)| (manifest, data.0))
         .map_err(|detail| PluginError {
             rate_limit,
             ..error(detail)

@@ -281,7 +281,9 @@ pub fn context(
         function(lua, |lua, s: mlua::String| {
             json::decode(
                 lua,
-                serde_json::from_slice(&s.as_bytes()).map_err(Error::external)?,
+                serde_json::from_slice::<json::Data>(&s.as_bytes())
+                    .map_err(Error::external)?
+                    .0,
             )
         })?,
     )?;

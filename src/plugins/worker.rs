@@ -26,7 +26,7 @@ static PROCESSES: Semaphore = Semaphore::const_new(8);
 static SLOTS: Semaphore = Semaphore::const_new(MAX_WORKERS);
 const FRAME: usize = 2 * 1024 * 1024;
 const IO_TIME: Duration = Duration::from_secs(35);
-type Output = Result<(Manifest, serde_json::Value), String>;
+type Output = Result<(Manifest, super::json::Data), String>;
 
 #[derive(Serialize, Deserialize)]
 enum Message {

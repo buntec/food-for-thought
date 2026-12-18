@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use mlua::{ChunkMode, Lua, LuaOptions, StdLib, Value, VmState};
 
-use super::{Hook, Manifest};
+use super::{Hook, Manifest, json::Data};
 
 const HEAP: usize = 16 * 1024 * 1024;
 pub(super) const TIME: Duration = Duration::from_millis(500);
@@ -56,7 +56,7 @@ pub(super) fn execute(
     line: Arc<AtomicUsize>,
     bridge: super::worker::Bridge,
     args: &str,
-) -> Result<(Manifest, serde_json::Value), String> {
+) -> Result<(Manifest, Data), String> {
     // Luau treats a literal NUL as end of input and ignores the remaining code.
     if let Some((before, _)) = source.split_once('\0') {
         let number = 1 + before.bytes().filter(|&b| b == b'\n').count();
@@ -83,7 +83,8 @@ pub(super) fn execute(
             let function = table
                 .raw_get::<mlua::Function>(hook.key())
                 .map_err(|_| mlua::Error::runtime(format!("missing {} hook", hook.key())))?;
-            let (config, entry) = serde_json::from_str(args).map_err(mlua::Error::external)?;
+            let (Data(config), Data(entry)) =
+                serde_json::from_str(args).map_err(mlua::Error::external)?;
             let ctx = super::api::context(&lua, &manifest, bridge.clone(), config)?;
             let value: Value = match hook {
                 Hook::Fetch => function.call(ctx)?,
@@ -91,7 +92,7 @@ pub(super) fn execute(
             };
             output = super::json::encode(value)?;
         }
-        Ok((manifest, output))
+        Ok((manifest, Data(output)))
     };
     let result = run();
     // Protected calls can catch an interrupt or replace its error object.
