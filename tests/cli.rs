@@ -497,6 +497,39 @@ mod subscriptions {
         );
     }
 
+    #[tokio::test]
+    async fn reimport_after_permanent_move_keeps_one_subscription() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let site = serve_fixture(
+            Router::new()
+                .route(
+                    "/old",
+                    get(|| async { axum::response::Redirect::permanent("/new") }),
+                )
+                .route("/new", get(|| async { RSS })),
+        )
+        .await;
+        let old = format!("{site}/old");
+        let file = root.join("move.opml");
+        std::fs::write(
+            &file,
+            format!(r#"<opml><body><outline xmlUrl="{old}"/></body></opml>"#),
+        )
+        .unwrap();
+        let import = ["import", file.to_str().unwrap()];
+        assert_eq!(run(root, &import, 0).await["added"], json!([old]));
+        run(root, &["refresh"], 0).await;
+        assert_eq!(run(root, &import, 0).await["skipped"], json!([old]));
+        assert_eq!(run(root, &["add", &old], 0).await["created"], false);
+        let feeds = run(root, &["list"], 0).await;
+        assert_eq!(feeds.as_array().unwrap().len(), 1);
+        assert_eq!(feeds[0]["url"], format!("{site}/new"));
+        run(root, &["remove", "1", "-y"], 0).await;
+        assert_eq!(run(root, &["add", &old], 0).await["created"], true);
+        assert_eq!(run(root, &import, 0).await["skipped"], json!([old]));
+    }
+
     async fn serve_fixture(app: Router) -> String {
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let site = format!("http://{}", socket.local_addr().unwrap());

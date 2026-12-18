@@ -43,11 +43,26 @@ pub(super) fn existing(
     target: Option<&str>,
 ) -> rusqlite::Result<Option<i64>> {
     db.query_row(
-        "SELECT id FROM feeds WHERE source=? AND config=? AND url IN (?,?) ORDER BY id LIMIT 1",
+        "SELECT id, 0 AS historical FROM feeds
+         WHERE source=?1 AND config=?2 AND url IN (?3,?4)
+         UNION ALL
+         SELECT f.id, 1 FROM feed_urls u JOIN feeds f ON f.id=u.feed_id
+         WHERE f.source=?1 AND f.config=?2 AND u.url IN (?3,?4)
+         ORDER BY historical, id LIMIT 1",
         params![config.source, config.config.to_string(), config.url, target],
         |row| row.get(0),
     )
     .optional()
+}
+
+// The initial fetch can redirect before the subscription has a row to update.
+fn remember_requested_url(db: &rusqlite::Connection, id: i64, url: &str) -> rusqlite::Result<()> {
+    db.execute(
+        "INSERT OR IGNORE INTO feed_urls(url, feed_id)
+         SELECT ?1,id FROM feeds WHERE id=?2 AND url<>?1",
+        (url, id),
+    )?;
+    Ok(())
 }
 
 impl Storage {
@@ -114,6 +129,10 @@ impl Storage {
         self.write(move |db| {
             let tx = db.transaction()?;
             if let Some(id) = existing(&tx, &config, result.permanent_url.as_deref())? {
+                if result.permanent_url.is_some() {
+                    remember_requested_url(&tx, id, &config.url)?;
+                    tx.commit()?;
+                }
                 return Ok((id, false));
             }
             let details = result.details.unwrap_or_default();
@@ -123,7 +142,7 @@ impl Storage {
                     source_state,last_success_at)
                  VALUES(?,?,?,?,?,?,?,?,unixepoch()) RETURNING id",
                 params![
-                    result.permanent_url.unwrap_or(config.url),
+                    result.permanent_url.as_deref().unwrap_or(&config.url),
                     config.source,
                     config.config.to_string(),
                     details.title,
@@ -134,6 +153,9 @@ impl Storage {
                 ],
                 |row| row.get(0),
             )?;
+            if result.permanent_url.is_some() {
+                remember_requested_url(&tx, id, &config.url)?;
+            }
             identity::store(&tx, id, &result.entries)?;
             tx.commit()?;
             Ok((id, true))
