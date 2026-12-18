@@ -37,7 +37,7 @@ impl FeedConfig {
     }
 }
 
-fn existing(
+pub(super) fn existing(
     db: &rusqlite::Connection,
     config: &FeedConfig,
     target: Option<&str>,

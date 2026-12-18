@@ -50,6 +50,8 @@ enum CliError {
     #[error(transparent)]
     Storage(#[from] fft_core::storage::StorageError),
     #[error(transparent)]
+    Import(#[from] fft_core::feeds::opml::ImportError),
+    #[error(transparent)]
     Config(#[from] ConfigError),
     #[error(transparent)]
     Http(#[from] fft_core::http::HttpError),

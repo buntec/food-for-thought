@@ -10,6 +10,7 @@ Run these commands with or without `fft serve`. They use the same local database
 ```sh
 fft add https://example.org/
 fft add https://example.org/ --select https://example.org/atom.xml
+fft import subscriptions.opml
 fft list
 fft entries --limit 10
 fft refresh 1 3
@@ -27,6 +28,25 @@ its URL or one-based number. A temporarily unavailable advertised feed stays
 in the choices with its error so another feed is never selected by accident.
 The first articles are available immediately. Adding the same subscription
 again leaves it unchanged. Both outcomes show the stored URL and title.
+
+`fft import subscriptions.opml` reads UTF-8 OPML locally. It accepts absolute
+HTTP(S) `xmlUrl` values without credentials. It queues the first new feed for
+immediate fetching and each subsequent one a second later. Import makes no
+network requests. Use `fft refresh` to fetch immediately without a running
+scheduler. A successful import does not verify that the URLs serve feeds.
+
+Folders have one level. Nested folders become a single name such as
+`News / Local`. Blank folder names are ignored. Only folders receiving new
+feeds are created. The first occurrence of a URL wins, ignoring fragments.
+Existing subscriptions keep their folder, title and schedule. A feed's
+initial title comes from `title`, then `text`, and may be absent until refresh.
+
+The report lists added and skipped URLs and gives a reason and one-based
+outline number for each invalid feed, counting folder outlines too. With
+`--json`, the object contains `added` and `skipped` URL arrays and an `invalid`
+array of objects with `outline` and `reason`. Invalid feeds do not prevent
+a successful import. An unreadable file or XML parsing error fails the
+command without importing subscriptions.
 
 Use the IDs from `list` to refresh specific feeds or omit IDs for all feeds.
 `entries` shows the latest 20 by default, ordered by publication time with

@@ -22,6 +22,8 @@ pub enum Command {
         #[arg(long)]
         select: Option<String>,
     },
+    /// Import subscriptions from an OPML file without fetching them
+    Import { file: std::path::PathBuf },
     /// Show subscriptions, unread counts and last errors
     List,
     /// Show the newest articles across all subscriptions
@@ -73,6 +75,34 @@ impl Command {
     pub async fn run(self, db: Storage, json: bool) -> Result<()> {
         let interactive = !json && io::stdin().is_terminal() && io::stderr().is_terminal();
         match self {
+            Self::Import { file } => {
+                let xml = std::fs::read_to_string(&file).map_err(|error| {
+                    CliError::Message(format!("cannot read {}: {error}", file.display()))
+                })?;
+                let report = db.import_opml(&xml).await?;
+                let mut out = io::stdout().lock();
+                if json {
+                    writeln!(out, "{}", json!(report))?;
+                } else {
+                    for url in &report.added {
+                        writeln!(out, "Added {}", plain(url))?;
+                    }
+                    for url in &report.skipped {
+                        writeln!(out, "Skipped {}", plain(url))?;
+                    }
+                    for issue in &report.invalid {
+                        writeln!(out, "Invalid outline {}: {}", issue.outline, issue.reason)?;
+                    }
+                    writeln!(
+                        out,
+                        "{} added, {} skipped, {} invalid",
+                        report.added.len(),
+                        report.skipped.len(),
+                        report.invalid.len()
+                    )?;
+                }
+                Ok(())
+            }
             Self::List => print_rows(json, &db.feed_summaries().await?, |f| {
                 format!(
                     "{}  {} unread  {}  {}{}",
