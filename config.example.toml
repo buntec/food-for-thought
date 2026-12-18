@@ -3,3 +3,6 @@
 
 # Maximum server log verbosity (off, error, warn, info, debug, trace).
 log_level = "info"
+
+# HTTP port on 127.0.0.1. Override with fft serve --port.
+port = 3000

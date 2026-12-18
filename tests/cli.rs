@@ -38,13 +38,18 @@ fn environment_overrides_are_read_only_and_missing_config_uses_defaults() {
     assert!(output.contains(&tmp.path().join("config/config.toml").display().to_string()));
     assert!(output.contains(&tmp.path().join("data").display().to_string()));
     assert!(output.contains("Log level: info"));
+    assert!(output.contains("Port: 3000"));
     assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
 }
 
 #[test]
 fn flags_override_environment_on_either_side_of_subcommand() {
     let tmp = tempdir().unwrap();
-    fs::write(tmp.path().join("config.toml"), "log_level = 'debug'").unwrap();
+    fs::write(
+        tmp.path().join("config.toml"),
+        "log_level = 'debug'\nport = 4321",
+    )
+    .unwrap();
     let data = tmp.path().join("other");
     let output = success(
         fft(tmp.path())
@@ -54,6 +59,7 @@ fn flags_override_environment_on_either_side_of_subcommand() {
             .arg(&data),
     );
     assert!(output.contains("Log level: debug"));
+    assert!(output.contains("Port: 4321"));
     assert!(output.contains(&data.display().to_string()));
 }
 
@@ -92,6 +98,8 @@ fn bad_config_reports_path_and_fails() {
         "log_level = '3'",
         "log_level = 'INFO'",
         "typo = true",
+        "port = 65536",
+        "port = -1",
         "log_level =",
     ] {
         fs::write(&file, input).unwrap();
@@ -131,5 +139,6 @@ fn closed_stderr_preserves_config_failure_status() {
 #[test]
 fn example_matches_defaults() {
     let example: fft_core::Config = toml::from_str(include_str!("../config.example.toml")).unwrap();
+    assert_eq!(example.port, fft_core::Config::default().port);
     assert_eq!(example.log_level, fft_core::Config::default().log_level);
 }

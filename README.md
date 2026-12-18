@@ -5,7 +5,7 @@ the shared `fft_core` library. See the [architecture](docs/architecture.md).
 
 ## Development
 
-Install stable Rust with Cargo, rustfmt and Clippy, plus [just](https://just.systems/).
+Install stable Rust with Cargo, rustfmt and Clippy, [just](https://just.systems/) and Node.js 24 with npm.
 With rustup and Cargo installed, run these commands from the repository root.
 
 ```sh
@@ -19,8 +19,46 @@ just ci
 ```
 
 Keep both overrides set for development. The example uses disposable storage
-that `cargo clean` removes. Tests use temporary directories. `just ci` checks
-formatting, runs Clippy with warnings as errors and runs the tests.
+that `cargo clean` removes. Tests use temporary directories. Plain `cargo build`
+and `cargo test` need no frontend setup. `just ci` checks Rust formatting,
+runs Clippy and Rust tests, installs locked frontend dependencies, runs ESLint,
+TypeScript and Vitest, builds the frontend and checks the release server.
+
+### Local development
+
+With the directory overrides above, run `cargo run -- serve` in one terminal.
+In another terminal, run the following from the repository root.
+
+```sh
+npm --prefix frontend ci  # skip if just ci already installed dependencies
+npm --prefix frontend run dev
+```
+
+Open the URL printed by Vite (normally http://127.0.0.1:5173). It reloads
+React changes and proxies `/api` to the backend. Try `/api/health` to check
+the connection. The debug server serves only the API. Restart it after
+Rust changes. Use Ctrl-C to stop each process.
+
+The backend binds only to 127.0.0.1. Set `port` in config.toml (default 3000)
+or override it with `cargo run -- serve --port 4000`. For that example start
+Vite with `FFT_BACKEND_PORT=4000 npm --prefix frontend run dev`.
+Port 0 lets the OS choose a port. The server logs its address at info level.
+
+### Standalone release
+
+Build the frontend before compiling the release binary. Repeat the frontend
+build whenever its sources change.
+
+```sh
+npm --prefix frontend ci
+npm --prefix frontend run build
+cargo build --locked --release
+./target/release/fft serve
+```
+
+Open http://127.0.0.1:3000 with the default settings. Cargo checks for the
+built page and its referenced assets in `frontend/dist` and embeds the files.
+Only the binary is needed at runtime.
 
 ## Configuration
 

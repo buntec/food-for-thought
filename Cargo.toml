@@ -9,13 +9,18 @@ license = "MIT"
 name = "fft_core"
 
 [dependencies]
+axum = "0.8"
 clap = { version = "4", features = ["derive", "env"] }
 dirs = "7"
+mime_guess = "2"
+rust-embed = { version = "8", features = ["debug-embed"] }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net"] }
 toml = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["json"] }
 
 [dev-dependencies]
 tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
