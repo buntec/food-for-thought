@@ -25,7 +25,7 @@ async fn fresh_database_and_reopen() {
     storage
         .write(|conn| {
             check_settings(conn)?;
-            conn.execute_batch("CREATE VIRTUAL TABLE temp.search USING fts5(body)")
+            conn.execute_batch("CREATE VIRTUAL TABLE search USING fts5(body)")
         })
         .await
         .unwrap();
@@ -37,6 +37,7 @@ async fn fresh_database_and_reopen() {
             .is_err()
     );
     drop(storage);
+    assert!(!dir.join("fft.sqlite3-wal").exists());
     Storage::open(&dir).await.unwrap();
     assert!(!dir.join("backups").exists());
 }
@@ -136,8 +137,10 @@ async fn concurrent_processes() {
             storage
                 .write(|conn| {
                     let tx = conn.transaction()?;
-                    tx.execute("INSERT INTO items VALUES (1)", [])?;
+                    let value: i64 =
+                        tx.query_row("SELECT value FROM items", [], |row| row.get(0))?;
                     std::thread::sleep(Duration::from_millis(3));
+                    tx.execute("UPDATE items SET value = ?1", [value + 1])?;
                     tx.commit()
                 })
                 .await
@@ -171,4 +174,120 @@ fn backup_failure_blocks_upgrade() {
     let result = Storage::initialize(dir.path(), &["DELETE FROM items"]);
     assert!(matches!(result, Err(StorageError::Io(_))));
     assert_eq!(values(&live).unwrap(), (0, 42));
+}
+
+#[test]
+fn rebuild_preserves_children_and_checks_references_before_commit() {
+    let dir = tempdir().unwrap();
+    let initial = "CREATE TABLE parent(id INTEGER PRIMARY KEY);
+        CREATE TABLE child(id INTEGER REFERENCES parent(id) ON DELETE CASCADE);
+        INSERT INTO parent VALUES (1);
+        INSERT INTO child VALUES (1);";
+    let rebuild = "CREATE TABLE replacement(id INTEGER PRIMARY KEY, extra TEXT);
+        INSERT INTO replacement(id) SELECT id FROM parent;
+        DROP TABLE parent;
+        ALTER TABLE replacement RENAME TO parent;";
+    Storage::initialize(dir.path(), &[initial]).unwrap();
+    let storage = Storage::initialize(dir.path(), &[initial, rebuild]).unwrap();
+    let live = Connection::open(dir.path().join(DATABASE)).unwrap();
+    let child = || {
+        live.query_row("SELECT id FROM child", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    assert_eq!(child(), 1);
+    assert!(
+        storage
+            .writer
+            .try_lock()
+            .unwrap()
+            .execute("INSERT INTO child VALUES (2)", [])
+            .is_err()
+    );
+    drop(storage);
+
+    let result = Storage::initialize(dir.path(), &[initial, rebuild, "UPDATE child SET id = 2"]);
+    assert!(matches!(
+        result,
+        Err(StorageError::ForeignKeyViolation { .. })
+    ));
+    assert_eq!(child(), 1);
+    assert_eq!(
+        live.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+}
+
+#[test]
+fn failed_retries_preserve_previous_snapshots() {
+    let dir = tempdir().unwrap();
+    let live = seed(dir.path());
+    let good = "UPDATE items SET value = 43";
+    Storage::initialize(dir.path(), &[good]).unwrap();
+    for _ in 0..=KEEP_BACKUPS {
+        assert!(matches!(
+            Storage::initialize(dir.path(), &[good, "DROP TABLE missing"]),
+            Err(StorageError::Migration { .. })
+        ));
+    }
+    assert_eq!(values(&live).unwrap(), (1, 43));
+    let backups = dir.path().join("backups");
+    assert_eq!(backups.read_dir().unwrap().count(), 1);
+    let original = Connection::open(backups.join("fft-1.sqlite3")).unwrap();
+    assert_eq!(values(&original).unwrap(), (0, 42));
+}
+
+#[test]
+fn interrupted_first_start_needs_no_snapshot() {
+    let dir = tempdir().unwrap();
+    assert!(
+        Storage::initialize(dir.path(), &["CREATE TABLE test(x); DROP TABLE missing"]).is_err()
+    );
+    Storage::initialize(dir.path(), MIGRATIONS).unwrap();
+    assert!(!dir.path().join("backups").exists());
+}
+
+#[test]
+fn backup_cleans_up_interrupted_copy_only() {
+    let dir = tempdir().unwrap();
+    let _live = seed(dir.path());
+    let backups = dir.path().join("backups");
+    fs::create_dir(&backups).unwrap();
+    let stale = backups.join(format!("{TEMP_PREFIX}abandoned"));
+    let unrelated = backups.join(".other");
+    File::create(&stale).unwrap();
+    File::create(&unrelated).unwrap();
+    Storage::initialize(dir.path(), MIGRATIONS).unwrap();
+    assert!(!stale.exists());
+    assert!(unrelated.exists());
+}
+
+#[tokio::test]
+async fn unfinished_transactions_are_rolled_back_before_reuse() {
+    let dir = tempdir().unwrap();
+    let live = seed(dir.path());
+    let storage = Storage::open(dir.path()).await.unwrap();
+    let failure = storage
+        .write(|conn| {
+            conn.execute_batch("BEGIN IMMEDIATE; DELETE FROM items; DROP TABLE missing; COMMIT")
+        })
+        .await;
+    assert!(matches!(failure, Err(StorageError::Sql(_))));
+    live.execute("UPDATE items SET value = 43", []).unwrap();
+    let unfinished = storage
+        .write(|conn| conn.execute_batch("BEGIN; DELETE FROM items"))
+        .await;
+    assert!(matches!(
+        unfinished,
+        Err(StorageError::UnfinishedTransaction)
+    ));
+    storage
+        .write(|conn| {
+            let tx = conn.transaction()?;
+            tx.execute("UPDATE items SET value = value + 1", [])?;
+            tx.commit()
+        })
+        .await
+        .unwrap();
+    assert_eq!(values(&live).unwrap().1, 44);
 }
