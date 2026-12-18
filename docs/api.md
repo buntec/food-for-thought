@@ -43,7 +43,10 @@ Batch refreshes run up to eight jobs at once, subject to the shared four-request
 limit per host. They skip gone feeds and return results in ascending feed ID order.
 A storage failure for one feed produces an internal error for that item and the
 other attempts continue. The request stays open until the batch finishes.
-Disconnecting may cancel outstanding attempts.
+Disconnecting may cancel outstanding attempts. On shutdown the server stops
+starting batch jobs and cancels pending manual fetches. Cancelled attempts
+return a result with error code `busy`. Interrupted subscription discovery
+returns HTTP 409 with the same code. Writes already in progress drain normally.
 
 ## Reading
 
@@ -93,8 +96,14 @@ The inner limit bounds article lookups to the requested page plus one.
 
 ## Live updates
 
-Open one same-origin `new EventSource("/api/events")` per reader. Parse
-`message.data` as JSON using `LibraryEvent` from `frontend/src/api.generated.ts`.
+Open one same-origin `new EventSource("/api/events")` per visible reader.
+With HTTP/1.1, browsers typically allow about six connections per origin across
+all tabs. Each stream holds one connection and enough tabs can stall API calls.
+Close the stream and cancel pending retries when a tab becomes hidden or the
+reader unmounts. Reopen on visibility and use the initial reload to catch up.
+Sharing one stream across tabs also works.
+
+Parse `message.data` as JSON using `LibraryEvent` from `frontend/src/api.generated.ts`.
 Use `onmessage` for all types. The stream carries hints. Fetch current details
 through the reader API and coalesce invalidations arriving together.
 
@@ -105,7 +114,11 @@ through the reader API and coalesce invalidations arriving together.
 | `{"type":"entries","added":3}` | Refresh lists, article details and counts. Offer a fresh first page for arrivals. Zero added can mean edits or deletions. |
 | `{"type":"state"}` | Refetch read and starred flags, filtered lists and unread counts. Covers bulk writes. |
 | `{"type":"fetch","feed_id":42,"active":true}` | Show activity for this feed. False ends it, including on cancellation. Applies to scheduled and manual HTTP attempts in this server. |
-| `{"type":"refresh","completed":4,"failed":1}` | Four committed results include one failure. Check feeds for error details. Includes CLI refreshes and initial subscription fetches. |
+| `{"type":"refresh","completed":4,"failed":1}` | Four committed results include one failure. Check feeds for error details. Includes CLI refreshes and the first scheduled fetch after import. |
+
+Adding a new subscription through `fft add` or `POST /api/feeds` sends
+`feeds` and, if articles were inserted, `entries`. Do not wait for a `refresh`
+event after adding a feed.
 
 Every connection starts with reload, including automatic reconnects.
 A slow consumer that overruns the shared buffer also gets reload and resumes
@@ -115,7 +128,14 @@ across the library between samples. They can include work unrelated to the
 current request. Use the HTTP response for a particular batch.
 
 The usual listener rules apply. Password streams recheck the session before
-sending updates and every second while idle. On error, probe `GET /api/health`.
-On 401 close EventSource and return to sign-in. On 403 check listener policy.
-Allow automatic reconnect for transient disconnects. Close the stream when
-leaving the reader. Disable response buffering on any reverse proxy.
+sending updates and every second while idle. Disable response buffering on
+any reverse proxy.
+
+In the error handler, check the source's `readyState`.
+
+- For `EventSource.CONNECTING`, let the browser retry.
+- For `EventSource.CLOSED`, the browser has stopped retrying. Probe
+  `GET /api/health`. On 401 return to sign-in. On 403 stop and check listener
+  policy. Otherwise, even if the probe fails, create a new EventSource after
+  a delay with exponential backoff. Reset the delay on success. Only retry
+  while the reader is visible and mounted.

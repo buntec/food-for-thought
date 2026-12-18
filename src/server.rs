@@ -51,6 +51,7 @@ pub async fn serve(listeners: Vec<Listener>, storage: Storage) -> Result<(), Ser
     let progress = events.clone();
     let scheduler =
         crate::feeds::Scheduler::new(storage.clone(), crate::feeds::FeedSource::new(http.clone()))
+            .with_shutdown(stopped.clone())
             .with_progress(move |feed_id, active| {
                 let _ = progress.send(events::LibraryEvent::Fetch { feed_id, active });
             });
