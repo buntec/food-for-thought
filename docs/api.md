@@ -2,7 +2,7 @@
 
 All routes below are relative to `/api`. The [listener rules](architecture.md#access) apply.
 Use JSON for requests with bodies. Timestamps are Unix seconds. Render metadata as text
-and validate link schemes before navigation. No route serves article bodies yet.
+and validate link schemes before navigation.
 
 The wire types live in [api.generated.ts](../frontend/src/api.generated.ts).
 After changing the Rust structs, run `just api-types` and commit the result.
@@ -46,6 +46,38 @@ other attempts continue. The request stays open until the batch finishes.
 Disconnecting may cancel outstanding attempts.
 
 ## Reading
+
+GET /entries/{id} returns EntryDetail with `entry` metadata and `content_html`.
+Only insert that field as an HTML fragment in a normal HTML article container.
+Keep metadata in text nodes. A missing body is null and a fully stripped body
+can be empty. Missing or deleted entries return 404. Reading leaves state unchanged.
+
+The server rebuilds the stored original on every detail request. It preserves
+article structure, direction, list numbering and code. MathML becomes escaped
+alternative text or formula text. Forms lose their controls and wrapper.
+Scripts, publisher styling and hidden subtrees are removed.
+
+Relative URLs resolve against the first usable entry, site or feed URL.
+Article and entry URLs use HTTP(S) without credentials. Only explicit anchor
+links also accept mailto. Links open with `target="_blank"` and
+`rel="noopener noreferrer"`. Frames, video and audio become links to a
+validated source when available. Inside an existing link, media becomes a
+text label and the surrounding link keeps its destination. No players or
+objects embed.
+
+Only images embed. The browser loads them directly with lazy loading and no
+referrer. After an unusable or missing src, the server tries srcset, data-src
+and data-srcset in order, emitting one validated URL. It checks up to 32
+candidates per list and skips URL inputs over 16 KiB. Positive integer image
+dimensions up to 4096 are retained. Hidden and tiny images are filtered
+heuristically. Other images can still track readers.
+
+Two article jobs can run at once. To bound malformed HTML expansion the parser
+checks every 64 input bytes or less. It stops at 192 parser handles (including
+open elements and active formatting), 40,000 nodes, an 8 MiB attribute budget
+or one second of parsing. Serialization stops at a token boundary after reaching
+16 MiB. These thresholds can be exceeded by the last chunk or token. The reader
+may receive a partial article. Keep a link to the original available.
 
 GET /entries takes EntryQuery parameters. Combine feed_id, folder_id, unread and
 starred by intersection. Omit either boolean to accept both states, or send true

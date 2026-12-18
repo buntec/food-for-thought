@@ -21,6 +21,7 @@ fn bindings() -> String {
         EntryQuery,
         Entry,
         EntryPage,
+        article::EntryDetail,
         StateChange,
         Updated,
         MarkRead
@@ -479,4 +480,88 @@ fn publisher_retry_delays_are_bounded_for_clients() {
         });
         assert_eq!(error.retry_after_seconds, Some(expected));
     }
+}
+
+#[tokio::test]
+async fn article_detail_sanitizes_only_on_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Storage::open(dir.path()).await.unwrap();
+    let app = app(&db);
+    let feed = db
+        .add_feed(
+            FeedConfig::builtin("https://feed.test/rss/items".into()),
+            None,
+        )
+        .await
+        .unwrap();
+    let original = "<base href='https://evil.test/'><script>unsafe()</script><a href='next'>next</a><img src='pic'>";
+    for (i, (url, site, expected)) in [
+        (
+            Some("https://post.test/a/page"),
+            Some("https://site.test/"),
+            "https://post.test/a/",
+        ),
+        (
+            Some("javascript:bad"),
+            Some("https://site.test/b/"),
+            "https://site.test/b/",
+        ),
+        (None, Some("relative"), "https://feed.test/rss/"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        db.store_fetch(
+            feed,
+            crate::feeds::FetchResult {
+                details: Some(crate::feeds::FeedDetails {
+                    title: None,
+                    site_url: site.map(String::from),
+                }),
+                entries: vec![crate::feeds::Entry {
+                    source_id: Some(i.to_string()),
+                    url: url.map(String::from),
+                    content: Some(original.into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let item = read(&app, "entries").await["entries"][0].clone();
+        let detail = read(&app, &format!("entries/{}", item["id"])).await;
+        assert_eq!(detail["entry"], item);
+        if i > 0 {
+            assert!(item["url"].is_null());
+        }
+        let body = detail["content_html"].as_str().unwrap();
+        assert!(body.contains(&format!("href=\"{expected}next\"")));
+        assert!(body.contains(&format!("src=\"{expected}pic\"")));
+        assert!(!body.contains("unsafe") && !body.contains("evil"));
+        let stored = db.entries(feed).await.unwrap().pop().unwrap();
+        assert_eq!(stored.content.as_deref(), Some(original));
+        assert_eq!(stored.read_at, None);
+    }
+    db.store_fetch(
+        feed,
+        crate::feeds::FetchResult {
+            entries: vec![crate::feeds::Entry {
+                title: Some("empty".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        read(&app, "entries/4").await.get("content_html"),
+        Some(&Value::Null)
+    );
+    db.remove_feed(feed).await.unwrap();
+    assert_eq!(
+        request(&app, "GET", "entries/1", Value::Null, 404).await["code"],
+        "not_found"
+    );
 }
