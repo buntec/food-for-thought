@@ -368,12 +368,24 @@ impl Policy {
             }
         };
         self.attempts.release(&slot);
+        self.issue_session(hash).await
+    }
+
+    async fn issue_session(&self, hash: String) -> Response {
+        // Rotation can finish while the blocking password check runs.
+        match self.current_hash().await {
+            Ok(current) if current != hash => return StatusCode::UNAUTHORIZED.into_response(),
+            Err(status) => return status.into_response(),
+            Ok(_) => {}
+        }
         let Ok(bytes) = random::<32>() else {
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         };
         let token = bytes.map(|b| format!("{b:02x}")).concat();
         let mut sessions = self.sessions.lock().unwrap();
-        sessions.retain(|_, session| session.issued.elapsed() < LIFETIME && session.hash == hash);
+        // Concurrent checks can finish out of order. A different hash might
+        // belong to a newer session. Each request checks its own hash.
+        sessions.retain(|_, session| session.issued.elapsed() < LIFETIME);
         sessions.insert(
             token.clone(),
             Session {
@@ -525,6 +537,26 @@ mod tests {
         ] {
             assert!(!policy.same_origin(&req.body(Body::empty()).unwrap()));
         }
+    }
+
+    #[tokio::test]
+    async fn verification_finishing_after_rotation_cannot_replace_new_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let config: Listener = toml::from_str("bind='127.0.0.1:3000'\nauth='password'").unwrap();
+        let policy = config
+            .policy(([127, 0, 0, 1], 3000).into(), dir.path())
+            .unwrap();
+        fs::write(&policy.path, "new").unwrap();
+        let current = policy.issue_session("new".into()).await;
+        let stale = policy.issue_session("old".into()).await;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            current.headers()[header::SET_COOKIE].clone(),
+        );
+        assert!(policy.authenticated(&headers).await.unwrap());
+        assert_eq!(stale.status(), StatusCode::UNAUTHORIZED);
+        assert!(!stale.headers().contains_key(header::SET_COOKIE));
     }
 
     #[tokio::test]
