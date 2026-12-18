@@ -1,9 +1,16 @@
-import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test } from 'vitest'
-import { App } from './App'
+import { apply } from './reading'
+import type { Entry, Feed } from './api.generated'
 
-test('identifies the reader and shows its startup message', () => {
-  const html = renderToStaticMarkup(<App />)
-  expect(html).toMatch(/<h1[^>]*>food-for-thought<\/h1>/)
-  expect(html).toContain('Your feed reader is running.')
+test('bulk read respects folder, star and arrival cutoff', () => {
+  const entry = { id: 9, feed_id: 1, starred: true, read: false } as Entry
+  const change = {
+    list: { snapshot: 9, folder_id: 2, starred: true },
+    feeds: [{ id: 1, folder_id: 2 }, { id: 2, folder_id: null }] as Feed[],
+    entries: [entry],
+  }
+  expect(apply(entry, change).read).toBe(true)
+  for (const patch of [{ id: 10 }, { feed_id: 2 }, { starred: false }]) {
+    expect(apply({ ...entry, ...patch }, change).read).toBe(false)
+  }
 })

@@ -76,6 +76,10 @@ test-rust *args:
 test-frontend *args: _frontend-deps
     cd frontend && npx vitest run "$@"
 
+# Run the reader in Chromium (install once with cd frontend && npx playwright install chromium)
+test-browser *args: _frontend-deps
+    cd frontend && npm run browser -- "$@"
+
 # Format the Rust code
 fmt:
     cargo fmt --all
