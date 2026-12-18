@@ -19,15 +19,16 @@ In one terminal, serve the site from fft's repository and leave it running:
 python3 -m http.server 8000 --bind 127.0.0.1 --directory examples/site
 ```
 
-In a second terminal, also in the repository, give the tutorial its own config and library so that your real
-one stays as it is:
+In a second terminal, give the tutorial a new directory for its config and library, so that your real ones stay
+as they are:
 
 ```sh
-export FFT_CONFIG_DIR="$HOME/fft-tutorial/config"
-export FFT_DATA_DIR="$HOME/fft-tutorial/data"
+export TUTORIAL="$(mktemp -d)"
+export FFT_CONFIG_DIR="$TUTORIAL/config"
+export FFT_DATA_DIR="$TUTORIAL/data"
 ```
 
-Use this terminal for all commands below. With a real site, first try `fft add URL`. Many sites have a feed that
+Use this terminal for all commands below, as the settings last until you close it. With a real site, first try `fft add URL`. Many sites have a feed that
 they don't mention, and fft looks for it.
 
 ## When selectors are enough
@@ -105,11 +106,11 @@ network tab of your browser's developer tools for a JSON API that the page loads
 fft plugin new notices
 ```
 
-This creates `notices.lua` in `~/fft-tutorial/config/plugins`, along with type definitions for
+This creates `notices.lua` and prints its full path. Next to it are type definitions for
 [your editor](#set-up-your-editor). The new plugin collects all links of a page. Try it:
 
 ```sh
-fft plugin test ~/fft-tutorial/config/plugins/notices.lua --url http://localhost:8000/notices/
+fft plugin test "$TUTORIAL/config/plugins/notices.lua" --url http://localhost:8000/notices/
 ```
 
 It fails with `undeclared host: localhost. Add it to hosts in the plugin`. A plugin can only reach the hosts it
@@ -251,10 +252,10 @@ If the site changes one day, `fft list` shows the error and your articles stay. 
 With a saved response you can work on the plugin offline and without bothering the site:
 
 ```sh
-fft plugin test ~/fft-tutorial/config/plugins/notices.lua --url http://localhost:8000/notices/ \
-  --save notices.jsonl
-fft plugin test ~/fft-tutorial/config/plugins/notices.lua --url http://localhost:8000/notices/ \
-  --replay notices.jsonl
+fft plugin test "$TUTORIAL/config/plugins/notices.lua" --url http://localhost:8000/notices/ \
+  --save "$TUTORIAL/notices.jsonl"
+fft plugin test "$TUTORIAL/config/plugins/notices.lua" --url http://localhost:8000/notices/ \
+  --replay "$TUTORIAL/notices.jsonl"
 ```
 
 Add `--json` to check the result in a script or in CI. The [command line guide](cli.md#develop-a-plugin) covers
@@ -267,20 +268,20 @@ with its own name, and try it on the stored notices. `fft list` shows the feed's
 
 ```sh
 fft plugin new harbour --transform
-fft plugin test ~/fft-tutorial/config/plugins/harbour.lua --feed 2
+fft plugin test "$TUTORIAL/config/plugins/harbour.lua" --feed 2
 fft transforms 2 --set '[{"name":"harbour"}]'
 ```
 
-From now on new and changed notices get the tag. Existing ones stay as they are.
+`--set` replaces the feed's whole list of transforms. From now on new and changed notices get the tag. Existing ones stay as they are.
 
 ### 7. Clean up
 
 Stop the site with Ctrl-C. Copy anything you want to keep to the `plugins` folder of your real
-[config directory](configuration.md#config-file-and-directories), then delete the rest:
+[config directory](configuration.md#config-file-and-directories), then delete the tutorial's directory:
 
 ```sh
-unset FFT_CONFIG_DIR FFT_DATA_DIR
-rm -r ~/fft-tutorial notices.jsonl
+rm -r "$TUTORIAL"
+unset TUTORIAL FFT_CONFIG_DIR FFT_DATA_DIR
 ```
 
 ### Where to go from here
