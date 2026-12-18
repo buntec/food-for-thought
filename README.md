@@ -47,3 +47,25 @@ send results to stdout and readable errors to stderr with a failing exit code.
 At server startup call `fft_core::init_server_logging` once and use `tracing`
 events with named fields. The subscriber writes JSON lines to stderr at the
 configured `log_level` (default `info`).
+
+## SQLite storage
+
+Database commands and the server open `fft_core::storage::Storage::open(&paths.data_dir).await`
+once and clone the handle. Use a local disk for the data directory. Opening creates
+the directory and `fft.sqlite3` as needed. The `fft.lock` file coordinates startup
+across processes and stays in place when the lock is released.
+
+Pass synchronous rusqlite closures to `read` or `write`. Tokio runs them on blocking
+threads using two read-only connections and one writer. Each connection enables
+foreign keys and waits up to five seconds for busy locks. Use a transaction inside
+`write` for changes that must commit together.
+
+To extend the schema, add a numbered SQL file under `migrations/` and append its
+`include_str!` to `MIGRATIONS` in `src/storage/mod.rs`. Leave existing migrations
+unchanged. The runner owns the transaction and updates `PRAGMA user_version` to
+the number of applied files. Keep transaction control out of migration SQL.
+
+Before upgrading an existing database, fft takes a consistent SQLite backup
+including committed WAL changes. The three latest snapshots are kept under
+`backups/fft-<number>.sqlite3` in the data directory. A backup failure prevents
+migration. If a migration fails, the whole upgrade rolls back.

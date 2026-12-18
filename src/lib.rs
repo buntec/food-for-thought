@@ -1,4 +1,4 @@
-//! Shared configuration and diagnostics for fft commands and the server.
+//! Shared configuration, storage and diagnostics for fft commands and the server.
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -103,3 +103,5 @@ pub fn init_server_logging(
         .with_max_level(config.log_level)
         .try_init()
 }
+
+pub mod storage;
