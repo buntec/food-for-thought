@@ -42,6 +42,32 @@ fn output(mut value: Value, previous: &Entry) -> Result<Option<(Entry, Vec<Strin
     Ok(Some((plugin::entry(value, Some(previous))?, tags)))
 }
 
+impl PluginSource {
+    pub async fn apply_transform(
+        &self,
+        name: &str,
+        config: &Value,
+        current: &Entry,
+    ) -> Result<Option<(Entry, Vec<String>)>, crate::plugins::PluginError> {
+        let mut input = serde_json::to_value(current).expect("serializable entry");
+        let fields = input.as_object_mut().unwrap();
+        fields.retain(|_, v| !v.is_null());
+        if let Some(id) = fields.remove("source_id") {
+            fields.insert("id".into(), id);
+        }
+        let mut result = self
+            .plugins
+            .transform(&self.host, name, config, &input, |value| {
+                output(value, current)
+            })
+            .await?;
+        if let Some((entry, _)) = &mut result {
+            entry.source_id = current.source_id.clone();
+        }
+        Ok(result)
+    }
+}
+
 pub(super) struct Batch {
     pub result: FetchResult,
     pub plan: identity::Plan,
@@ -109,21 +135,8 @@ pub(super) async fn prepare(
             }
             let mut config = step.config.clone();
             config["url"] = url.into();
-            let mut input = serde_json::to_value(&current).expect("serializable entry");
-            let fields = input.as_object_mut().unwrap();
-            fields.retain(|_, v| !v.is_null());
-            if let Some(id) = fields.remove("source_id") {
-                fields.insert("id".into(), id);
-            }
-            match source
-                .plugins
-                .transform(&source.host, &step.name, &config, &input, |value| {
-                    output(value, &current)
-                })
-                .await
-            {
-                Ok(Some((mut edited, tags))) => {
-                    edited.source_id = original.source_id.clone();
+            match source.apply_transform(&step.name, &config, &current).await {
+                Ok(Some((edited, tags))) => {
                     current = edited;
                     for tag in tags {
                         contributions.push((tag, format!("transform:{}", step.name)));

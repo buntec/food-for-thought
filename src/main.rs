@@ -1,4 +1,5 @@
 mod commands;
+mod plugin;
 mod worker_memory;
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -18,7 +19,7 @@ struct Cli {
     #[arg(long, global = true, env = "FFT_DATA_DIR", hide_env_values = true)]
     data_dir: Option<OsString>,
 
-    /// Print machine-readable output for feed commands and config
+    /// Print machine-readable output for feed and plugin commands and config
     #[arg(long, global = true)]
     json: bool,
 
@@ -33,6 +34,9 @@ enum Command {
         name: String,
         hook: Option<fft_core::plugins::Hook>,
     },
+    /// Create, inspect and try Luau plugins
+    #[command(subcommand)]
+    Plugin(plugin::Command),
     #[command(flatten)]
     Feeds(commands::Command),
     /// Check the configuration and show effective paths and settings
@@ -90,6 +94,10 @@ fn run(cli: Cli) -> Result<(), CliError> {
 
     match cli.command {
         Command::PluginWorker { .. } => unreachable!(),
+        Command::Plugin(command) => {
+            let runtime = tokio::runtime::Runtime::new().map_err(CliError::Runtime)?;
+            return runtime.block_on(command.run(&paths, plugins()?, cli.json));
+        }
         Command::Feeds(command) => {
             let runtime = tokio::runtime::Runtime::new().map_err(CliError::Runtime)?;
             return runtime.block_on(async {

@@ -1,6 +1,9 @@
 //! File-backed Luau plugins. Each evaluation reads a fresh source snapshot.
 mod api;
 mod host;
+mod trial;
+pub use manifest::valid_name;
+pub use trial::Trial;
 pub(crate) mod json;
 mod manifest;
 mod vm;
@@ -99,6 +102,20 @@ impl Plugins {
             directory: config_dir.join("plugins"),
             executable,
         }
+    }
+
+    /// Use an uninstalled file with the same naming rules as installed plugins.
+    pub async fn for_file(mut self, file: &Path) -> Result<(Self, Manifest), PluginError> {
+        if file.extension().is_none_or(|ext| ext != "lua") {
+            return Err(PluginError {
+                path: file.into(),
+                rate_limit: None,
+                detail: "1: use a .lua file".into(),
+            });
+        }
+        self.directory = file.parent().unwrap().into();
+        let manifest = self.evaluate(file.into(), None, None).await?.manifest;
+        Ok((self, manifest))
     }
 
     /// Missing directories are empty. A broken plugin has its own result.

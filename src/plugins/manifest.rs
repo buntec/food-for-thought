@@ -14,7 +14,7 @@ pub struct Manifest {
     pub(super) transform_line: usize,
 }
 
-pub(super) fn valid_name(s: &str) -> bool {
+pub fn valid_name(s: &str) -> bool {
     (1..=64).contains(&s.len())
         && s.as_bytes()[0].is_ascii_alphanumeric()
         && s.bytes()

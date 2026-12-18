@@ -93,6 +93,56 @@ Use `--set '[]'` to clear the selected list. fft checks the files and options be
 the list. Assignments leave subscription identity and existing articles intact.
 See [entry transforms](ingestion.md#entry-transforms-task-210).
 
+## Develop a plugin
+
+Create a scraper and record its first run. This example puts the config in
+the current directory so the generated paths match the commands below.
+
+```sh
+export FFT_CONFIG_DIR="$PWD"
+fft plugin new links
+fft plugin test plugins/links.lua --url https://example.com/ --save links.jsonl
+fft plugin test plugins/links.lua --url https://example.com/ --replay links.jsonl --json
+fft plugin new label --transform
+fft plugin test plugins/label.lua
+fft plugin list
+```
+
+`new` creates a commented file under the config directory's `plugins` folder
+and refuses to overwrite it. Use 1–64 ASCII letters, digits, underscores or
+hyphens and start with a letter or digit. Keep the manifest name equal to
+the filename stem. To scrape another site, change the hosts and selector in
+the file, then pass its URL with `--url`. Supply options with `--config` as
+for [a subscription](#use-a-source-plugin).
+
+`test` accepts any local `.lua` path. It calls just the selected hook.
+If both hooks exist, use `--transform` to choose the transform. The default
+URL is `https://example.com/` and the sample entry has the title “Example”.
+Use `fft plugin test plugins/label.lua --feed 12` to transform feed 12's
+stored entries in ID order using its subscription URL. These articles may
+already have been transformed. The test reads the library without migrating
+it. KV starts empty, persists across entries and disappears when the test ends.
+A failing transform stops the test at the first error.
+
+`--save` creates a new JSON Lines file with each requested URL and either
+the final URL and decoded body or the HTTP service error. Check for sensitive
+URLs and content before sharing. `--replay` makes no network requests.
+Use the same URLs in the same order. Missing and mismatched responses fail
+the command even if the plugin catches the error.
+
+With `--json`, `new` prints `name` and `file`. `list` returns an array with
+`name`, `api_version`, `hooks`, `hosts`, `feeds` and `problems`. Global transforms
+have `global: true` and a null feed ID. Broken files and missing assignments
+appear alongside healthy files and the listing still succeeds.
+
+For CI, check the exit status of `test --json`. A run prints `details`,
+`entries`, a `dropped` count and `logs` on stdout. Look for `source_id` for the
+publisher ID and `tags` for transform contributions. On failure, stderr
+contains a JSON object with `error`. Logs and partial results may still appear
+on stdout. Exit 1 means a failed run or setup error and exit 2 means invalid
+command syntax. A valid empty result succeeds, so assert the expected entries
+in your tests.
+
 ## Import OPML
 
 `fft import subscriptions.opml` reads OPML locally. A byte order mark takes

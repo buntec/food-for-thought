@@ -13,14 +13,20 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-const QUOTA: usize = 64 * 1024;
+pub(super) const QUOTA: usize = 64 * 1024;
 const CACHE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct Host {
     http: HttpClient,
-    db: Storage,
+    backend: Backend,
     cache: Arc<Mutex<VecDeque<Arc<Cached>>>>,
+}
+
+#[derive(Clone)]
+enum Backend {
+    Library(Storage),
+    Test(Arc<Mutex<super::trial::Trial>>),
 }
 
 struct Cached {
@@ -45,7 +51,15 @@ impl Host {
     pub fn new(http: HttpClient, db: Storage) -> Self {
         Self {
             http,
-            db,
+            backend: Backend::Library(db),
+            cache: Default::default(),
+        }
+    }
+
+    pub fn trial(http: HttpClient, trial: Arc<Mutex<super::trial::Trial>>) -> Self {
+        Self {
+            http,
+            backend: Backend::Test(trial),
             cache: Default::default(),
         }
     }
@@ -135,6 +149,19 @@ impl Host {
         request: Request,
         rate_limit: &mut Option<RateLimit>,
     ) -> Reply {
+        let db = match &self.backend {
+            Backend::Library(db) => db,
+            Backend::Test(state) => {
+                let Request::Get { url, hosts } = request else {
+                    return state.lock().unwrap().local(request);
+                };
+                if let Some(reply) = state.lock().unwrap().replay(&url, &hosts) {
+                    return reply;
+                }
+                let reply = self.get(url.clone(), hosts, rate_limit).await;
+                return state.lock().unwrap().record(url, reply);
+            }
+        };
         let plugin = name.to_owned();
         let result = match request {
             Request::Get { url, hosts } => return self.get(url, hosts, rate_limit).await,
@@ -142,8 +169,7 @@ impl Host {
                 tracing::info!(%plugin,?message,"plugin");
                 None
             }
-            Request::Read(key) => self
-                .db
+            Request::Read(key) => db
                 .read(move |conn| {
                     conn.query_row(
                         "SELECT value FROM plugin_kv WHERE plugin=? AND key=?",
@@ -157,8 +183,7 @@ impl Host {
             Request::Write(key, value) => {
                 // Replace under BEGIN IMMEDIATE. Dropping the transaction on
                 // overflow restores the old value, even across fft processes.
-                let accepted = self
-                    .db
+                let accepted = db
                     .write(move |conn| {
                         let tx = conn.transaction()?;
                         tx.execute(

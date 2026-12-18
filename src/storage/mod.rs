@@ -28,7 +28,7 @@ const MIGRATIONS: &[&str] = &[
 ];
 const TEMP_PREFIX: &str = ".fft-backup-";
 const KEEP_BACKUPS: usize = 3;
-const DATABASE: &str = "fft.sqlite3";
+pub(crate) const DATABASE: &str = "fft.sqlite3";
 
 #[derive(Debug, Error)]
 pub enum StorageError {

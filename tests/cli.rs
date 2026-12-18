@@ -1801,6 +1801,187 @@ mod subscriptions {
     }
 
     #[tokio::test]
+    async fn plugin_tools_create_record_and_replay() {
+        use std::fs;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let new = ["plugin", "new", "news"];
+        let created = run(root, &new, 0).await;
+        let file = created["file"].as_str().unwrap();
+        let template = fs::read_to_string(file).unwrap();
+        assert!(template.contains("--"));
+        run(root, &new, 1).await;
+        run(root, &["plugin", "new", "../escape"], 1).await;
+        assert_eq!(fs::read_to_string(file).unwrap(), template);
+        fs::write(file, template.replace("example.com", "127.0.0.1")).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let site = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                Router::new().route("/", get(|| async { "<a href='/story'> Story </a>" })),
+            )
+            .await
+            .unwrap();
+        });
+        let fixture = root.join("responses.jsonl");
+        let path = fixture.to_str().unwrap();
+        let live = run(
+            root,
+            &["plugin", "test", file, "--url", &site, "--save", path],
+            0,
+        )
+        .await;
+        assert_eq!(live["entries"][0]["url"], format!("{site}/story"));
+        assert_eq!(live["logs"][0], "Found 1 links");
+        server.abort();
+        let _ = server.await;
+        fs::rename(file, root.join("news.lua")).unwrap();
+        let file = root.join("news.lua");
+        let file = file.to_str().unwrap();
+        assert_eq!(
+            run(
+                root,
+                &["plugin", "test", file, "--url", &site, "--replay", path],
+                0
+            )
+            .await,
+            live
+        );
+        run(
+            root,
+            &["plugin", "test", file, "--url", &site, "--save", path],
+            1,
+        )
+        .await;
+        fs::write(
+            file,
+            r#"return {name="news",api_version=1,hosts={"127.0.0.1"},
+            fetch=function(ctx)
+                pcall(ctx.http.get,ctx.config.url .. "other")
+                return {entries={}}
+            end}"#,
+        )
+        .unwrap();
+        run(
+            root,
+            &["plugin", "test", file, "--url", &site, "--replay", path],
+            1,
+        )
+        .await;
+        assert!(!root.join("data").exists());
+    }
+
+    #[tokio::test]
+    async fn plugin_tools_inspect_assignments_and_transform_without_writes() {
+        use std::fs;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        run(root, &["plugin", "new", "news"], 0).await;
+        let dir = root.join("config/plugins");
+        fs::write(
+            dir.join("news.lua"),
+            r#"return {name="news",api_version=1,hosts={},fetch=function(ctx)
+            return {entries={{id="x",title="First"},{title="Second"}}}
+        end}"#,
+        )
+        .unwrap();
+        run(root, &["add", "example.org", "--plugin", "news"], 0).await;
+        let new = run(root, &["plugin", "new", "tag", "--transform"], 0).await;
+        let file = new["file"].as_str().unwrap();
+        let sample = ["plugin", "test", file, "--feed", "1"];
+        let result = run(root, &sample, 0).await;
+        assert_eq!(result["entries"][0]["tags"][0], "tag");
+        assert_eq!(result["logs"].as_array().unwrap().len(), 2);
+        run(
+            root,
+            &["transforms", "1", "--set", r#"[{"name":"tag"}]"#],
+            0,
+        )
+        .await;
+        run(root, &["plugin", "new", "missing", "--transform"], 0).await;
+        run(
+            root,
+            &["transforms", "--all", "--set", r#"[{"name":"missing"}]"#],
+            0,
+        )
+        .await;
+        fs::remove_file(dir.join("missing.lua")).unwrap();
+        fs::write(dir.join("broken.lua"), "return {").unwrap();
+        let list = run(root, &["plugin", "list"], 0).await;
+        assert!(
+            list[0]["problems"][0]
+                .as_str()
+                .unwrap()
+                .contains("broken.lua:")
+        );
+        assert_eq!(list[1]["feeds"][0]["global"], true);
+        assert!(
+            list[1]["problems"][0]
+                .as_str()
+                .unwrap()
+                .contains("missing plugin")
+        );
+        assert_eq!(list[2]["api_version"], 1);
+        assert_eq!(list[2]["hooks"][0], "fetch");
+        assert_eq!(list[2]["feeds"][0]["id"], 1);
+        assert_eq!(list[3]["feeds"][0]["hook"], "transform");
+        fs::write(
+            file,
+            r#"return {name="tag",api_version=1,hosts={},transform=function(ctx,e)
+            assert(ctx.config.url=="https://example.org/")
+            if e.id=="x" then ctx.kv.set("test","ok") return nil end
+            e.title=ctx.kv.get("test")
+            return e
+        end}"#,
+        )
+        .unwrap();
+        let db = root.join("data/fft.sqlite3");
+        let before = fs::read(&db).unwrap();
+        let result = run(root, &sample, 0).await;
+        assert_eq!(result["dropped"], 1);
+        assert_eq!(result["entries"][0]["title"], "ok");
+        assert_eq!(fs::read(db).unwrap(), before);
+        let conn = rusqlite::Connection::open(root.join("data/fft.sqlite3")).unwrap();
+        assert!(
+            !conn
+                .prepare("SELECT 1 FROM plugin_kv")
+                .unwrap()
+                .exists([])
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn plugin_tools_keep_logs_on_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("bad.lua");
+        std::fs::write(
+            &file,
+            r#"return {name="bad",api_version=1,hosts={},fetch=function(ctx)
+            ctx.log("before")
+            error("oops")
+        end}"#,
+        )
+        .unwrap();
+        let output = super::fft(tmp.path())
+            .args(["plugin", "test", "--json"])
+            .arg(file)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output.stdout).unwrap()["logs"][0],
+            "before"
+        );
+        let err = serde_json::from_slice::<Value>(&output.stderr).unwrap();
+        assert!(
+            err["error"].as_str().unwrap().contains("bad.lua:3"),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
     async fn plugin_source_refresh_and_recovery() {
         use fft_core::storage::Storage;
         use std::fs;

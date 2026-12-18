@@ -8,6 +8,7 @@ pub use discovery::{Candidate, Discovery, DiscoveryError, discover, discover_rep
 mod transform;
 pub use transform::Transform;
 mod plugin;
+pub mod preview;
 pub use plugin::PluginSource;
 mod builtin;
 pub use builtin::{FeedSource, FetchError, TemporaryError};
