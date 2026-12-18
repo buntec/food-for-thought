@@ -1,12 +1,15 @@
 use mlua::{Error, Result, Table, Value};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Manifest {
     pub name: String,
     pub api_version: u32,
     pub hosts: Vec<String>,
+    pub config: BTreeMap<String, String>,
     pub fetch: bool,
+    pub(super) fetch_line: usize,
     pub transform: bool,
 }
 
@@ -64,6 +67,44 @@ fn hosts(value: Value) -> Result<Vec<String>> {
     Ok(result)
 }
 
+fn schema(value: Value) -> Result<BTreeMap<String, String>> {
+    let mut fields = BTreeMap::new();
+    let table = match value {
+        Value::Nil => return Ok(fields),
+        Value::Table(table) => table,
+        _ => return Err(Error::runtime("config must be a table of field types")),
+    };
+    for pair in table.pairs::<Value, Value>() {
+        let (Value::String(key), Value::String(kind)) = pair? else {
+            return Err(Error::runtime(
+                "config must map field names to type strings",
+            ));
+        };
+        let key = key.to_str()?;
+        if fields.len() >= 128 || !valid_name(&key) {
+            return Err(Error::runtime(
+                "config allows up to 128 fields named like plugins",
+            ));
+        }
+        if key == "url" {
+            return Err(Error::runtime(
+                "config.url is reserved for the subscription URL",
+            ));
+        }
+        let kind = kind.to_str()?;
+        if !matches!(
+            kind.strip_suffix('?').unwrap_or(&kind),
+            "string" | "number" | "boolean"
+        ) {
+            return Err(Error::runtime(format!(
+                "config.{key} must declare string, number or boolean, optionally followed by ?"
+            )));
+        }
+        fields.insert(key.to_string(), kind.to_string());
+    }
+    Ok(fields)
+}
+
 impl Manifest {
     pub(super) fn parse(name: &str, table: &Table) -> Result<Self> {
         match table.raw_get::<Value>("api_version")? {
@@ -85,7 +126,7 @@ impl Manifest {
                 .ok_or_else(|| Error::runtime("expected string plugin field"))?;
             if !matches!(
                 &*key,
-                "name" | "hosts" | "api_version" | "fetch" | "transform"
+                "name" | "hosts" | "config" | "api_version" | "fetch" | "transform"
             ) {
                 let field = &key[..key.floor_char_boundary(80)];
                 return Err(Error::runtime(format!("unknown plugin field {field:?}")));
@@ -111,8 +152,48 @@ impl Manifest {
             name: name.into(),
             api_version: 1,
             hosts: hosts(table.raw_get("hosts")?)?,
+            config: schema(table.raw_get("config")?)?,
+            fetch_line: table
+                .raw_get::<Option<mlua::Function>>("fetch")?
+                .and_then(|f| f.info().line_defined)
+                .unwrap_or(1),
             fetch,
             transform,
         })
+    }
+
+    pub(super) fn check_config(&self, config: &serde_json::Value) -> Result<()> {
+        let fields = config
+            .as_object()
+            .ok_or_else(|| Error::runtime("expected config object"))?;
+        for key in fields.keys() {
+            if key != "url" && !self.config.contains_key(key) {
+                return Err(Error::runtime(format!(
+                    "undeclared config field {:?}",
+                    &key[..key.floor_char_boundary(80)]
+                )));
+            }
+        }
+        for (key, declaration) in &self.config {
+            let Some(value) = fields.get(key) else {
+                if declaration.ends_with('?') {
+                    continue;
+                }
+                return Err(Error::runtime(format!(
+                    "missing required config.{key} ({declaration})"
+                )));
+            };
+            let kind = declaration.trim_end_matches('?');
+            let valid = match kind {
+                "string" => value.is_string(),
+                "number" => value.as_f64().is_some_and(f64::is_finite),
+                "boolean" => value.is_boolean(),
+                _ => false,
+            };
+            if !valid {
+                return Err(Error::runtime(format!("config.{key} must be a {kind}")));
+            }
+        }
+        Ok(())
     }
 }

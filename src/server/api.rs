@@ -169,7 +169,8 @@ impl From<FetchError> for ApiError {
         let retry_after_seconds = err.retry_after_seconds();
         let code = match err {
             FetchError::NotFeed => Code::NotFeed,
-            FetchError::Temporary(_) => Code::FetchFailed,
+            FetchError::Plugin(e) if e.rate_limit.is_some() => Code::RateLimited,
+            FetchError::Plugin(_) | FetchError::Temporary(_) => Code::FetchFailed,
             FetchError::RateLimited { .. } => Code::RateLimited,
             FetchError::Gone(_) => Code::Gone,
         };
@@ -187,6 +188,7 @@ type Http = Extension<HttpClient>;
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 struct Feed {
+    source: String,
     id: i64,
     url: String,
     title: Option<String>,
@@ -201,7 +203,7 @@ struct Feed {
 }
 
 async fn feeds(Extension(db): Db) -> Reply<Vec<Feed>> {
-    const SQL: &str = "SELECT f.id,f.url,f.title,f.custom_title,f.site_url,f.folder_id,
+    const SQL: &str = "SELECT f.source,f.id,f.url,f.title,f.custom_title,f.site_url,f.folder_id,
         f.last_error,f.last_success_at,f.retry_after_until,f.gone_at,
         (SELECT count(*) FROM entry_state WHERE feed_id=f.id AND read_at IS NULL) AS unread
         FROM feeds f ORDER BY id";
@@ -210,6 +212,7 @@ async fn feeds(Extension(db): Db) -> Reply<Vec<Feed>> {
             db.prepare(SQL)?
                 .query_map([], |r| {
                     Ok(Feed {
+                        source: r.get("source")?,
                         id: r.get("id")?,
                         url: r.get("url")?,
                         title: r.get("title")?,

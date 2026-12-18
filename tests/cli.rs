@@ -308,6 +308,24 @@ mod serve {
         .unwrap();
     }
 
+    async fn next_event(stream: &mut reqwest::Response, buffer: &mut String) -> serde_json::Value {
+        timeout(LIMIT, async {
+            loop {
+                if let Some(end) = buffer.find("\n\n") {
+                    let frame = buffer.drain(..end + 2).collect::<String>();
+                    if let Some(json) = frame.strip_prefix("data: ") {
+                        return serde_json::from_str::<serde_json::Value>(json).unwrap();
+                    }
+                } else {
+                    let chunk = stream.chunk().await.unwrap().unwrap();
+                    buffer.push_str(std::str::from_utf8(&chunk).unwrap());
+                }
+            }
+        })
+        .await
+        .unwrap()
+    }
+
     #[tokio::test]
     async fn live_updates_from_import_scheduler_and_state_changes() {
         let tmp = tempfile::tempdir().unwrap();
@@ -317,23 +335,7 @@ mod serve {
         let mut stream = client.get(&url).send().await.unwrap();
         assert_eq!(stream.headers()["content-type"], "text/event-stream");
         let mut buffer = String::new();
-        let mut next = async || {
-            timeout(LIMIT, async {
-                loop {
-                    if let Some(end) = buffer.find("\n\n") {
-                        let frame = buffer.drain(..end + 2).collect::<String>();
-                        if let Some(json) = frame.strip_prefix("data: ") {
-                            return serde_json::from_str::<serde_json::Value>(json).unwrap();
-                        }
-                    } else {
-                        let chunk = stream.chunk().await.unwrap().unwrap();
-                        buffer.push_str(std::str::from_utf8(&chunk).unwrap());
-                    }
-                }
-            })
-            .await
-            .unwrap()
-        };
+        let mut next = async || next_event(&mut stream, &mut buffer).await;
         assert_eq!(next().await["type"], "reload");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let feed = listener.local_addr().unwrap();
@@ -482,6 +484,164 @@ mod serve {
         assert!(run(&["entries"]).await.contains("Article"));
         assert!(run(&["remove", "1", "-y"]).await.contains("Removed"));
         health(addr).await;
+        child.kill().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn server_schedules_plugin_feeds_and_serves_sanitized_entries() {
+        use fft_core::{feeds::FeedConfig, storage::Storage};
+        use serde_json::json;
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut child, _logs, addr) = start(tmp.path()).await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let api = format!("http://{addr}/api");
+        let mut stream = client.get(format!("{api}/events")).send().await.unwrap();
+        let mut buffer = String::new();
+        assert_eq!(next_event(&mut stream, &mut buffer).await["type"], "reload");
+
+        let dir = tmp.path().join("config/plugins");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(
+            dir.join("daily.lua"),
+            r#"return {name="daily",api_version=1,hosts={},
+                fetch=function(ctx) return {entries={{title=ctx.config.url,
+                    content="<script>unsafe()</script><a href='story'>Read</a>"}}} end}"#,
+        )
+        .unwrap();
+        let db = Storage::open(tmp.path().join("data")).await.unwrap();
+        let id = db
+            .add_feed(
+                FeedConfig {
+                    source: "plugin:daily".into(),
+                    config: json!({}),
+                    url: "https://example.org/".into(),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        for active in [true, false] {
+            loop {
+                let event = next_event(&mut stream, &mut buffer).await;
+                if event["type"] == "fetch" {
+                    assert_eq!(event, json!({"type":"fetch","feed_id":id,"active":active}));
+                    break;
+                }
+            }
+        }
+        let feed = db.feed(id).await.unwrap();
+        assert_eq!(
+            feed.next_fetch_at,
+            Some(feed.last_success_at.unwrap() + 3600)
+        );
+        let entry = db.entries(id).await.unwrap().pop().unwrap();
+        assert_eq!(entry.title.as_ref(), Some(&feed.config.url));
+        assert!(entry.content.unwrap().contains("unsafe"));
+        let response = client
+            .get(format!("{api}/entries/{}", entry.id))
+            .send()
+            .await
+            .unwrap();
+        let detail: serde_json::Value =
+            serde_json::from_str(&response.text().await.unwrap()).unwrap();
+        let html = detail["content_html"].as_str().unwrap();
+        assert!(html.contains("https://example.org/story"));
+        assert!(!html.contains("unsafe"));
+        child.kill().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn plugin_feeds_use_server_plugins_and_shared_refresh_routes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut child, _logs, addr) = start(tmp.path()).await;
+        let dir = tmp.path().join("config/plugins");
+        std::fs::create_dir(&dir).unwrap();
+        let plugin = dir.join("example.lua");
+        let source = r#"return {api_version=1,name="example",hosts={},fetch=function()
+            return {entries={{id="1",title="One"}}}
+        end}"#;
+        std::fs::write(&plugin, source).unwrap();
+        super::success(super::fft(tmp.path()).args([
+            "add",
+            "https://example.org",
+            "--plugin",
+            "example",
+        ]));
+        let origin = format!("http://{addr}");
+        let client = reqwest::Client::new();
+        let call = async |method, path: &str| {
+            let response = client
+                .request(method, format!("{origin}/api/feeds{path}"))
+                .header("Origin", &origin)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+            serde_json::from_str::<serde_json::Value>(&response.text().await.unwrap()).unwrap()
+        };
+        use reqwest::Method;
+        let feeds = call(Method::GET, "").await;
+        assert_eq!(feeds[0]["source"], "plugin:example");
+        assert!(feeds[0].get("config").is_none());
+        std::fs::remove_file(&plugin).unwrap();
+        assert!(call(Method::POST, "/1/refresh").await["error"].is_object());
+        let feeds = call(Method::GET, "").await;
+        assert_eq!(feeds[0]["unread"], 1);
+        assert!(
+            feeds[0]["last_error"]
+                .as_str()
+                .unwrap()
+                .contains("example.lua")
+        );
+        std::fs::write(
+            &plugin,
+            source.replace("id=\"1\"", "id=\"2\"").replace("One", "Two"),
+        )
+        .unwrap();
+        assert_eq!(call(Method::POST, "/refresh").await[0]["added"], 1);
+
+        // The worker succeeds after catching the 429. A subsequent schema
+        // error in the parent must still honor the publisher's deadline.
+        let site = super::subscriptions::serve_fixture(axum::Router::new().route(
+            "/",
+            axum::routing::get(|| async {
+                (
+                    axum::http::StatusCode::TOO_MANY_REQUESTS,
+                    [("retry-after", "600")],
+                )
+            }),
+        ))
+        .await;
+        let caught = r#"return {api_version=1,name="example",hosts={"127.0.0.1"},
+            fetch=function(ctx)
+                pcall(ctx.http.get, "SITE")
+                return {entries={{title="valid"}}}
+            end}"#
+            .replace("SITE", &site);
+        std::fs::write(&plugin, &caught).unwrap();
+        assert_eq!(call(Method::POST, "/1/refresh").await["added"], 1);
+        let feeds = call(Method::GET, "").await;
+        assert!(feeds[0]["retry_after_until"].is_null());
+
+        std::fs::write(&plugin, caught.replace(r#"title="valid""#, "title=false")).unwrap();
+        let error = &call(Method::POST, "/1/refresh").await["error"];
+        assert_eq!(error["code"], "rate_limited");
+        assert_eq!(error["retry_after_seconds"], 600);
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains("entries[1]: title")
+        );
+        let feeds = call(Method::GET, "").await;
+        assert_eq!(feeds[0]["last_error"], error["message"]);
+        assert_eq!(feeds[0]["unread"], 3);
+        assert!(feeds[0]["retry_after_until"].is_number());
+        assert_eq!(
+            call(Method::POST, "/1/refresh").await["retry_at"],
+            feeds[0]["retry_after_until"]
+        );
         child.kill().await.unwrap();
     }
 
@@ -1082,7 +1242,229 @@ mod subscriptions {
         assert_eq!(run(root, &import, 0).await["skipped"], json!([old]));
     }
 
-    async fn serve_fixture(app: Router) -> String {
+    #[tokio::test]
+    async fn plugin_source_refresh_and_recovery() {
+        use fft_core::storage::Storage;
+        use std::fs;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let dir = root.join("config/plugins");
+        fs::create_dir_all(&dir).unwrap();
+        let plugin = dir.join("news.lua");
+        let site = serve_fixture(
+            Router::new()
+                .route(
+                    "/",
+                    get(|| async { "<a href='/story'>\n        First   post\n      </a>" }),
+                )
+                .route(
+                    "/limited",
+                    get(|| async { (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "600")]) }),
+                ),
+        )
+        .await;
+        let source = r#"return {api_version=1, name="news", hosts={"127.0.0.1"},
+            fetch=function(ctx)
+                local a = ctx.http.get(ctx.config.url):html():select_one("a")
+                return {title=a:text(), site_url=ctx.config.url, entries={{
+                    id="story", updated_at=-0.0, title=a:text(), url=a:link("href"), author="  Test\n   Author ",
+                    content="  <b>body</b>\n", published_at=ctx.date("2024-01-01T00:00:00Z")
+                }}}
+            end}"#;
+        fs::write(&plugin, source).unwrap();
+        let args = ["add", &site, "--plugin", "news"];
+        assert_eq!(run(root, &args, 0).await["created"], true);
+        assert_eq!(run(root, &args, 0).await["created"], false);
+        assert_eq!(run(root, &["list"], 0).await[0]["source"], "plugin:news");
+        assert!(super::success(super::fft(root).arg("list")).contains("plugin:news"));
+        let db = Storage::open(&root.join("data")).await.unwrap();
+        let first = db.entries(1).await.unwrap().pop().unwrap();
+        assert_eq!(first.url, Some(format!("{site}/story")));
+        assert_eq!(first.published_at, Some(1704067200));
+        assert_eq!(first.updated_at, Some(0));
+        assert_eq!(
+            db.feed(1).await.unwrap().details.title.as_deref(),
+            Some("First post")
+        );
+        assert_eq!(first.title.as_deref(), Some("First post"));
+        assert_eq!(first.author.as_deref(), Some("Test Author"));
+        assert_eq!(first.content.as_deref(), Some("  <b>body</b>\n"));
+        db.set_entry_state(first.id, Some(true), Some(true))
+            .await
+            .unwrap();
+        let saved = db.entries(1).await.unwrap();
+        for (code, hint) in [
+            (
+                Some(source.replace("id=\"story\"", "title=\"partial\"},{id=5")),
+                "entries[2]: id",
+            ),
+            (
+                Some(source.replace("updated_at=-0.0", "updated_at=1700000000000")),
+                "entries[1]: updated_at",
+            ),
+            (Some("return {".into()), "news.lua:"),
+            (
+                Some(source.replace("fetch=", "transform=")),
+                "missing fetch",
+            ),
+            (None, "news.lua:"),
+        ] {
+            match code {
+                Some(code) => fs::write(&plugin, code).unwrap(),
+                None => fs::remove_file(&plugin).unwrap(),
+            }
+            let row = &run(root, &["refresh"], 3).await[0];
+            let feed = db.feed(1).await.unwrap();
+            assert_eq!(row["error"], json!(feed.last_error));
+            assert!(row["error"].as_str().unwrap().contains(hint), "{row}");
+            assert!(feed.next_fetch_at > feed.last_success_at);
+            assert_eq!(db.entries(1).await.unwrap(), saved);
+        }
+        fs::write(
+            &plugin,
+            source
+                .replace("a:text()", "\"Edited\"")
+                .replace("a:link(\"href\")", "ctx.config.url"),
+        )
+        .unwrap();
+        assert_eq!(run(root, &["refresh", "1"], 0).await[0]["added"], 0);
+        let entries = db.entries(1).await.unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, first.id);
+        assert_eq!(entries[0].title.as_deref(), Some("Edited"));
+        assert!(entries[0].read_at.is_some() && entries[0].starred_at.is_some());
+        let feed = db.feed(1).await.unwrap();
+        assert_eq!(feed.error_count, 0);
+        assert_eq!(
+            feed.next_fetch_at,
+            Some(feed.last_success_at.unwrap() + 3600)
+        );
+        fs::write(
+            plugin,
+            source.replace("get(ctx.config.url)", "get(ctx.config.url..'limited')"),
+        )
+        .unwrap();
+        let row = &run(root, &["refresh"], 3).await[0];
+        assert!(
+            row["error"].as_str().unwrap().contains("news.lua:"),
+            "{row}"
+        );
+        let feed = db.feed(1).await.unwrap();
+        assert!(feed.retry_after_until.unwrap() >= feed.last_success_at.unwrap() + 600);
+        assert_eq!(
+            run(root, &["refresh", "1"], 3).await[0]["skipped"],
+            "retry_at"
+        );
+    }
+
+    #[tokio::test]
+    async fn plugin_config_is_checked_before_fetch_and_on_reload() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let dir = root.join("config/plugins");
+        std::fs::create_dir_all(&dir).unwrap();
+        let plugin = dir.join("topics.lua");
+        let requested = Arc::new(AtomicBool::new(false));
+        let seen = requested.clone();
+        let site = serve_fixture(Router::new().route(
+            "/",
+            get(move || async move {
+                seen.store(true, Ordering::SeqCst);
+                "News"
+            }),
+        ))
+        .await;
+        let source = r#"return {api_version=1,name="topics",hosts={"127.0.0.1"},
+            config={topic="string",limit="number?",enabled="boolean?"},
+            fetch=function(ctx)
+                local c = ctx.config
+                local text = ctx.http.get(c.url):text()
+                assert(c.limit == nil or c.limit == 3)
+                assert(c.enabled == nil or c.enabled == false)
+                return {title=text.." "..c.topic, entries={{title=c.topic}}}
+            end}"#;
+        std::fs::write(&plugin, source).unwrap();
+        let add = async |config: &str, code| {
+            run(
+                root,
+                &["add", &site, "--plugin", "topics", "--config", config],
+                code,
+            )
+            .await
+        };
+        for (bad, hint) in [
+            (
+                r#"{"topic":"arts","limit":{"$serde_json::private::Number":"3"}}"#,
+                "config.limit",
+            ),
+            (r#"{"topic":"arts","limit":1e999}"#, "finite number"),
+            ("{", "JSON"),
+            (r#"{"topic":"a"} {}"#, "JSON"),
+            (
+                r#"{"topic":false,"topic":"arts"}"#,
+                "duplicate config field",
+            ),
+            (
+                r#"{"topic":"arts","top\u0069c":"tech"}"#,
+                "duplicate config field",
+            ),
+            ("[]", "object"),
+            ("{}", "missing required config.topic"),
+            (r#"{"topic":5}"#, "config.topic"),
+            (r#"{"topic":"arts","url":"x"}"#, "config.url"),
+            (r#"{"topic":"arts","limit":"3"}"#, "config.limit"),
+            (r#"{"topic":"arts","enabled":null}"#, "config.enabled"),
+            (r#"{"topic":"arts","extra":false}"#, "extra"),
+        ] {
+            let error = add(bad, 1).await;
+            assert!(error["error"].as_str().unwrap().contains(hint), "{error}");
+        }
+        for invalid in ["{topic='other'}", "{url='string'}", "{topic=1}", "true"] {
+            std::fs::write(
+                &plugin,
+                source.replace(
+                    r#"{topic="string",limit="number?",enabled="boolean?"}"#,
+                    invalid,
+                ),
+            )
+            .unwrap();
+            assert!(
+                add("{}", 1).await["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("config")
+            );
+        }
+        assert!(!requested.load(Ordering::SeqCst));
+        assert_eq!(run(root, &["list"], 0).await, json!([]));
+        std::fs::write(&plugin, source).unwrap();
+        assert_eq!(
+            add(r#"{"topic":"arts","enabled":false,"limit":3}"#, 0).await["title"],
+            "News arts"
+        );
+        assert!(requested.swap(false, Ordering::SeqCst));
+        assert_eq!(
+            add(r#"{"limit":3,"topic":"arts","enabled":false}"#, 0).await["created"],
+            false
+        );
+        for number in ["3.0", "30e-1", "3.00000000000000001"] {
+            let config = format!(r#"{{"topic":"arts","limit":{number},"enabled":false}}"#);
+            assert_eq!(add(&config, 0).await["created"], false);
+        }
+        assert!(!requested.load(Ordering::SeqCst));
+        assert_eq!(add(r#"{"topic":"tech"}"#, 0).await["created"], true);
+        requested.store(false, Ordering::SeqCst);
+        std::fs::write(&plugin, source.replace("number?", "number")).unwrap();
+        let row = &run(root, &["refresh", "2"], 3).await[0];
+        assert!(row["error"].as_str().unwrap().contains("config.limit"));
+        assert!(!requested.load(Ordering::SeqCst));
+        let rows = run(root, &["refresh"], 3).await;
+        assert_eq!(rows[0]["added"], 0);
+        assert!(rows[1]["error"].is_string());
+        assert!(requested.load(Ordering::SeqCst));
+    }
+
+    pub(super) async fn serve_fixture(app: Router) -> String {
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let site = format!("http://{}", socket.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });

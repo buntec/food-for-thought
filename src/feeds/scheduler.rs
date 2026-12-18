@@ -70,6 +70,7 @@ pub struct Scheduler {
     shutdown: Option<watch::Receiver<()>>,
     progress: Option<Progress>,
     db: Storage,
+    plugins: Option<super::PluginSource>,
     source: Arc<dyn Source<Error = FetchError>>,
     interval: u32,
     cooldowns: Arc<Mutex<HashMap<i64, Instant>>>,
@@ -99,6 +100,7 @@ impl Scheduler {
             shutdown: None,
             progress: None,
             source: Arc::new(source),
+            plugins: None,
             interval: DEFAULT_INTERVAL,
             cooldowns: Default::default(),
             now: Arc::new(|| {
@@ -107,6 +109,19 @@ impl Scheduler {
                     .unwrap_or_default()
                     .as_secs() as i64
             }),
+        }
+    }
+
+    pub fn with_plugins(mut self, plugins: super::PluginSource) -> Self {
+        self.plugins = Some(plugins);
+        self
+    }
+
+    fn adapter(&self, source: &str) -> Option<&dyn Source<Error = FetchError>> {
+        match source {
+            "feed" => Some(self.source.as_ref()),
+            s if s.starts_with("plugin:") => Some(self.plugins.as_ref()?),
+            _ => None,
         }
     }
 
@@ -222,6 +237,7 @@ impl Scheduler {
             .retain(|_, until| *until > Instant::now());
         // Page by the due index so even a whole page of locked or broken
         // subscriptions cannot hide the rest. Never hold a reader over HTTP.
+        let plugins = self.plugins.is_some();
         let mut cursor = (i64::MIN, 0_i64);
         while !stop.is_closed() {
             let page = self
@@ -229,10 +245,10 @@ impl Scheduler {
                 .read(move |db| {
                     db.prepare(
                         "SELECT next_fetch_at,id FROM feeds
-                     WHERE (next_fetch_at,id) > (?,?) AND next_fetch_at <= ? AND source='feed'
+                     WHERE (next_fetch_at,id) > (?,?) AND next_fetch_at <= ? AND (source='feed' OR (? AND source GLOB 'plugin:*'))
                      ORDER BY next_fetch_at,id LIMIT 64",
                     )?
-                    .query_map((cursor.0, cursor.1, now), |row| {
+                    .query_map((cursor.0, cursor.1, now, plugins), |row| {
                         Ok((row.get(0)?, row.get(1)?))
                     })?
                     .collect::<rusqlite::Result<Vec<(i64, i64)>>>()
@@ -330,7 +346,7 @@ impl Scheduler {
         else {
             return Ok(Claim::Skipped(Skip::Missing));
         };
-        if current.config.source != "feed" {
+        if self.adapter(&current.config.source).is_none() {
             return Ok(Claim::Skipped(Skip::Unsupported(current.config.source)));
         }
         if current.gone_at.is_some() {
@@ -358,6 +374,9 @@ impl Scheduler {
         stop: impl Future<Output = ()>,
     ) -> Result<Refresh, StorageError> {
         let id = current.id;
+        let source = self
+            .adapter(&current.config.source)
+            .expect("checked at claim");
         if let Some(notify) = &self.progress {
             lock.progress = Some((id, notify.clone()));
             notify(id, true);
@@ -365,7 +384,7 @@ impl Scheduler {
         let result = tokio::select! {
             biased;
             _ = stop => return Ok(Refresh::Skipped(Skip::Cancelled)),
-            result = self.source.fetch(&current.config,&current.state) => result,
+            result = source.fetch(&current.config,&current.state) => result,
         };
         let now = (self.now)();
         let interval = self.interval;
@@ -430,13 +449,11 @@ const MAX_RETRY_SECONDS: u64 = 7 * 86400;
 impl FetchError {
     /// Bound publisher-supplied delays consistently for API clients and scheduling.
     pub(crate) fn retry_after_seconds(&self) -> Option<u64> {
-        let Self::RateLimited {
-            retry_after: Some(delay),
-            ..
-        } = self
-        else {
-            return None;
-        };
+        let delay = match self {
+            Self::RateLimited { retry_after, .. } => *retry_after,
+            Self::Plugin(error) => error.rate_limit.as_ref()?.retry_after,
+            _ => None,
+        }?;
         let seconds = delay
             .as_secs()
             .saturating_add(u64::from(delay.subsec_nanos() != 0));

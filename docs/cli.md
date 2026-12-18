@@ -35,6 +35,21 @@ The first articles are available immediately. The next scheduled fetch is
 due one hour later. Adding the same subscription again leaves it unchanged.
 Both outcomes show the stored URL and title.
 
+### Use a source plugin
+
+For sites without feeds, install a trusted [Luau](https://luau.org/) plugin in the
+`plugins` folder under your [config directory](configuration.md#config-file-and-directories).
+For example, if `plugins/news.lua` declares a `topic` option, run
+
+```sh
+fft add https://example.org/ --plugin news --config '{"topic":"arts"}'
+```
+
+`--plugin` skips discovery. Omit `--config` when the plugin has no required options.
+`fft list` shows the source as `plugin:news`. If the plugin breaks or goes missing,
+your articles stay available. Restore the file and run `fft refresh` to try again.
+See the [plugin source contract](ingestion.md#plugin-sources-task-209) for details.
+
 ## Import OPML
 
 `fft import subscriptions.opml` reads OPML locally. A byte order mark takes

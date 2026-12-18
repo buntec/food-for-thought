@@ -11,7 +11,7 @@ and E32 is library management with retention. Tasks 193 to 197 built ingestion.
 Use `fft_core::feeds` and the methods on `Storage`. All timestamps are integer Unix seconds. `ensure_folder` trims Unicode whitespace and rejects blank names. Use `folders()` for IDs and names, and `entries(feed_id)` for live articles in integer ID order with read/starred timestamps. Pass an optional folder ID to `add_feed`. The subscription is unique by source, URL and serialized JSON config. Use the same source name and config for built-in subscriptions across import and CLI (use `"feed"` and JSON null). `feeds`, `feed` and `remove_feed` use stable integer IDs. Unsubscribing drops the feed's entries, state and identities.
 
 1. The scheduler coordinates refreshes of existing subscriptions. Inside the scheduler, load the feed. Select the adapter by `FeedConfig.source`. Pass `&feed.config` (URL, source and JSON config) and `&feed.state` (ETag, Last-Modified and opaque JSON) to `Source::fetch`. Await it outside the database. The boxed Send future supports dynamic dispatch with a common associated error type. The built-in adapter returns `FetchError` as described below.
-2. The adapter owns host services. E30 can wrap a Luau runtime, keep HTTP and sandbox enforcement in the host, and translate plain values to and from plugin tables. No SQL handles cross this boundary. JSON source state starts at null and can carry a cursor.
+2. The adapter owns host services. PluginSource uses the sandboxed Luau runtime and translates hook results to feed data. No SQL handles cross this boundary. JSON source state starts at null and can carry a cursor.
 3. On success the scheduler commits the result with `store_success` and returns the number inserted. Send a complete replacement fetch state, including validators to keep. For 304 send no entries and no details. Supplied details replace title and site URL. Set permanent_url only for a permanent move. If another subscription has the target URL with the same source and config, both subscriptions keep their URLs and the fetch still commits. Reload the feed to see the effective URL. Entries contain original unsanitized content. Missing items in a response remain stored.
 4. Success clears errors and records last_success_at atomically with metadata, state and articles. The same transaction advances next_fetch_at. Use the scheduler below for existing subscriptions.
 
@@ -23,7 +23,7 @@ Direct `Source::fetch` does not take the lock. Reserve direct calls for discover
 
 `fft refresh` shares one scheduler across up to eight concurrent jobs. It reports each distinct ID once. Busy, RetryAt, Gone, Disabled, Missing and Changed are normal skips in refresh-all. A subscription can change or disappear after enumeration. Every other skip, including any skip for a named ID, counts as a failure. See the [CLI guide](cli.md#refresh) for JSON fields and exit codes.
 
-`fft serve` runs `scheduler.run(shutdown_future)` once after binding all listeners. The server reports active fetches for the lifetime of the claimed feed lock once a fetch begins. Migration 009 counts committed results via updates of error_count, including a reset to zero on every success. Preserve that write even on 304. Shutdown cancels pending scheduled and manual HTTP requests, skips queued batch attempts and drains writes. Standalone CLI refreshes run independently. Job failures are logged and polling continues. A storage failure or panic during a scheduled attempt gives that feed a one-minute in-memory cooldown. Each instance polls SQLite every second, paging past locked or deferred feeds in deadline and ID order. Each tick can start one fetch, even if the result is discarded or its write fails. Up to 16 jobs can be active. Missed ticks do not accumulate. Only source "feed" is scheduled. E30 can dispatch other sources at this boundary. All processes must share the data directory. Keep fetch-ID.lock files in place even after removal. The OS releases locks on exit. No writer transaction spans the network request.
+`fft serve` runs `scheduler.run(shutdown_future)` once after binding all listeners. The server reports active fetches for the lifetime of the claimed feed lock once a fetch begins. Migration 009 counts committed results via updates of error_count, including a reset to zero on every success. Preserve that write even on 304. Shutdown cancels pending scheduled and manual HTTP requests, skips queued batch attempts and drains writes. Standalone CLI refreshes run independently. Job failures are logged and polling continues. A storage failure or panic during a scheduled attempt gives that feed a one-minute in-memory cooldown. Each instance polls SQLite every second, paging past locked or deferred feeds in deadline and ID order. Each tick can start one fetch, even if the result is discarded or its write fails. Up to 16 jobs can be active. Missed ticks do not accumulate. The server schedules both built-in feeds and sources prefixed with `plugin:`. Both use the same scheduler, HTTP client, progress events and shutdown handling. All processes must share the data directory. Keep fetch-ID.lock files in place even after removal. The OS releases locks on exit. No writer transaction spans the network request.
 
 The default success interval is one hour. Use `with_interval(NonZeroU32)` for a different default in seconds across callers. `set_interval(id, Option<NonZeroU32>)` persists an override or clears it and recomputes healthy deadlines from the last success. Errors use exponential backoff with uniform jitter in the upper half of a window starting at two minutes and capped at a day. Retry-After is a minimum even beyond that cap, rounded conservatively for integer timestamps and limited to seven days to avoid indefinite lockouts. Success or an error without a valid Retry-After clears retry_after_until. HTTP 410 sets gone_at, retains the subscription and entries and clears next_fetch_at to NULL. Only explicit refresh can probe a gone feed. Failure keeps it gone. Success including 304 revives it, resets errors and schedules the next fetch.
 
@@ -31,7 +31,7 @@ The default success interval is one hour. Use `with_interval(NonZeroU32)` for a 
 
 Create one `fft_core::http::HttpClient::new()?` per process and pass a clone to `fft_core::feeds::FeedSource::new(http.clone())`. Clones share connections and four in-flight GETs per host, including across redirects. Each fetch has a 30-second network budget shared across redirect hops, a 10-second connect timeout, at most ten redirects and an 8 MiB limit on the decompressed response. Waiting for a host permit at any hop does not consume the budget. Use HTTP(S) URLs without embedded credentials.
 
-The built-in source tries feed parsing regardless of MIME type. Discovery reuses the first successful response and resolves links against the final response URL, respecting the HTML base element. The public Source interface still returns `NotFeed` for unrecognized documents. Malformed JSON and recognized XML feed roots stop discovery so a broken feed cannot silently subscribe to an unrelated root feed. Generic XML and JSON MIME types on links with unrelated relations such as API metadata are insufficient to advertise a feed. The plugin host checks declared hosts at **every hop** before sending. Built-in and plugin requests share rate-limit parsing. On a failed hook, map `PluginError.rate_limit` when present to `FetchError::RateLimited`. It preserves the longest Retry-After seen during that invocation, even if the plugin caught the HTTP error. A successful hook remains successful.
+The built-in source tries feed parsing regardless of MIME type. Discovery reuses the first successful response and resolves links against the final response URL, respecting the HTML base element. The public Source interface still returns `NotFeed` for unrecognized documents. Malformed JSON and recognized XML feed roots stop discovery so a broken feed cannot silently subscribe to an unrelated root feed. Generic XML and JSON MIME types on links with unrelated relations such as API metadata are insufficient to advertise a feed. The plugin host checks declared hosts at **every hop** before sending. Built-in and plugin requests share rate-limit parsing. On a failed hook, `FetchError::Plugin` carries `PluginError.rate_limit`. It preserves the longest Retry-After seen during that invocation, even if the plugin caught the HTTP error. A successful hook remains successful.
 
 Pass the entire stored state back on refresh. The opaque JSON records the URL that issued the validators so a redirect to a different resource cannot receive them. A 200 replaces validators and a 304 keeps any omitted validators. Only the initial uninterrupted sequence of 301/308 moves changes the subscription URL. Dates use feed-rs semantics, including RSS publication time as the default update time. For RSS 0.9x and 2.0 items without a usable link, an absolute HTTP(S) GUID serves as the article URL. This is a heuristic because feed-rs discards the isPermaLink flag, even when explicitly false.
 
@@ -45,6 +45,50 @@ The scheduler matches `feeds::FetchError` directly.
 - `RateLimited { status, retry_after }` covers 429 and 503 with Retry-After. The optional Duration is relative to receipt for either seconds or HTTP dates. Use backoff when missing or invalid. Use checked arithmetic when scheduling as the delay comes from the publisher.
 - `Gone(status)` requires HTTP 410. A missing page can recover.
 - `NotFeed` covers malformed or unrecognized documents. XML with no entries, title, links or feed ID is treated as unrecognized so unrelated RDF will not replace stored metadata. A fetch error never supplies new validators.
+
+## Plugin sources (task 209)
+
+Use `fft add URL --plugin NAME [--config JSON]`. This skips discovery. The normalized
+URL, source `plugin:NAME` and serialized options object (default `{}`) identify the
+subscription. fft supplies the URL as `ctx.config.url`. The CLI checks for duplicates
+before calling the hook and uses the same atomic first fetch and insert as built-in
+feeds. A failed initial fetch creates no subscription.
+
+Declare options in the plugin table, for example
+`config = { topic = "string", limit = "number?", enabled = "boolean?" }`.
+Fields are required unless the type ends in `?`. Optional fields can be omitted.
+Use JSON strings, finite numbers and booleans. The CLI normalizes numeric options
+to Luau precision before checking for duplicates, so `3`, `3.0` and `3e0` identify
+the same subscription. Use strings for exact identifiers. Duplicate option names,
+null, unknown options and overrides of `url` are errors. Declare up to 128 keys using the plugin name syntax.
+Omitting the declaration accepts only the implicit URL. Each subscription fetch
+checks the options against the executing file before calling the hook.
+
+Return `{title = "News", site_url = ctx.config.url, entries = {...}}` from `fetch(ctx)`.
+Only entries is required. Use a dense array, including `{}` for an empty feed.
+Each successful fetch replaces the feed metadata. Each entry can have these fields.
+
+- `id` is the explicit publisher ID as a string. It becomes `Entry.source_id`.
+- `url` and the feed's `site_url` must start with `http://` or `https://` followed by a host.
+  Omit credentials, backslashes and control characters. Use `el:link("href")` to resolve relative links.
+- `title` and `author` are plain text. fft trims feed titles, entry titles and author names
+  and collapses runs of whitespace to a single space. The source adapter leaves `id`
+  and the original HTML in `content` unchanged.
+- `published_at` and `updated_at` are integer Unix seconds in SQLite's displayable
+  range (−210866760000 through 253402300799). Use `ctx.date` to parse dates.
+
+Include at least one of url, title or content. Omit absent fields or use JSON null.
+Blank strings, unknown fields and invalid values fail the whole fetch. Diagnostics
+for invalid fields include the one-based entry index. Schema errors point to the
+fetch function's definition. JSON conversion errors include the value path, for
+example `fetch.entries[2].title`, and the last observed Luau line.
+A missing, broken or incompatible plugin records a retryable error. Existing metadata,
+articles and reader state survive. Restore the plugin and refresh to recover.
+
+Use `Scheduler::with_plugins(PluginSource::new(plugins, http.clone(), db.clone()))`
+on the scheduler built with the same HTTP client. The host handles HTTP validators.
+Plugin errors retain their diagnostic and any publisher retry deadline, including
+when the hook caught an HTTP error and then returned invalid entries.
 
 ## Entry identity
 

@@ -11,12 +11,12 @@ A modern and extensible self-hosted feed reader.
 ## What works today
 
 - RSS, Atom and JSON Feed, found from a site's address
+- [Luau source plugins](docs/cli.md#use-a-source-plugin) for sites without feeds
 - OPML import from other readers, with folders
 - Scheduled refreshes that back off when a site has problems
 - An HTTP API with live updates, and password sign-in for remote access
 
-Planned next are the web reader, plugins written in [Luau](https://luau.org/) for sites without feeds,
-full-text search, and access from your phone over Tailscale.
+Planned next are the web reader, full-text search, and access from your phone over Tailscale.
 
 ## Install
 

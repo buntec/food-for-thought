@@ -44,13 +44,22 @@ pub enum ServerError {
     Serve(#[source] io::Error),
 }
 
-pub async fn serve(listeners: Vec<Listener>, storage: Storage) -> Result<(), ServerError> {
+pub async fn serve(
+    listeners: Vec<Listener>,
+    storage: Storage,
+    plugins: crate::plugins::Plugins,
+) -> Result<(), ServerError> {
     let http = crate::http::HttpClient::new()?;
     let (stop, stopped) = watch::channel(());
     let events = events::Events::new(128);
     let progress = events.clone();
     let scheduler =
         crate::feeds::Scheduler::new(storage.clone(), crate::feeds::FeedSource::new(http.clone()))
+            .with_plugins(crate::feeds::PluginSource::new(
+                plugins,
+                http.clone(),
+                storage.clone(),
+            ))
             .with_shutdown(stopped.clone())
             .with_progress(move |feed_id, active| {
                 let _ = progress.send(events::LibraryEvent::Fetch { feed_id, active });

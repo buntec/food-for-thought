@@ -1,0 +1,251 @@
+use super::{
+    Entry, FeedConfig, FeedDetails, FetchError, FetchFuture, FetchResult, FetchState, Source,
+};
+use crate::{
+    http::HttpClient,
+    plugins::{Host, Plugins},
+    storage::Storage,
+};
+use serde_json::{Map, Value};
+
+#[derive(Clone)]
+pub struct PluginSource {
+    plugins: Plugins,
+    host: Host,
+}
+
+impl PluginSource {
+    /// Preserve literal JSON keys, including serde_json's private number marker.
+    pub fn parse_config(text: &str) -> serde_json::Result<Value> {
+        let mut config = crate::plugins::json::parse_options(text)?;
+        // The subscription key uses serialized options. Match the precision of
+        // ctx.config so equivalent spellings share one subscription.
+        if let Some(fields) = config.as_object_mut() {
+            for (key, value) in fields {
+                if let Value::Number(number) = value {
+                    let n = number.as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
+                        <serde_json::Error as serde::de::Error>::custom(format!(
+                            "config.{} must be a finite number",
+                            key[..key.floor_char_boundary(80)].escape_debug()
+                        ))
+                    })?;
+                    *number = if n == 0.0 {
+                        0.into()
+                    } else {
+                        n.to_string().parse()?
+                    };
+                }
+            }
+        }
+        Ok(config)
+    }
+
+    pub fn new(plugins: Plugins, http: HttpClient, db: Storage) -> Self {
+        Self {
+            plugins,
+            host: Host::new(http, db),
+        }
+    }
+}
+
+impl Source for PluginSource {
+    type Error = FetchError;
+
+    fn fetch<'a>(
+        &'a self,
+        config: &'a FeedConfig,
+        _: &'a FetchState,
+    ) -> FetchFuture<'a, FetchError> {
+        Box::pin(async move {
+            let name = config.source.strip_prefix("plugin:").unwrap_or_default();
+            self.plugins
+                .fetch(&self.host, name, config, result)
+                .await
+                .map_err(Into::into)
+        })
+    }
+}
+
+type Fields = Map<String, Value>;
+
+fn string(fields: &mut Fields, key: &str) -> Result<Option<String>, String> {
+    match fields.remove(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) if !s.trim().is_empty() => Ok(Some(s)),
+        _ => Err(format!("{key} must be a nonblank string")),
+    }
+}
+
+fn display_text(fields: &mut Fields, key: &str) -> Result<Option<String>, String> {
+    Ok(string(fields, key)?.map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ")))
+}
+
+fn link(fields: &mut Fields, key: &str) -> Result<Option<String>, String> {
+    let Some(value) = string(fields, key)? else {
+        return Ok(None);
+    };
+    let invalid = || format!("{key} must be an absolute HTTP(S) URL without credentials");
+    // URL parsing repairs missing slashes and strips tabs and newlines.
+    // Don't turn a malformed link into a different host or identity key.
+    if value.contains(char::is_control) || value.contains('\\') {
+        return Err(format!(
+            "{key} must not contain control characters or backslashes"
+        ));
+    }
+    let (scheme, rest) = value.split_once("://").ok_or_else(invalid)?;
+    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        || rest.starts_with('/')
+    {
+        return Err(invalid());
+    }
+    let url = reqwest::Url::parse(&value).map_err(|_| invalid())?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(invalid());
+    }
+    Ok(Some(url.into()))
+}
+
+fn date(fields: &mut Fields, key: &str) -> Result<Option<i64>, String> {
+    match fields.remove(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            // Match SQLite datetime(..., 'unixepoch') used by fft entries.
+            // Luau numbers include -0.0, which also represents the epoch.
+            let seconds = v
+                .as_f64()
+                .filter(|n| n.fract() == 0.0)
+                .ok_or_else(|| format!("{key} must be integer Unix seconds (use ctx.date)"))?;
+            if !(-210_866_760_000.0..=253_402_300_799.0).contains(&seconds) {
+                return Err(format!(
+                    "{key} is outside SQLite's date range (check for milliseconds and use Unix seconds)"
+                ));
+            }
+            Ok(Some(seconds as i64))
+        }
+    }
+}
+
+fn check_keys(fields: Fields) -> Result<(), String> {
+    if let Some(key) = fields.keys().next() {
+        return Err(format!(
+            "unknown field {:?}",
+            &key[..key.floor_char_boundary(80)]
+        ));
+    }
+    Ok(())
+}
+
+fn entry(value: Value) -> Result<Entry, String> {
+    let Value::Object(mut fields) = value else {
+        return Err("expected an entry table".into());
+    };
+    let item = Entry {
+        source_id: string(&mut fields, "id")?,
+        url: link(&mut fields, "url")?,
+        title: display_text(&mut fields, "title")?,
+        author: display_text(&mut fields, "author")?,
+        published_at: date(&mut fields, "published_at")?,
+        updated_at: date(&mut fields, "updated_at")?,
+        content: string(&mut fields, "content")?,
+    };
+    check_keys(fields)?;
+    if item.url.is_none() && item.title.is_none() && item.content.is_none() {
+        return Err("expected at least one of url, title or content".into());
+    }
+    Ok(item)
+}
+
+fn result(value: Value) -> Result<FetchResult, String> {
+    let Value::Object(mut fields) = value else {
+        return Err("fetch must return a table with entries".into());
+    };
+    let items = match fields.remove("entries") {
+        Some(Value::Array(items)) => items,
+        Some(Value::Object(map)) if map.is_empty() => vec![],
+        _ => return Err("fetch.entries must be a dense array".into()),
+    };
+    let details = FeedDetails {
+        title: display_text(&mut fields, "title")?,
+        site_url: link(&mut fields, "site_url")?,
+    };
+    check_keys(fields)?;
+    let entries = items
+        .into_iter()
+        .enumerate()
+        .map(|(i, v)| entry(v).map_err(|e| format!("fetch.entries[{}]: {e}", i + 1)))
+        .collect::<Result<_, _>>()?;
+    Ok(FetchResult {
+        entries,
+        details: Some(details),
+        ..Default::default()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn dates_must_be_displayable_as_unix_seconds() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        for seconds in [
+            -210_866_760_001_i64,
+            -210_866_760_000,
+            253_402_300_799,
+            253_402_300_800,
+            1_700_000_000_000,
+        ] {
+            let displayable: bool = db
+                .query_row(
+                    "SELECT datetime(?, 'unixepoch') IS NOT NULL",
+                    [seconds],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let item = entry(json!({"title":"story","published_at":seconds}));
+            assert_eq!(item.is_ok(), displayable, "{seconds}");
+        }
+    }
+
+    #[test]
+    fn checks_the_entire_response_and_reports_one_based_positions() {
+        for invalid in [
+            Value::Null,
+            json!([]),
+            json!({}),
+            json!({"entries":{"key":{}}}),
+            json!({"entries":[],"site_url":"bad"}),
+            json!({"entries":[],"site_url":"https:/news"}),
+            json!({"entries":[],"extra":1}),
+        ] {
+            assert!(result(invalid).is_err());
+        }
+        for (item, hint) in [
+            (json!({}), "url, title or content"),
+            (json!({"id":5}), "id"),
+            (json!({"url":"javascript:alert(1)"}), "url"),
+            (
+                json!({"url":"https:relative?next=https://example.org"}),
+                "url",
+            ),
+            (json!({"url":"https:///news"}), "url"),
+            (json!({"url":"https://exam\nple.org/"}), "url"),
+            (json!({"url":r"https://example.org\news"}), "url"),
+            (json!({"url":"https://user@example.org/"}), "url"),
+            (json!({"title":" "}), "title"),
+            (json!({"author":true}), "author"),
+            (json!({"published_at":"today"}), "published_at"),
+            (json!({"updated_at":1.2}), "updated_at"),
+            (json!({"content":[]}), "content"),
+            (json!({"headline":"wrong"}), "headline"),
+        ] {
+            let error = result(json!({"entries":[{"title":"ok"},item]})).unwrap_err();
+            assert!(
+                error.contains("entries[2]") && error.contains(hint),
+                "{error}"
+            );
+        }
+        assert!(result(json!({"entries":{}})).unwrap().entries.is_empty());
+    }
+}
