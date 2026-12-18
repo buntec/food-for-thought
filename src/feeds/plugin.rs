@@ -84,14 +84,24 @@ fn link(fields: &mut Fields, key: &str) -> Result<Option<String>, String> {
     let Some(value) = string(fields, key)? else {
         return Ok(None);
     };
-    let url = reqwest::Url::parse(&value)
-        .ok()
-        .filter(|u| {
-            matches!(u.scheme(), "http" | "https")
-                && u.username().is_empty()
-                && u.password().is_none()
-        })
-        .ok_or_else(|| format!("{key} must be an absolute HTTP(S) URL without credentials"))?;
+    let invalid = || format!("{key} must be an absolute HTTP(S) URL without credentials");
+    // URL parsing repairs missing slashes and strips tabs and newlines.
+    // Don't turn a malformed link into a different host or identity key.
+    if value.contains(char::is_control) || value.contains('\\') {
+        return Err(format!(
+            "{key} must not contain control characters or backslashes"
+        ));
+    }
+    let (scheme, rest) = value.split_once("://").ok_or_else(invalid)?;
+    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        || rest.starts_with('/')
+    {
+        return Err(invalid());
+    }
+    let url = reqwest::Url::parse(&value).map_err(|_| invalid())?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(invalid());
+    }
     Ok(Some(url.into()))
 }
 
@@ -175,6 +185,7 @@ mod tests {
             json!({}),
             json!({"entries":{"key":{}}}),
             json!({"entries":[],"site_url":"bad"}),
+            json!({"entries":[],"site_url":"https:/news"}),
             json!({"entries":[],"extra":1}),
         ] {
             assert!(result(invalid).is_err());
@@ -183,6 +194,13 @@ mod tests {
             (json!({}), "url, title or content"),
             (json!({"id":5}), "id"),
             (json!({"url":"javascript:alert(1)"}), "url"),
+            (
+                json!({"url":"https:relative?next=https://example.org"}),
+                "url",
+            ),
+            (json!({"url":"https:///news"}), "url"),
+            (json!({"url":"https://exam\nple.org/"}), "url"),
+            (json!({"url":r"https://example.org\news"}), "url"),
             (json!({"url":"https://user@example.org/"}), "url"),
             (json!({"title":" "}), "title"),
             (json!({"author":true}), "author"),

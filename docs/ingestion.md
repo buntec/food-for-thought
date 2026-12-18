@@ -69,7 +69,8 @@ Only entries is required. Use a dense array, including `{}` for an empty feed.
 Each successful fetch replaces the feed metadata. Each entry can have these fields.
 
 - `id` is the explicit publisher ID as a string. It becomes `Entry.source_id`.
-- `url` and the feed's `site_url` are absolute HTTP(S) links without credentials.
+- `url` and the feed's `site_url` must start with `http://` or `https://` followed by a host.
+  Omit credentials, backslashes and control characters. Use `el:link("href")` to resolve relative links.
 - `title` and `author` are plain text. fft trims feed titles, entry titles and author names
   and collapses runs of whitespace to a single space. The source adapter leaves `id`
   and the original HTML in `content` unchanged.
