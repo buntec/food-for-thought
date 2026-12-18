@@ -90,3 +90,32 @@ building the frontend. This generates 300,000 entries in 300 feeds and 30 folder
 and prints SQLite plans and timings. Page timings average 20 SQL executions and
 exclude HTTP and JSON. Folder filters can use a temporary sort across feed IDs.
 The inner limit bounds article lookups to the requested page plus one.
+
+## Live updates
+
+Open one same-origin `new EventSource("/api/events")` per reader. Parse
+`message.data` as JSON using `LibraryEvent` from `frontend/src/api.generated.ts`.
+Use `onmessage` for all types. The stream carries hints. Fetch current details
+through the reader API and coalesce invalidations arriving together.
+
+| JSON example | Reader action |
+|---|---|
+| `{"type":"reload"}` | Clear transient fetch indicators and reload library queries, including the first page with a fresh snapshot. |
+| `{"type":"feeds"}` | Refresh feeds, folders and counts. Invalidate lists affected by a move, rename or removal. |
+| `{"type":"entries","added":3}` | Refresh lists, article details and counts. Offer a fresh first page for arrivals. Zero added can mean edits or deletions. |
+| `{"type":"state"}` | Refetch read and starred flags, filtered lists and unread counts. Covers bulk writes. |
+| `{"type":"fetch","feed_id":42,"active":true}` | Show activity for this feed. False ends it, including on cancellation. Applies to scheduled and manual HTTP attempts in this server. |
+| `{"type":"refresh","completed":4,"failed":1}` | Four committed results include one failure. Check feeds for error details. Includes CLI refreshes and initial subscription fetches. |
+
+Every connection starts with reload, including automatic reconnects.
+A slow consumer that overruns the shared buffer also gets reload and resumes
+with new events. There is no replay or Last-Event-ID requirement. Progress
+is advisory and can start or finish while disconnected. Counts cover changes
+across the library between samples. They can include work unrelated to the
+current request. Use the HTTP response for a particular batch.
+
+The usual listener rules apply. Password streams recheck the session before
+sending updates and every second while idle. On error, probe `GET /api/health`.
+On 401 close EventSource and return to sign-in. On 403 check listener policy.
+Allow automatic reconnect for transient disconnects. Close the stream when
+leaving the reader. Disable response buffering on any reverse proxy.

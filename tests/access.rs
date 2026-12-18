@@ -187,6 +187,20 @@ auth="password"
     let identity = "Tailscale-User-Login";
     let user = "reader@example.org";
     for (i, expected) in [200, 401, 403, 401].into_iter().enumerate() {
+        let stream = client.get(url(i, "events")).header(header::HOST, &hosts[i]);
+        assert_eq!(
+            stream.try_clone().unwrap().send().await.unwrap().status(),
+            expected
+        );
+        assert_eq!(
+            stream
+                .header(header::ORIGIN, "https://evil.example")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
         let response = get(i).send().await.unwrap();
         assert_eq!(response.status(), expected);
         assert!(
@@ -299,7 +313,21 @@ auth="password"
         cookies.push(cookie);
     }
     assert_ne!(cookies[0], cookies[1]);
+    let mut stream = client
+        .get(url(1, "events"))
+        .header(header::HOST, &hosts[1])
+        .header(header::COOKIE, &cookies[0])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stream.status(), 200);
+    assert!(stream.chunk().await.unwrap().is_some());
     password(&dir, "replacement password");
+    let end = tokio::time::timeout(std::time::Duration::from_secs(5), stream.chunk())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(end.is_none());
     for cookie in cookies {
         assert_eq!(
             get(1)

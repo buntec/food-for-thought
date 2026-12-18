@@ -309,6 +309,120 @@ mod serve {
     }
 
     #[tokio::test]
+    async fn live_updates_from_import_scheduler_and_state_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut child, _logs, addr) = start(tmp.path()).await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("http://{addr}/api/events");
+        let mut stream = client.get(&url).send().await.unwrap();
+        assert_eq!(stream.headers()["content-type"], "text/event-stream");
+        let mut buffer = String::new();
+        let mut next = async || {
+            timeout(LIMIT, async {
+                loop {
+                    if let Some(end) = buffer.find("\n\n") {
+                        let frame = buffer.drain(..end + 2).collect::<String>();
+                        if let Some(json) = frame.strip_prefix("data: ") {
+                            return serde_json::from_str::<serde_json::Value>(json).unwrap();
+                        }
+                    } else {
+                        let chunk = stream.chunk().await.unwrap().unwrap();
+                        buffer.push_str(std::str::from_utf8(&chunk).unwrap());
+                    }
+                }
+            })
+            .await
+            .unwrap()
+        };
+        assert_eq!(next().await["type"], "reload");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let feed = listener.local_addr().unwrap();
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::get(|| async { include_str!("fixtures/feed.json") }),
+        );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let path = tmp.path().join("feeds.opml");
+        std::fs::write(
+            &path,
+            format!(r#"<opml><body><outline xmlUrl="http://{feed}/"/></body></opml>"#),
+        )
+        .unwrap();
+        let output = Command::from(super::fft(tmp.path()))
+            .arg("import")
+            .arg(path)
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let mut seen = Vec::new();
+        loop {
+            let event = next().await;
+            match event["type"].as_str().unwrap() {
+                "feeds" => seen.push("feeds"),
+                "fetch" => {
+                    assert_eq!(event["feed_id"], 1);
+                    seen.push(if event["active"] == true {
+                        "start"
+                    } else {
+                        "end"
+                    });
+                }
+                "entries" => {
+                    assert_eq!(event["added"], 1);
+                    seen.push("entries");
+                }
+                "refresh" => {
+                    assert_eq!(event["completed"], 1);
+                    assert_eq!(event["failed"], 0);
+                    seen.push("refresh");
+                }
+                _ => panic!("{event}"),
+            }
+            if ["feeds", "start", "end", "entries", "refresh"]
+                .iter()
+                .all(|kind| seen.contains(kind))
+            {
+                break;
+            }
+        }
+        let db = fft_core::storage::Storage::open(tmp.path().join("data"))
+            .await
+            .unwrap();
+        let id = db.entries(1).await.unwrap()[0].id;
+        for (read, starred) in [(Some(true), None), (None, Some(true))] {
+            db.set_entry_state(id, read, starred).await.unwrap();
+            assert_eq!(next().await["type"], "state");
+        }
+        db.ensure_folder("News".into()).await.unwrap();
+        assert_eq!(next().await["type"], "feeds");
+        let mut reconnect = client
+            .get(url)
+            .header("last-event-id", "old")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            reconnect.chunk().await.unwrap().unwrap(),
+            "data: {\"type\":\"reload\"}\n\n"
+        );
+        #[cfg(unix)]
+        {
+            signal(&child, "-TERM").await;
+            assert!(
+                timeout(Duration::from_secs(4), child.wait())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .success()
+            );
+            assert!(stream.chunk().await.unwrap().is_none());
+        }
+        #[cfg(not(unix))]
+        child.kill().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn subscriptions_share_the_running_servers_database() {
         let tmp = tempfile::tempdir().unwrap();
         let (mut child, _logs, addr) = start(tmp.path()).await;

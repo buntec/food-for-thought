@@ -23,7 +23,8 @@ fn bindings() -> String {
         EntryPage,
         StateChange,
         Updated,
-        MarkRead
+        MarkRead,
+        crate::server::events::LibraryEvent
     );
     out
 }
@@ -50,9 +51,14 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 fn app(db: &Storage) -> Router {
+    let http = HttpClient::new().unwrap();
     super::super::router()
+        .layer(Extension(Scheduler::new(
+            db.clone(),
+            crate::feeds::FeedSource::new(http.clone()),
+        )))
         .layer(Extension(db.clone()))
-        .layer(Extension(HttpClient::new().unwrap()))
+        .layer(Extension(http))
 }
 
 async fn request(app: &Router, method: &str, path: &str, input: Value, status: u16) -> Value {
