@@ -82,6 +82,7 @@ mod frontend {
         http::{StatusCode, Uri, header},
         response::IntoResponse,
     };
+    use percent_encoding::percent_decode_str;
     use rust_embed::RustEmbed;
 
     #[derive(RustEmbed)]
@@ -89,7 +90,15 @@ mod frontend {
     struct Assets;
 
     pub async fn serve(uri: Uri) -> Result<impl IntoResponse, StatusCode> {
-        let path = uri.path().trim_start_matches('/');
+        // Axum matches routes on the raw URI. Decode once for filename lookup
+        // and keep encoded API paths out of the client-side fallback.
+        let decoded = percent_decode_str(uri.path())
+            .decode_utf8()
+            .map_err(|_| StatusCode::BAD_REQUEST)?;
+        let path = decoded.trim_start_matches('/');
+        if path == "api" || path.starts_with("api/") {
+            return Err(StatusCode::NOT_FOUND);
+        }
         let (name, file) = match Assets::get(path) {
             Some(file) => (path, file),
             None if client_route(path) => ("index.html", Assets::get("index.html").unwrap()),
@@ -168,6 +177,8 @@ mod tests {
         let mut script = false;
         for path in index.split('"').filter(|s| s.starts_with("/assets/")) {
             let response = get(path).await;
+            let encoded = path.replacen("/assets/", "/%61ssets/", 1);
+            assert_eq!(get(&encoded).await.status(), StatusCode::OK);
             assert_eq!(response.status(), StatusCode::OK);
             assert_eq!(
                 response.headers()[header::CACHE_CONTROL],
@@ -202,7 +213,17 @@ mod tests {
                 );
             }
         }
-        for path in ["/assets", "/assets/missing", "/missing.js", "/favicon.ico"] {
+        for path in [
+            "/assets",
+            "/assets/missing",
+            "/missing.js",
+            "/favicon.ico",
+            "/missing%2Ejs",
+            "/%61ssets/missing",
+            "/%61pi/missing",
+            "/api%2Fmissing",
+            "//api/missing",
+        ] {
             assert_eq!(get(path).await.status(), StatusCode::NOT_FOUND, "{path}");
         }
     }

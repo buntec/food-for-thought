@@ -269,6 +269,7 @@ dependencies = [
  "clap",
  "dirs",
  "mime_guess",
+ "percent-encoding",
  "rust-embed",
  "serde",
  "serde_json",
