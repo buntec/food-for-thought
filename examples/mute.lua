@@ -1,5 +1,11 @@
 --!strict
 -- A transform that filters: drops entries with any of the given words in the title.
+-- Dropping is permanent: fft won't store the entry again, even without this transform.
+-- An existing article goes too once its publisher changes it, unless it is starred.
+-- Try the words with fft plugin test FILE --feed ID first.
+--
+-- --set replaces the whole global list, so include the transforms from
+-- fft transforms --all --json that you want to keep:
 --   fft transforms --all --set '[{"name":"mute","config":{"words":"football, crypto"}}]'
 
 return {

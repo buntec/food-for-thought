@@ -1,6 +1,7 @@
 --!strict
 -- A transform that tags: adds a tag to entries with any of the given words in the title.
--- List it once per tag:
+-- List it once per tag. --set replaces the whole global list, so include the
+-- transforms from fft transforms --all --json that you want to keep:
 --   fft transforms --all --set '[
 --     {"name":"topics","config":{"tag":"travel","words":"ferry, train"}},
 --     {"name":"topics","config":{"tag":"software","words":"release, beta"}}
