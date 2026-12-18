@@ -5,12 +5,15 @@ import { expect, test, type BrowserContext, type Page } from '@playwright/test'
 // A small library behind a real event stream, shared by every page of the context.
 class Library {
   entries = Array.from({ length: 100 }, (_, i) => this.entry(100 - i))
-  feed = { id: 1, title: 'Journal', url: 'https://example.org', folder_id: null, last_error: null as string | null }
+  feed = { id: 1, title: 'Journal', url: 'https://example.org', folder_id: null as number | null, last_error: null as string | null }
   text = '<p>Article text</p>'.repeat(80)
   streams = new Set<ServerResponse>()
   connections = 0
   down = false
   status = 200
+  requests: string[] = []
+  // Delays the answers, which are already computed, of matching requests.
+  hold?: (url: URL) => Promise<void> | undefined
   server!: Server
 
   entry(id: number) {
@@ -29,11 +32,16 @@ class Library {
     const url = `http://127.0.0.1:${(this.server.address() as AddressInfo).port}/`
     await context.route('**/api/**', async route => {
       const request = route.request()
-      const { pathname, searchParams: params } = new URL(request.url())
+      const target = new URL(request.url())
+      const { pathname, searchParams: params } = target
+      this.requests.push(pathname + target.search)
       if (this.down) return route.abort()
       if (this.status !== 200) return route.fulfill({ status: this.status })
       if (pathname === '/api/events') return route.continue({ url })
-      await route.fulfill({ json: this.answer(pathname.slice(5), params, request.postDataJSON()) })
+      const json = structuredClone(this.answer(pathname.slice(5), params, request.postDataJSON()))
+      await this.hold?.(target)
+      // The page may have given up on a delayed request.
+      await route.fulfill({ json }).catch(() => {})
     })
   }
 
@@ -41,12 +49,13 @@ class Library {
     switch (path) {
       case 'health': return {}
       case 'feeds': return [{ ...this.feed, unread: this.entries.filter(e => !e.read).length }]
-      case 'folders': return []
+      case 'folders': return [{ id: 2, name: 'Science', unread: 0 }]
       case 'entries': {
         const snapshot = Number(params.get('snapshot') ?? this.entries[0].id)
         const before = Number(params.get('before') ?? Infinity)
         const limit = Number(params.get('limit') ?? 50)
         const found = this.entries.filter(e => e.id <= snapshot && e.id < before
+          && (!params.has('folder_id') || this.feed.folder_id === Number(params.get('folder_id')))
           && !(params.has('unread') && e.read) && !(params.has('starred') && !e.starred))
         const entries = found.slice(0, limit)
         return { entries, snapshot, next_before: found.length > limit ? entries.at(-1)!.id : null }
@@ -239,4 +248,129 @@ test('tabs follow each other and hidden tabs hold no connection', async ({ conte
   await hide(other, false)
   await expect(row(other, 99)).toHaveAccessibleName(/Story 99 Read/)
   await expect(other.getByRole('link', { name: 'All feeds 98' })).toBeVisible()
+})
+
+// Holds matching requests that start before `pass`, until `release`. React's
+// development mode can send the first request of a view twice.
+function holdRequests(matches: (url: URL) => boolean) {
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const held = { count: 0, release, pass() { library.hold = undefined } }
+  library.hold = url => {
+    if (!matches(url)) return
+    held.count++
+    return gate
+  }
+  return held
+}
+
+test('a reconnect is not held up by an earlier request that never finished', async ({ page }) => {
+  const held = holdRequests(url => url.searchParams.has('snapshot'))
+  library.set(99, { starred: true })
+  library.send({ type: 'state' })
+  await expect.poll(() => held.count).toBeGreaterThan(0)
+  held.pass()
+  library.set(99, { starred: false })
+  library.set(98, { starred: true })
+  library.arrive(1)
+  library.disconnect()
+  await expect(row(page, 98)).toHaveAccessibleName(/★ Story 98/)
+  await expect(page.getByRole('button', { name: '1 new entry' })).toBeVisible()
+  held.release()
+  await page.waitForTimeout(200)
+  await expect(row(page, 98)).toHaveAccessibleName(/★ Story 98/)
+  await expect(row(page, 99)).toHaveAccessibleName(/^Story 99/)
+})
+
+test('a reconnect replaces a first page that never arrived', async ({ page }) => {
+  const held = holdRequests(url => url.pathname === '/api/entries' && !url.searchParams.has('unread'))
+  await page.getByRole('button', { name: 'All', exact: true }).click()
+  await expect.poll(() => held.count).toBeGreaterThan(0)
+  held.pass()
+  await expect(page.getByRole('heading', { name: 'Loading entries…' })).toBeVisible()
+  library.disconnect()
+  await expect(row(page, 100)).toBeVisible()
+})
+
+test('an article that loads during a remote change gets the new flags', async ({ page }) => {
+  // Let the first catch-up finish, as it also loads open articles again.
+  await page.waitForTimeout(300)
+  const held = holdRequests(url => url.pathname === '/api/entries/100')
+  await row(page, 100).click()
+  await expect.poll(() => held.count).toBeGreaterThan(0)
+  held.pass()
+  library.set(100, { read: true, starred: true })
+  library.requests = []
+  library.send({ type: 'state' })
+  await expect(row(page, 100)).toHaveAccessibleName(/★ Story 100 Read/)
+  held.release()
+  await expect(page.getByRole('button', { name: 'Unstar' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Mark unread' })).toBeVisible()
+  expect(library.requests).not.toContain('/api/entries/state')
+})
+
+test('a delayed fresh queue does not undo a newer change', async ({ page }) => {
+  library.arrive(1)
+  library.send({ type: 'entries', added: 1 })
+  const notice = page.getByRole('button', { name: '1 new entry' })
+  await expect(notice).toBeVisible()
+  const held = holdRequests(url => url.pathname === '/api/entries' && !url.searchParams.has('snapshot'))
+  await notice.click()
+  await expect.poll(() => held.count).toBeGreaterThan(0)
+  held.pass()
+  library.set(100, { starred: true })
+  library.send({ type: 'state' })
+  await expect(row(page, 100)).toHaveAccessibleName(/★ Story 100/)
+  held.release()
+  await expect(row(page, 101)).toBeVisible()
+  await expect(row(page, 100)).toHaveAccessibleName(/★ Story 100/)
+})
+
+const scans = () => library.requests.filter(url => url.includes('snapshot='))
+
+test('a large feed moved into an open empty folder loads page by page', async ({ page }) => {
+  library.entries = Array.from({ length: 2000 }, (_, i) => library.entry(2000 - i))
+  await page.goto('/#folder-2/unread')
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'All caught up' })).toBeVisible()
+  await page.waitForTimeout(300)
+  library.requests = []
+  library.feed.folder_id = 2
+  library.send({ type: 'feeds' })
+  await expect(row(page, 2000)).toBeVisible()
+  library.send({ type: 'state' })
+  await page.waitForTimeout(300)
+  expect(scans().length).toBeLessThanOrEqual(3)
+  await region(page).evaluate(el => el.parentElement!.scrollTop = el.scrollHeight)
+  await expect(row(page, 1945)).toBeAttached()
+  expect(scans().length).toBeLessThanOrEqual(6)
+})
+
+test('many new matches above shown rows keep those rows and fill in on scrolling', async ({ page }) => {
+  for (const id of [3, 2, 1]) library.set(id, { starred: true })
+  library.entries.unshift(...Array.from({ length: 300 }, (_, i) => library.entry(400 - i)))
+  await page.goto('/#library/starred')
+  await page.reload()
+  await expect(row(page, 1)).toBeVisible()
+  library.requests = []
+  for (let id = 4; id <= 400; id++) library.set(id, { starred: true })
+  library.send({ type: 'state' })
+  await expect(page.getByRole('link', { name: /Story 400 / }).or(row(page, 348))).not.toHaveCount(0)
+  await expect(row(page, 1)).toBeInViewport()
+  await page.waitForTimeout(300)
+  expect(scans().length).toBeLessThanOrEqual(4)
+
+  // Walk down the whole list. Every entry appears once and in order.
+  const list = region(page)
+  await list.evaluate(el => el.parentElement!.scrollTop = 0)
+  await expect(row(page, 400)).toBeInViewport()
+  const seen = new Set<number>()
+  await expect.poll(async () => {
+    const ids = await list.getByRole('link').evaluateAll(links =>
+      links.map(link => Number(/Story (\d+)/.exec(link.textContent!)![1])))
+    expect(ids).toEqual([...new Set(ids)].sort((a, b) => b - a))
+    ids.forEach(id => seen.add(id))
+    await list.evaluate(el => el.parentElement!.scrollTop += 300)
+    return seen.size
+  }, { intervals: [60], timeout: 20_000 }).toBe(400)
 })

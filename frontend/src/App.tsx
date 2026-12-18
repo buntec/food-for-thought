@@ -33,11 +33,11 @@ function total(feeds: Feed[]) {
 
 type Positions = Map<string, { offset: number, measurements: VirtualItem[] }>
 
-function Rows({ entries, names, selected, url, more, load, positions, status, snapshot, shown }: {
+function Rows({ entries, names, selected, url, more, load, positions, status, end, snapshot, shown }: {
   positions: Positions, status: React.ReactNode,
   entries: Entry[], names: Map<number, string>, selected: number, url: string,
   more: boolean, load: () => void,
-  snapshot: number, shown: boolean,
+  end: number, snapshot: number, shown: boolean,
 }) {
   const [saved] = useState(() => positions.get(url))
   const ref = useRef<HTMLDivElement>(null)
@@ -67,7 +67,9 @@ function Rows({ entries, names, selected, url, more, load, positions, status, sn
   }, [positions, rows, url])
   const visible = rows.getVirtualItems()
   const last = visible.at(-1)
-  const nearEnd = last && last.index >= entries.length - 5
+  // The next page goes before row `end`, normally after the last one. Rows that
+  // follow it only move while they are still below the visible ones.
+  const nearEnd = last && last.index >= end - 5 && (rows.range?.endIndex ?? 0) < end
   useEffect(() => {
     if (nearEnd && more) load()
   }, [nearEnd, more, load])
@@ -111,11 +113,13 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
   const arrivals = useArrivals(list, first?.snapshot, setShown)
   const live = useLive(onExpired)
   const subscriptions = useQuery({ queryKey: ['feeds'], queryFn: ({ signal }) => api<Feed[]>('feeds', { signal }) })
-  const folders = useQuery({ queryKey: ['folders'], queryFn: () => api<Folder[]>('folders') })
+  const folders = useQuery({ queryKey: ['folders'], queryFn: ({ signal }) => api<Folder[]>('folders', { signal }) })
   const reading = useReading()
   const feeds = reading.feeds(subscriptions.data ?? [])
   const names = new Map(feeds.map(feed => [feed.id, name(feed)]))
-  const loaded = pages.data?.pages.flatMap(page => page.entries.map(reading.project)) ?? []
+  // After a live update, pages can overlap rows that were already shown.
+  const loaded = [...new Map(pages.data?.pages.flatMap(page => page.entries.map(entry => [entry.id, entry]))).values()]
+    .sort((a, b) => b.id - a.id).map(reading.project)
   // Rows stay loaded when another tab unstars them or moves their feed.
   const folder = new Map(feeds.map(feed => [feed.id, feed.folder_id]))
   const entries = loaded.filter(entry => (filter !== 'starred' || entry.starred)
@@ -126,6 +130,8 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
   useEffect(() => {
     if (!entries.length && hasNextPage && !isFetching && !isError) void fetchNextPage()
   }, [entries.length, hasNextPage, isFetching, isError, fetchNextPage])
+  const cursor = pages.data?.pages.at(-1)?.next_before ?? 0
+  const gap = entries.findIndex(entry => entry.id < cursor)
   const title = constraints.feed_id ? names.get(scopeId) : constraints.folder_id
     ? folders.data?.find(folder => folder.id === scopeId)?.name : 'All feeds'
   function nav(key: string, label: string, count: number, children?: React.ReactNode, feed?: Feed) {
@@ -141,7 +147,7 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
     ? <EmptyState title="Couldn’t load entries" actions={
       <Button label="Retry" onClick={() => pages.isFetchNextPageError ? pages.fetchNextPage() : pages.refetch()} />
     } />
-    : pages.isFetching ? <EmptyState isCompact title="Loading entries…" /> : null
+    : pages.isFetching || pages.isPending ? <EmptyState isCompact title="Loading entries…" /> : null
   return <AppShell contentPadding={0} mobileNav={false}
     banner={reading.error && <HStack padding={2} vAlign="center" gap={3}>
       <strong role="alert">Couldn’t save the change.</strong>
@@ -189,7 +195,7 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
     </LayoutHeader>}
       content={entries.length && first
         ? <Rows key={url} positions={positions} status={status} entries={entries} names={names} url={url} selected={Number(id)}
-          snapshot={first.snapshot} shown={first.snapshot === shown}
+          end={gap < 0 ? entries.length : gap} snapshot={first.snapshot} shown={first.snapshot === shown}
           more={pages.hasNextPage && !pages.isFetching && !pages.isError} load={pages.fetchNextPage} />
         : <LayoutContent padding={6}>{status ?? <EmptyState title={
           filter === 'unread' ? 'All caught up' : filter === 'starred' ? 'No starred entries' : 'No entries'

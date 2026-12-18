@@ -11,8 +11,14 @@ export class RequestError extends Error {
   }
 }
 
+/** Reads give up eventually, as a lost connection may never report an error. */
+export function limited(signal?: AbortSignal | null) {
+  const timeout = AbortSignal.timeout(30_000)
+  return signal ? AbortSignal.any([signal, timeout]) : timeout
+}
+
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch('/api/' + path, init)
+  const response = await fetch('/api/' + path, init?.method ? init : { ...init, signal: limited(init?.signal) })
   if (!response.ok) throw new RequestError(response.status)
   return response.json()
 }
@@ -37,6 +43,14 @@ export function useEntries(filter: EntryQuery) {
   })
 }
 
+let latest = new AbortController()
+
+/** Restarts a fresh queue that is loading, as its answer may predate a change. */
+export function supersede() {
+  latest.abort()
+  latest = new AbortController()
+}
+
 /** Entries that arrived after the list's snapshot. They stay out of the list
  * until the reader asks for a fresh one. */
 export function useArrivals(filter: EntryQuery, snapshot: number | undefined, onShow: (snapshot: number) => void) {
@@ -51,12 +65,24 @@ export function useArrivals(filter: EntryQuery, snapshot: number | undefined, on
     },
   })
   const show = useMutation({
-    mutationFn: (filter: EntryQuery) => entryPage(filter),
-    onSuccess(page, filter) {
-      const queryKey = ['entries', filter]
-      void client.cancelQueries({ queryKey, exact: true })
-      onShow(page.snapshot)
-      client.setQueryData<InfiniteData<EntryPage>>(queryKey, { pages: [page], pageParams: [{}] })
+    async mutationFn(filter: EntryQuery) {
+      for (;;) {
+        const { signal } = latest
+        let page: EntryPage
+        try {
+          page = await entryPage(filter, signal)
+        } catch (error) {
+          if (signal.aborted) continue
+          throw error
+        }
+        if (signal.aborted) continue
+        // Apply it right here, so that no change can get in between.
+        const queryKey = ['entries', filter]
+        void client.cancelQueries({ queryKey, exact: true })
+        onShow(page.snapshot)
+        client.setQueryData<InfiniteData<EntryPage>>(queryKey, { pages: [page], pageParams: [{}] })
+        return
+      }
     },
   })
   const count = data?.count ?? 0
@@ -127,6 +153,7 @@ export function useReading() {
     },
     onSuccess(_, change) {
       writes.committed++
+      supersede()
       // Infinite queries write back all pages captured at fetch start.
       // Cancel before editing the cache. Rows resumes interrupted pagination
       // when fetching stops. Restart initial loads and refetches explicitly.

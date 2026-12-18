@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useQueryClient, type InfiniteData, type Query, type QueryClient } from '@tanstack/react-query'
 import type { Entry, EntryDetail, EntryPage, EntryQuery, Feed, LibraryEvent } from './api.generated'
 import { connect } from './events'
-import { api, entryPage, post, RequestError, writes } from './reading'
+import { api, entryPage, limited, post, RequestError, supersede, writes } from './reading'
 
 type List = InfiniteData<EntryPage>
 type Part = 'feeds' | 'lists' | 'article'
@@ -15,58 +15,70 @@ const parts: Record<Exclude<LibraryEvent['type'], 'fetch'>, Part[]> = {
   refresh: ['feeds'],
 }
 
+const pageSize = 50
+
 /** Updates loaded rows and adds older entries that now match the filter.
  * Rows that stopped matching stay, so that the list holds still.
- * `current` has every known entry, `matching` the IDs the filter returned. */
-export function merge(data: List, current: Map<number, Entry>, matching: Set<number>): List {
+ * `current` has every known entry, `matching` the IDs the filter returned.
+ * Matches below `cursor` are still to be loaded. Rows already shown there stay,
+ * and later pages fill the gap above them. */
+export function merge(data: List, current: Map<number, Entry>, matching: Set<number>, cursor: number | null): List {
+  const { snapshot } = data.pages[0]
   const loaded = new Set(data.pages.flatMap(page => page.entries.map(entry => entry.id)))
   const rows = [...current.values()]
     .filter(entry => loaded.has(entry.id) || matching.has(entry.id))
     .sort((a, b) => b.id - a.id)
-  let ceiling = Infinity
-  return { ...data, pages: data.pages.map(page => {
-    const above = ceiling
-    const floor = ceiling = page.next_before ?? 0
-    return { ...page, entries: rows.filter(entry => entry.id >= floor && entry.id < above) }
-  }) }
+  const merged: List = { pages: [], pageParams: [] }
+  let before: number | undefined
+  do {
+    const entries = rows.splice(0, pageSize)
+    merged.pageParams.push(before === undefined ? {} : { before, snapshot })
+    before = entries.at(-1)?.id
+    merged.pages.push({ entries, snapshot, next_before: rows.length ? before! : cursor })
+  } while (rows.length)
+  return merged
 }
 
 function synchronizer(client: QueryClient, onExpired: () => void) {
   const cache = client.getQueryCache()
   const pending = new Set<Part>()
   let timer: ReturnType<typeof setTimeout> | undefined
-  let running = false
-  let stopped = false
+  let active: AbortController | undefined
   let membership = ''
   let addresses = ''
 
-  function idle(query: Query) {
+  function idle(query: Query, signal: AbortSignal) {
     return new Promise<void>(resolve => {
       const unsubscribe = cache.subscribe(check)
+      signal.addEventListener('abort', check)
       function check() {
-        if (query.state.fetchStatus === 'fetching' && query.isActive() && !stopped) return
+        if (query.state.fetchStatus === 'fetching' && query.isActive() && !signal.aborted) return
         unsubscribe()
+        signal.removeEventListener('abort', check)
         resolve()
       }
       check()
     })
   }
 
-  async function refresh(kind: string) {
+  async function refresh(kind: string, signal: AbortSignal) {
     const filter = { queryKey: [kind], type: 'active' } as const
-    // A refetch joins a first load that may have started before the change.
-    await Promise.all(cache.findAll(filter).filter(query => query.state.data === undefined).map(idle))
+    // A refetch would join a first load, which may have started before the change.
+    await client.cancelQueries(filter)
+    signal.throwIfAborted()
     await client.refetchQueries(filter)
+    signal.throwIfAborted()
     for (const { state } of cache.findAll(filter)) {
       const missing = state.error instanceof RequestError && state.error.status === 404
       if (state.status === 'error' && !missing) throw state.error
     }
   }
 
-  async function refreshList(query: Query) {
+  async function refreshList(query: Query, signal: AbortSignal) {
     for (;;) {
-      await idle(query)
-      if (stopped || !query.isActive()) return
+      await idle(query, signal)
+      signal.throwIfAborted()
+      if (!query.isActive()) return
       const data = query.state.data as List | undefined
       if (!data) {
         // Recover a list that failed to load while the server was away.
@@ -75,31 +87,38 @@ function synchronizer(client: QueryClient, onExpired: () => void) {
       }
       const { committed } = writes
       const { snapshot } = data.pages[0]
-      const floor = data.pages.at(-1)?.next_before ?? 0
+      const loaded = new Set(data.pages.flatMap(page => page.entries.map(entry => entry.id)))
       const current = new Map<number, Entry>()
+      let cursor = data.pages.at(-1)!.next_before
+      const floor = cursor ?? 0
+      // Any number of older entries can start to match, such as those of a
+      // moved feed. Add up to a page of them and leave the rest to scrolling.
+      let budget = loaded.size + pageSize
       let before: number | null = null
       do {
         const page: EntryPage = await entryPage({
-          ...query.queryKey[1] as EntryQuery, snapshot, limit: 200, ...(before && { before }),
-        })
+          ...query.queryKey[1] as EntryQuery, snapshot, limit: Math.min(200, budget), ...(before && { before }),
+        }, signal)
         for (const entry of page.entries) if (entry.id >= floor) current.set(entry.id, entry)
+        budget -= page.entries.length
         before = page.next_before
-      } while (before && before > floor && !stopped)
+      } while (before && before > floor && budget > 0)
+      if (before && before > floor) cursor = before
       const matching = new Set(current.keys())
 
       const open = cache.findAll({ queryKey: ['entry'], type: 'active' }).map(q => q.queryKey[1] as number)
-      const rest = [...new Set([...data.pages.flatMap(page => page.entries.map(entry => entry.id)), ...open])]
-        .filter(id => !current.has(id))
+      const rest = [...new Set([...loaded, ...open])].filter(id => !current.has(id))
       for (let i = 0; i < rest.length; i += 1000) {
-        const found = await api<Entry[]>('entries/lookup', post({ ids: rest.slice(i, i + 1000) }))
+        const found = await api<Entry[]>('entries/lookup',
+          { ...post({ ids: rest.slice(i, i + 1000) }), signal: limited(signal) })
         for (const entry of found) current.set(entry.id, entry)
       }
-      if (stopped) return
+      signal.throwIfAborted()
       // A page, a new queue or a saved change got in between. Its data may be
       // newer than these answers, and a running fetch would overwrite them.
       if (query.state.data !== data || query.state.fetchStatus !== 'idle' || writes.committed !== committed) continue
 
-      client.setQueryData<List>(query.queryKey, merge(data, current, matching))
+      client.setQueryData<List>(query.queryKey, merge(data, current, matching, cursor))
       client.setQueriesData<EntryDetail>({
         queryKey: ['entry'], predicate: q => q.state.status === 'success',
       }, old => {
@@ -111,49 +130,67 @@ function synchronizer(client: QueryClient, onExpired: () => void) {
     }
   }
 
-  async function update(batch: Set<Part>) {
-    if (batch.has('feeds')) {
-      await Promise.all([refresh('feeds'), refresh('folders')])
-      const feeds = client.getQueryData<Feed[]>(['feeds']) ?? []
-      // Most feed events only record a fetch. Moves and removals change lists,
-      // and addresses are the base of relative links in articles.
-      const nextMembership = JSON.stringify(feeds.map(feed => [feed.id, feed.folder_id]))
-      const nextAddresses = JSON.stringify(feeds.map(feed => [feed.id, feed.url, feed.site_url]))
-      if (nextMembership !== membership) batch.add('lists')
-      if (nextAddresses !== addresses) batch.add('article')
-      membership = nextMembership
-      addresses = nextAddresses
+  async function update(batch: Set<Part>, signal: AbortSignal) {
+    const lists = () => cache.findAll({ queryKey: ['entries'], type: 'active' })
+    // Lists pass new flags on to a loaded article. One that is still loading
+    // may come back with the old flags, so start over.
+    const article = batch.has('article') || (batch.has('lists') && (
+      cache.findAll({ queryKey: ['entry'], type: 'active', fetchStatus: 'fetching' }).length > 0
+      || !lists().some(query => query.state.data)))
+
+    async function library() {
+      if (batch.has('feeds')) {
+        await Promise.all([refresh('feeds', signal), refresh('folders', signal)])
+        const feeds = client.getQueryData<Feed[]>(['feeds']) ?? []
+        // Most feed events only record a fetch. Moves and removals change lists,
+        // and addresses are the base of relative links in articles.
+        const nextMembership = JSON.stringify(feeds.map(feed => [feed.id, feed.folder_id]))
+        const nextAddresses = JSON.stringify(feeds.map(feed => [feed.id, feed.url, feed.site_url]))
+        if (nextMembership !== membership) {
+          batch.add('lists')
+          supersede()
+        }
+        if (nextAddresses !== addresses) batch.add('article')
+        membership = nextMembership
+        addresses = nextAddresses
+      }
+      await Promise.all([
+        batch.has('lists') && refresh('arrivals', signal),
+        batch.has('lists') && Promise.all(lists().map(query => refreshList(query, signal))),
+        batch.has('article') && !article && refresh('entry', signal),
+      ])
     }
-    await Promise.all([
-      batch.has('lists') && refresh('arrivals'),
-      batch.has('lists') && Promise.all(cache.findAll({ queryKey: ['entries'], type: 'active' }).map(refreshList)),
-      batch.has('article') && refresh('entry'),
-    ])
+    await Promise.all([library(), article && refresh('entry', signal)])
   }
 
-  async function run() {
-    timer = undefined
-    if (running) return
-    running = true
-    while (pending.size && !stopped) {
+  async function run(signal: AbortSignal) {
+    while (pending.size) {
       const batch = new Set(pending)
       pending.clear()
       try {
-        await update(batch)
+        await update(batch, signal)
+        signal.throwIfAborted()
       } catch (error) {
-        if (stopped) break
+        if (signal.aborted) return
         if (error instanceof RequestError && error.status === 401) {
           onExpired()
-          break
+          return
         }
         // Nothing else would repeat this update while the stream stays open.
         batch.forEach(part => pending.add(part))
         clearTimeout(timer)
-        timer = setTimeout(run, 5000)
-        break
+        timer = setTimeout(start, 5000)
+        return
       }
     }
-    running = false
+  }
+
+  function start() {
+    if (active) return
+    const controller = active = new AbortController()
+    void run(controller.signal).finally(() => {
+      if (active === controller) active = undefined
+    })
   }
 
   return {
@@ -161,10 +198,16 @@ function synchronizer(client: QueryClient, onExpired: () => void) {
       changed.forEach(part => pending.add(part))
       clearTimeout(timer)
       // Events from one change arrive together.
-      timer = setTimeout(run, 50)
+      timer = setTimeout(start, 50)
+    },
+    /** Drops everything that may be waiting on a lost connection. */
+    reset() {
+      active?.abort()
+      active = undefined
+      void client.cancelQueries({ queryKey: ['entries'], type: 'active' })
     },
     stop() {
-      stopped = true
+      active?.abort()
       clearTimeout(timer)
     },
   }
@@ -177,6 +220,7 @@ export function useLive(onExpired: () => void) {
   const [fetching, setFetching] = useState<ReadonlySet<number>>(new Set())
   useEffect(() => {
     const sync = synchronizer(client, onExpired)
+    let reconnect = false
     const disconnect = connect({
       onExpired,
       onStatus: setConnected,
@@ -190,7 +234,12 @@ export function useLive(onExpired: () => void) {
           })
           return
         }
-        if (event.type === 'reload') setFetching(new Set())
+        if (event.type === 'reload') {
+          setFetching(new Set())
+          if (reconnect) sync.reset()
+          reconnect = true
+        }
+        if (event.type === 'reload' || event.type === 'entries' || event.type === 'state') supersede()
         // Ignore events added by a newer server.
         if (event.type in parts) sync.add(parts[event.type])
       },
