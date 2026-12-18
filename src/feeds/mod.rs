@@ -1,4 +1,8 @@
 //! Feed ingestion. All dates are Unix seconds.
+mod subscriptions;
+pub use subscriptions::{EntrySummary, FeedSummary};
+mod discovery;
+pub use discovery::discover;
 mod builtin;
 pub use builtin::{FeedSource, FetchError, TemporaryError};
 mod identity;

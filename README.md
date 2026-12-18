@@ -3,6 +3,41 @@
 A single-user feed reader. The first milestone provides the `fft` CLI and
 the shared `fft_core` library. See the [architecture](docs/architecture.md).
 
+## Reading feeds
+
+Run these commands with or without `fft serve`. They use the same local database.
+
+```sh
+fft add https://example.org/
+fft add https://example.org/ --select https://example.org/atom.xml
+fft list
+fft entries --limit 10
+fft refresh 1 3
+fft refresh --json
+fft remove 1
+```
+
+`add` accepts RSS, Atom, JSON Feed or a site URL. It checks page links and falls
+back to common paths. If several feeds work, choose one at the prompt or pass
+`--select` with its URL or one-based number. The first articles are available
+immediately. Adding the same subscription again leaves it unchanged.
+
+Use the IDs from `list` to refresh specific feeds or omit IDs for all feeds.
+`entries` shows the latest 20 by default, ordered by publication time with
+update and fetch time as fallbacks. Dates are Unix seconds. Removing a feed
+deletes all its articles, including starred ones. Use `--yes` to confirm in scripts.
+
+With `--json`, commands skip prompts. Results go to stdout and errors to stderr.
+`list`, `entries` and `refresh` return arrays. `add` returns an object with `id`
+and `created`, and `remove` returns the deleted ID in `removed`.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Success, including an existing subscription |
+| 1 | Operational failure or unconfirmed deletion |
+| 2 | Invalid arguments or selection needed. For ambiguous feeds, stderr includes `choices` |
+| 3 | Some or all refreshes failed. stdout still includes each ID with its new article count or error |
+
 ## Development
 
 Install stable Rust with Cargo, rustfmt and Clippy, [just](https://just.systems/) and Node.js 24 with npm.

@@ -270,6 +270,41 @@ mod serve {
         .unwrap();
     }
 
+    #[tokio::test]
+    async fn subscriptions_share_the_running_servers_database() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut child, _logs, addr) = start(tmp.path()).await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/atom", listener.local_addr().unwrap());
+        let app = axum::Router::new().route(
+            "/atom",
+            axum::routing::get(|| async {
+                r#"<feed xmlns="http://www.w3.org/2005/Atom"><title>Atom News</title>
+            <entry><title>Article</title><id>urn:test</id></entry></feed>"#
+            }),
+        );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let run = async |args: &[&str]| {
+            let output = timeout(
+                LIMIT,
+                Command::from(super::fft(tmp.path())).args(args).output(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        assert!(run(&["add", &url]).await.contains("Added"));
+        assert!(run(&["refresh", "1"]).await.contains("0 new"));
+        assert!(run(&["add", &url]).await.contains("already exists"));
+        assert!(run(&["list"]).await.contains("1 unread  Atom News"));
+        assert!(run(&["entries"]).await.contains("Article"));
+        assert!(run(&["remove", "1", "-y"]).await.contains("Removed"));
+        health(addr).await;
+        child.kill().await.unwrap();
+    }
+
     #[cfg(unix)]
     async fn stalled_request(second_signal: bool) {
         let tmp = tempfile::tempdir().unwrap();
@@ -301,5 +336,157 @@ mod serve {
         timeout(Duration::from_secs(4), stalled_request(true))
             .await
             .unwrap();
+    }
+}
+
+mod subscriptions {
+    use axum::{Router, http::StatusCode, routing::get};
+    use serde_json::{Value, json};
+    use std::{
+        path::Path,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
+    use tokio::{
+        process::Command,
+        sync::Barrier,
+        time::{Duration, timeout},
+    };
+
+    async fn run(root: &Path, args: &[&str], code: i32) -> Value {
+        let result = timeout(
+            Duration::from_secs(10),
+            Command::from(super::fft(root))
+                .arg("--json")
+                .args(args)
+                .output(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(result.status.code(), Some(code), "{args:?}: {result:?}");
+        if code == 0 {
+            assert!(result.stderr.is_empty(), "{result:?}")
+        }
+        serde_json::from_slice(if result.stdout.is_empty() {
+            &result.stderr
+        } else {
+            &result.stdout
+        })
+        .unwrap()
+    }
+
+    const RSS: &str = r#"<rss version="2.0"><channel><title>News</title>
+    <item><title>New</title><pubDate>Fri, 18 Dec 2026 12:00:00 GMT</pubDate></item>
+    <item><title>Old</title><pubDate>Thu, 17 Dec 2026 12:00:00 GMT</pubDate></item>
+    </channel></rss>"#;
+    const JSON: &str = r#"{"version":"https://jsonfeed.org/version/1","title":"Notes","items":[{"id":"1","title":"Note","content_text":"Hello","date_published":"2025-01-01T00:00:00Z"}]}"#;
+
+    #[tokio::test]
+    async fn discover_select_refresh_and_remove() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let refreshing = Arc::new(AtomicBool::new(false));
+        let barrier = Arc::new(Barrier::new(2));
+        let endpoint = |bad: bool| {
+            let refreshing = refreshing.clone();
+            let barrier = barrier.clone();
+            get(move || async move {
+                if refreshing.load(Ordering::SeqCst) {
+                    timeout(Duration::from_secs(4), barrier.wait())
+                        .await
+                        .unwrap();
+                    if bad {
+                        return Err(StatusCode::BAD_GATEWAY);
+                    }
+                }
+                Ok(if bad { JSON } else { RSS })
+            })
+        };
+        let app = Router::new()
+            .route(
+                "/",
+                get(|| async {
+                    r#"<html><head><base href="/blog/">
+            <link rel="alternate" type="application/feed+json" href="notes">
+            <link rel="alternate" type="application/rss+xml; charset=utf-8" href="../rss.xml">
+            </head><body><a href="/rss.xml#part">RSS</a></body></html>"#
+                }),
+            )
+            .route("/blank", get(|| async { "<html>no links</html>" }))
+            .route("/blog/notes", endpoint(true))
+            .route("/rss.xml", endpoint(false))
+            .route(
+                "/alias",
+                get(|| async { axum::response::Redirect::permanent("/rss.xml") }),
+            );
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let site = format!("http://{}", socket.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        let notes = format!("{site}/blog/notes");
+        let rss = format!("{site}/rss.xml");
+        assert_eq!(
+            run(root, &["add", &site], 2).await["choices"],
+            json!([notes, rss])
+        );
+        assert_eq!(run(root, &["list"], 0).await, json!([]));
+        assert_eq!(
+            run(root, &["add", &site, "--select", &notes], 0).await,
+            json!({"id":1,"created":true})
+        );
+        assert_eq!(
+            run(root, &["add", &format!("{site}/blank")], 0).await["id"],
+            2
+        );
+        assert_eq!(
+            run(root, &["add", &format!("{site}/alias")], 0).await,
+            json!({"id":2,"created":false})
+        );
+        assert_eq!(run(root, &["list"], 0).await[1]["unread"], 2);
+        let entries = run(root, &["entries", "--limit", "1"], 0).await;
+        assert_eq!(entries.as_array().unwrap().len(), 1);
+        assert_eq!(entries[0]["title"], "New");
+        let db = fft_core::storage::Storage::open(&root.join("data"))
+            .await
+            .unwrap();
+        db.set_entry_state(entries[0]["id"].as_i64().unwrap(), Some(true), Some(true))
+            .await
+            .unwrap();
+
+        refreshing.store(true, Ordering::SeqCst);
+        let rows = run(root, &["refresh"], 3).await;
+        assert!(rows[0]["error"].as_str().unwrap().contains("502"));
+        assert_eq!(rows[1]["added"], 0);
+        let list = run(root, &["list"], 0).await;
+        assert_eq!(list[0]["last_error"], rows[0]["error"]);
+        assert_eq!(list[1]["unread"], 1);
+        assert_eq!(run(root, &["add", &notes], 0).await["created"], false);
+        assert_eq!(run(root, &["list"], 0).await, list);
+        refreshing.store(false, Ordering::SeqCst);
+        assert_eq!(
+            run(root, &["refresh", "1", "1", "99"], 3)
+                .await
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(run(root, &["list"], 0).await[0]["last_error"].is_null());
+        let rows = run(root, &["entries"], 0).await;
+        assert_eq!(rows.as_array().unwrap().len(), 3);
+        assert_eq!(rows[0]["starred"], true);
+        assert!(
+            run(root, &["remove", "2"], 1).await["error"]
+                .as_str()
+                .unwrap()
+                .contains("--yes")
+        );
+        assert_eq!(run(root, &["remove", "2", "--yes"], 0).await["removed"], 2);
+        assert_eq!(
+            run(root, &["entries"], 0).await.as_array().unwrap().len(),
+            1
+        );
     }
 }

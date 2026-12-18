@@ -1,0 +1,269 @@
+use crate::CliError;
+use fft_core::{
+    feeds::{Feed, FeedConfig, FeedSource, Source, discover},
+    http::{HttpClient, HttpError},
+    storage::Storage,
+};
+use reqwest::Url;
+use serde::Serialize;
+use serde_json::json;
+use std::{
+    collections::BTreeMap,
+    io::{self, IsTerminal, Write},
+};
+use tokio::task::JoinSet;
+
+#[derive(clap::Subcommand)]
+pub enum Command {
+    /// Subscribe to a feed or discover feeds on a site
+    Add {
+        url: Url,
+        /// Choose a discovered feed by URL or 1-based number
+        #[arg(long)]
+        select: Option<String>,
+    },
+    /// Show subscriptions, unread counts and last errors
+    List,
+    /// Show the newest articles across all subscriptions
+    Entries {
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+    },
+    /// Refresh the given feed IDs, or all subscriptions
+    Refresh { ids: Vec<i64> },
+    /// Delete a feed and its articles
+    Remove {
+        id: i64,
+        /// Confirm deletion without prompting
+        #[arg(short, long)]
+        yes: bool,
+    },
+}
+
+type Result<T> = std::result::Result<T, CliError>;
+
+// Publisher text must not emit terminal escape sequences or extra rows.
+fn plain(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+fn print_rows<T: Serialize>(json: bool, rows: &[T], line: impl Fn(&T) -> String) -> Result<()> {
+    let mut out = io::stdout().lock();
+    if json {
+        writeln!(out, "{}", json!(rows))?;
+    } else {
+        for row in rows {
+            writeln!(out, "{}", plain(&line(row)))?;
+        }
+    }
+    Ok(())
+}
+
+fn prompt(question: &str) -> Result<String> {
+    write!(io::stderr(), "{question} ")?;
+    io::stderr().flush()?;
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer)?;
+    Ok(answer.trim().into())
+}
+
+impl Command {
+    pub async fn run(self, db: Storage, json: bool) -> Result<()> {
+        let interactive = !json && io::stdin().is_terminal() && io::stderr().is_terminal();
+        match self {
+            Self::List => print_rows(json, &db.feed_summaries().await?, |f| {
+                format!(
+                    "{}  {} unread  {}  {}{}",
+                    f.id,
+                    f.unread,
+                    f.title.as_deref().unwrap_or("(untitled)"),
+                    f.url,
+                    f.last_error
+                        .as_ref()
+                        .map(|e| format!("  error: {e}"))
+                        .unwrap_or_default()
+                )
+            }),
+            Self::Entries { limit } => print_rows(json, &db.recent_entries(limit).await?, |e| {
+                format!(
+                    "{}  feed {}  {}  {}  {}",
+                    e.id,
+                    e.feed_id,
+                    e.date,
+                    e.title.as_deref().unwrap_or("(untitled)"),
+                    e.url.as_deref().unwrap_or("")
+                )
+            }),
+            Self::Refresh { ids } => refresh(db, ids, json).await,
+            Self::Add { url, select } => add(db, url, select, interactive, json).await,
+            Self::Remove { id, yes } => {
+                let feed = match db.feed(id).await {
+                    Err(fft_core::storage::StorageError::Sql(
+                        rusqlite::Error::QueryReturnedNoRows,
+                    )) => return Err(CliError::Message(format!("unknown feed {id}"))),
+                    result => result?,
+                };
+                if !yes {
+                    if !interactive {
+                        return Err(CliError::Message("confirm removal with --yes".into()));
+                    }
+                    let answer = prompt(&format!(
+                        "Remove feed {id} ({}) and all its articles? [y/N]",
+                        plain(&feed.config.url)
+                    ))?;
+                    if !matches!(answer.to_ascii_lowercase().as_str(), "y" | "yes") {
+                        return Err(CliError::Message("removal cancelled".into()));
+                    }
+                }
+                if !db.remove_feed(id).await? {
+                    return Err(CliError::Message(format!("unknown feed {id}")));
+                }
+                if json {
+                    writeln!(io::stdout(), "{}", json!({"removed":id}))?
+                } else {
+                    writeln!(io::stdout(), "Removed feed {id}")?
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+fn added(id: i64, created: bool, json: bool) -> Result<()> {
+    if json {
+        writeln!(io::stdout(), "{}", json!({"id":id,"created":created}))?
+    } else if created {
+        writeln!(io::stdout(), "Added feed {id}")?
+    } else {
+        writeln!(io::stdout(), "Feed {id} already exists")?
+    }
+    Ok(())
+}
+
+async fn add(
+    db: Storage,
+    mut url: Url,
+    select: Option<String>,
+    interactive: bool,
+    json: bool,
+) -> Result<()> {
+    url.set_fragment(None);
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(HttpError::InvalidUrl.into());
+    }
+    let config = FeedConfig::builtin(url.into());
+    if let Some(id) = db.subscription_id(config.clone()).await? {
+        return added(id, false, json);
+    }
+    let mut feeds = discover(HttpClient::new()?, config).await?;
+    if feeds.is_empty() {
+        return Err(CliError::Message("no feeds found".into()));
+    }
+    let urls: Vec<_> = feeds.iter().map(|(c, _)| c.url.clone()).collect();
+    let selection = match select {
+        Some(value) => value,
+        None if feeds.len() == 1 => "1".into(),
+        None if interactive => {
+            for (i, (_, result)) in feeds.iter().enumerate() {
+                let title = result
+                    .details
+                    .as_ref()
+                    .and_then(|d| d.title.as_deref())
+                    .unwrap_or("");
+                writeln!(io::stderr(), "{}. {}  {}", i + 1, plain(title), urls[i])?;
+            }
+            prompt("Choose a feed number:")?
+        }
+        None => return Err(CliError::Choices(urls)),
+    };
+    let index = urls
+        .iter()
+        .enumerate()
+        .position(|(i, url)| *url == selection || (i + 1).to_string() == selection)
+        .ok_or(CliError::Choices(urls))?;
+    let (config, result) = feeds.swap_remove(index);
+    let (id, created) = db.subscribe(config, result).await?;
+    added(id, created, json)
+}
+
+#[derive(Serialize)]
+struct Outcome {
+    id: i64,
+    added: Option<usize>,
+    error: Option<String>,
+}
+
+async fn fetch(db: Storage, source: FeedSource, feed: Feed) -> Result<usize> {
+    if feed.config.source != "feed" {
+        return Err(CliError::Message(format!(
+            "unsupported source {}",
+            feed.config.source
+        )));
+    }
+    match source.fetch(&feed.config, &feed.state).await {
+        Ok(result) => Ok(db.store_fetch(feed.id, result).await?),
+        Err(error) => {
+            db.record_fetch_error(feed.id, error.to_string()).await?;
+            Err(error.into())
+        }
+    }
+}
+
+async fn refresh(db: Storage, ids: Vec<i64>, json: bool) -> Result<()> {
+    let source = FeedSource::new(HttpClient::new()?);
+    let feeds = db.feeds().await?;
+    let mut selected: BTreeMap<_, _> = ids.iter().map(|&id| (id, None)).collect();
+    for feed in feeds {
+        if ids.is_empty() || selected.contains_key(&feed.id) {
+            selected.insert(feed.id, Some(feed));
+        }
+    }
+    let mut queue = selected.into_iter();
+    let mut jobs = JoinSet::new();
+    let mut outcomes = Vec::new();
+    loop {
+        while jobs.len() < 8 {
+            let Some((id, feed)) = queue.next() else {
+                break;
+            };
+            let db = db.clone();
+            let source = source.clone();
+            jobs.spawn(async move {
+                let result = match feed {
+                    Some(feed) => fetch(db, source, feed).await,
+                    None => Err(CliError::Message(format!("unknown feed {id}"))),
+                };
+                match result {
+                    Ok(n) => Outcome {
+                        id,
+                        added: Some(n),
+                        error: None,
+                    },
+                    Err(e) => Outcome {
+                        id,
+                        added: None,
+                        error: Some(e.to_string()),
+                    },
+                }
+            });
+        }
+        let Some(job) = jobs.join_next().await else {
+            break;
+        };
+        outcomes.push(job.map_err(|e| CliError::Message(e.to_string()))?);
+    }
+    outcomes.sort_by_key(|o| o.id);
+    print_rows(json, &outcomes, |o| match &o.error {
+        Some(error) => format!("{}  error: {error}", o.id),
+        None => format!("{}  {} new", o.id, o.added.unwrap()),
+    })?;
+    if outcomes.iter().any(|o| o.error.is_some()) {
+        return Err(CliError::Refresh);
+    }
+    Ok(())
+}
