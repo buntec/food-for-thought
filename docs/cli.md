@@ -78,7 +78,7 @@ fft add https://example.org/ --plugin news --config '{"topic":"arts"}'
 `--plugin` skips discovery. Omit `--config` when the plugin has no required options.
 `fft list` shows the source as `plugin:news`. If the plugin breaks or goes missing,
 your articles stay available. Restore the file and run `fft refresh` to try again.
-See the [plugin source contract](ingestion.md#plugin-sources-task-209) for details.
+The [tutorial](plugins.md) shows how to write one.
 
 ## Transforms
 
@@ -91,9 +91,12 @@ Replace the global list with `fft transforms --all --set '[{"name":"clean"}]'`.
 Global transforms run first, including on the first fetch of future subscriptions.
 Use `--set '[]'` to clear the selected list. fft checks the files and options before replacing
 the list. Assignments leave subscription identity and existing articles intact.
-See [entry transforms](ingestion.md#entry-transforms-task-210).
+See the [examples](../examples/README.md) and the [API reference](plugin-api.md#transform).
 
 ## Develop a plugin
+
+New to plugins? Follow the [tutorial](plugins.md). The [API reference](plugin-api.md) lists everything
+a plugin can use. This section covers the commands.
 
 Create a scraper and record its first run. This example puts the config in
 the current directory so the generated paths match the commands below.
@@ -111,7 +114,10 @@ fft plugin list
 `new` creates a commented file under the config directory's `plugins` folder
 and refuses to overwrite it. Use 1–64 ASCII letters, digits, underscores or
 hyphens and start with a letter or digit. Keep the manifest name equal to
-the filename stem. To scrape another site, change the hosts and selector in
+the filename stem. It also writes type definitions, `fft.d.luau`, and VS Code
+settings for [your editor](plugins.md#set-up-your-editor). Run `fft plugin types` to write just those,
+for example after updating fft. It replaces the definitions and keeps existing settings.
+To scrape another site, change the hosts and selector in
 the file, then pass its URL with `--url`. Supply options with `--config` as
 for [a subscription](#use-a-source-plugin).
 
@@ -133,7 +139,8 @@ plugin catches an HTTP call error. Diagnostics include the recording path
 and record number. A failed live run can leave a partial recording. Choose
 a new path to record again.
 
-With `--json`, `new` prints `name` and `file`. `list` returns an array with
+With `--json`, `new` prints `name`, `file` and `types`, the path
+of the definitions. `types` prints only the latter. `list` returns an array with
 `name`, `api_version`, `hooks`, `hosts`, `feeds` and `problems`. Global transforms
 have `global: true` and a null feed ID. Broken files and missing assignments
 appear alongside healthy files and the listing still succeeds. Problems

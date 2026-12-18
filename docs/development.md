@@ -45,6 +45,13 @@ at runtime. It serves http://127.0.0.1:3000 with the default settings. If you ru
 yourself, build the frontend first with `just build-frontend`. Cargo fails if the built page or its assets
 are missing from `frontend/dist`.
 
+## Plugin API
+
+After changing what plugins can use, or a limit, update `src/plugin/fft.d.luau` and
+[plugin-api.md](plugin-api.md). The tests in `src/plugins/reference.rs` fail until both match the code.
+Keep the [versioning promise](plugin-api.md#versioning). The [examples](../examples/README.md) run against
+saved responses, and the last listing in the [tutorial](plugins.md) is `examples/notices.lua`.
+
 ## Errors and logging
 
 Return typed errors with context and their source in the library. Include the

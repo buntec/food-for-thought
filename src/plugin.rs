@@ -27,6 +27,8 @@ pub enum Command {
         #[arg(long)]
         transform: bool,
     },
+    /// Write the type definitions and VS Code settings for plugins
+    Types,
     /// Inspect installed files and their assignments
     List,
     /// Run a file without writing to the library
@@ -68,6 +70,35 @@ fn creation_error(path: &Path, error: io::Error, hint: &str) -> CliError {
     }
 }
 
+const TYPES: &str = include_str!("plugin/fft.d.luau");
+
+/// Update the definitions, which belong to fft, and add VS Code settings
+/// unless there are some. Neither counts as a plugin. Replace the directory
+/// entry, so that a linked definitions file leaves its target alone.
+fn write_types(dir: &Path) -> Result<PathBuf> {
+    fs::create_dir_all(dir).map_err(|e| file_error(dir, e))?;
+    let path = dir.join("fft.d.luau");
+    if fs::read(&path).ok().as_deref() != Some(TYPES.as_bytes()) {
+        tempfile::Builder::new()
+            // Unlike the default, this applies the umask like any new file.
+            .make_in(dir, |p| fs::File::create_new(p))
+            .and_then(|mut file| {
+                file.write_all(TYPES.as_bytes())?;
+                file.persist(&path).map_err(|e| e.error)
+            })
+            .map_err(|e| file_error(&path, e))?;
+    }
+    let vscode = dir.join(".vscode");
+    fs::create_dir_all(&vscode).map_err(|e| file_error(&vscode, e))?;
+    let settings = vscode.join("settings.json");
+    match fs::File::create_new(&settings)
+        .and_then(|mut f| f.write_all(include_bytes!("plugin/vscode.json")))
+    {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => Err(file_error(&settings, e)),
+        _ => Ok(path),
+    }
+}
+
 impl Command {
     pub async fn run(self, paths: &Paths, plugins: Plugins, json: bool) -> Result<()> {
         let dir = paths.config_dir.join("plugins");
@@ -85,16 +116,29 @@ impl Command {
                 } else {
                     include_str!("plugin/source.lua")
                 };
-                fs::create_dir_all(&dir).map_err(|e| file_error(&dir, e))?;
+                let types = write_types(&dir)?;
                 fs::File::create_new(&path)
                     .and_then(|mut f| f.write_all(template.replace("NAME", &name).as_bytes()))
                     .map_err(|e| {
                         creation_error(&path, e, "Choose another name or edit the existing plugin")
                     })?;
                 if json {
-                    writeln!(io::stdout().lock(), "{}", json!({"file":path,"name":name}))?;
+                    writeln!(
+                        io::stdout().lock(),
+                        "{}",
+                        json!({"file":path,"name":name,"types":types})
+                    )?;
                 } else {
                     writeln!(io::stdout().lock(), "Created {}", path.display())?;
+                }
+                Ok(())
+            }
+            Self::Types => {
+                let path = write_types(&dir)?;
+                if json {
+                    writeln!(io::stdout().lock(), "{}", json!({"types":path}))?;
+                } else {
+                    writeln!(io::stdout().lock(), "Wrote {}", path.display())?;
                 }
                 Ok(())
             }

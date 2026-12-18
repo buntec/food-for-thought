@@ -1,0 +1,30 @@
+{
+  "project": "Tidewatch",
+  "homepage": "http://localhost:8000/releases/",
+  "releases": [
+    {
+      "id": 41,
+      "version": "2.5 beta",
+      "url": "http://localhost:8000/releases/#v2.5-beta",
+      "published": "2026-12-16T09:30:00Z",
+      "prerelease": true,
+      "notes": "Tries out tide charts."
+    },
+    {
+      "id": 40,
+      "version": "2.4",
+      "url": "http://localhost:8000/releases/#v2.4",
+      "published": "2026-12-01T14:00:00+01:00",
+      "prerelease": false,
+      "notes": "Warns when the wind is > 30 knots.\nFixes tides on 29 February."
+    },
+    {
+      "id": 38,
+      "version": "2.3",
+      "url": "http://localhost:8000/releases/#v2.3",
+      "published": "2026-10-20T08:15:00Z",
+      "prerelease": false,
+      "notes": null
+    }
+  ]
+}

@@ -10,7 +10,7 @@ const DISABLED: usize = usize::MAX;
 static AVAILABLE: AtomicUsize = AtomicUsize::new(DISABLED);
 
 pub fn enable() {
-    AVAILABLE.store(64 * 1024 * 1024, Relaxed);
+    AVAILABLE.store(fft_core::plugins::HOST_MEMORY, Relaxed);
 }
 
 fn reserve(size: usize) {

@@ -9,13 +9,16 @@ use scraper::ElementRef;
 use std::rc::Rc;
 
 use crate::scrape::{self, Document};
-struct Node {
+pub(super) const KEY: std::ops::RangeInclusive<usize> = 1..=256;
+pub(super) const LOG_LIMIT: usize = 4096;
+
+pub(super) struct Node {
     doc: Rc<Document>,
     id: Option<NodeId>,
 }
 
 impl Node {
-    fn parse(body: &str, base: Url) -> Self {
+    pub(super) fn parse(body: &str, base: Url) -> Self {
         Self {
             doc: Rc::new(Document::parse(body, base)),
             id: None,
@@ -132,9 +135,9 @@ impl UserData for Node {
     }
 }
 
-struct Page {
-    url: Url,
-    body: String,
+pub(super) struct Page {
+    pub(super) url: Url,
+    pub(super) body: String,
 }
 
 impl UserData for Page {
@@ -169,7 +172,7 @@ fn key(value: Value) -> Result<String> {
         return Err(Error::runtime("expected a string key"));
     };
     let s = s.to_str()?;
-    if (1..=256).contains(&s.len()) {
+    if KEY.contains(&s.len()) {
         Ok(s.to_owned())
     } else {
         Err(Error::runtime("expected key of 1–256 bytes"))
@@ -226,7 +229,7 @@ pub fn context(
             let k = key(args.pop_front().unwrap())?;
             let value = match args.pop_front().unwrap() {
                 Value::Nil => None,
-                Value::String(s) if s.as_bytes().len() > 65536 => {
+                Value::String(s) if s.as_bytes().len() > super::host::QUOTA => {
                     return Err(Error::runtime("plugin storage size limit exceeded"));
                 }
                 Value::String(s) => Some(s.to_str()?.to_owned()),
@@ -240,7 +243,7 @@ pub fn context(
     ctx.set(
         "log",
         function(lua, move |_, msg: String| {
-            if msg.len() > 4096 {
+            if msg.len() > LOG_LIMIT {
                 return Err(Error::runtime("log message too long"));
             }
             bridge.call(Request::Log(msg))?;

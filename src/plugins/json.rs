@@ -44,6 +44,9 @@ pub fn decode(lua: &Lua, value: Json) -> mlua::Result<Value> {
     })
 }
 
+pub(super) const BYTES: usize = 1024 * 1024;
+pub(super) const ITEMS: usize = 65536;
+pub(super) const DEPTH: usize = 64;
 const SIZE_ERROR: &str = "JSON size limit exceeded (1 MiB)";
 
 // Count the wire representation, including escaping, before copying each
@@ -80,8 +83,8 @@ impl std::io::Write for Budget {
 
 pub fn encode(value: Value, root: &str) -> mlua::Result<Json> {
     let mut budget = Budget {
-        bytes: 1024 * 1024,
-        items: 65536,
+        bytes: BYTES,
+        items: ITEMS,
     };
     convert(value, 0, &mut budget).map_err(|e| prefix(root, e))
 }
@@ -99,7 +102,7 @@ fn invalid(message: &str) -> Error {
 }
 
 fn convert(value: Value, depth: usize, budget: &mut Budget) -> mlua::Result<Json> {
-    if depth > 64 || budget.items == 0 {
+    if depth > DEPTH || budget.items == 0 {
         return Err(invalid(
             "JSON depth or item limit exceeded (64 levels, 65536 values)",
         ));

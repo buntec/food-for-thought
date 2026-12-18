@@ -6,6 +6,8 @@ pub use manifest::valid_name;
 pub use trial::Trial;
 pub(crate) mod json;
 mod manifest;
+#[cfg(test)]
+mod reference;
 mod vm;
 mod worker;
 pub use host::Host;
@@ -19,6 +21,8 @@ use std::path::{Path, PathBuf};
 
 // The Luau compiler allocates outside the VM heap.
 const SOURCE_LIMIT: u64 = 256 * 1024;
+/// Live Rust allocations in a worker, including its VM heap.
+pub const HOST_MEMORY: usize = 64 * 1024 * 1024;
 
 fn read_source(path: &Path) -> io::Result<String> {
     if !path.metadata()?.is_file() {

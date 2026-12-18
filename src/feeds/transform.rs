@@ -16,15 +16,21 @@ fn parse_config<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Value, D::Err
     PluginSource::parse_config(raw.get()).map_err(serde::de::Error::custom)
 }
 
+/// The only field that transforms add to those of a source entry.
+pub(crate) const TAGS: &str = "tags";
+
 fn empty_config() -> Value {
     serde_json::json!({})
 }
 
-fn output(mut value: Value, previous: &Entry) -> Result<Option<(Entry, Vec<String>)>, String> {
+pub(crate) fn output(
+    mut value: Value,
+    previous: &Entry,
+) -> Result<Option<(Entry, Vec<String>)>, String> {
     if value.is_null() {
         return Ok(None);
     }
-    let tags = match value.as_object_mut().and_then(|v| v.remove("tags")) {
+    let tags = match value.as_object_mut().and_then(|v| v.remove(TAGS)) {
         None => vec![],
         Some(Value::Object(map)) if map.is_empty() => vec![],
         Some(Value::Array(tags)) => tags

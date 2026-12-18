@@ -10,8 +10,10 @@ use std::{
 };
 use tokio::sync::Semaphore;
 
-const MAX_REDIRECTS: usize = 10;
-const PER_HOST: usize = 4;
+pub(crate) const MAX_REDIRECTS: usize = 10;
+pub(crate) const PER_HOST: usize = 4;
+
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
 pub struct HttpClient {
@@ -116,8 +118,8 @@ impl HttpClient {
         Ok(Self {
             client,
             hosts: Default::default(),
-            timeout: Duration::from_secs(30),
-            max_bytes: 8 * 1024 * 1024,
+            timeout: TIMEOUT,
+            max_bytes: crate::scrape::PAGE_LIMIT,
         })
     }
 
