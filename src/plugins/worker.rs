@@ -24,7 +24,7 @@ pub(super) const MAX_WORKERS: usize = 4;
 // for parent I/O on stdin and needs no execution slot until we reply.
 static PROCESSES: Semaphore = Semaphore::const_new(8);
 static SLOTS: Semaphore = Semaphore::const_new(MAX_WORKERS);
-const FRAME: usize = 2 * 1024 * 1024;
+pub(super) const FRAME: usize = 2 * 1024 * 1024;
 const IO_TIME: Duration = Duration::from_secs(35);
 type Output = Result<(Manifest, super::json::Data), String>;
 
@@ -151,8 +151,11 @@ pub(super) async fn evaluate(
                     let start = tokio::time::Instant::now();
                     let result = match &input {
                         Some(i) => {
-                            tokio::time::timeout(waits, i.host.serve(name, request, rate_limit))
-                                .await
+                            tokio::time::timeout(
+                                waits,
+                                i.host.serve(name, request, line, rate_limit),
+                            )
+                            .await
                         }
                         None => Ok(Err("host unavailable".into())),
                     };
@@ -274,7 +277,7 @@ pub fn run_worker(name: &str, hook: Option<Hook>) -> io::Result<()> {
                 let elapsed = start.elapsed();
                 deadline += elapsed;
                 let mut reply: Reply = serde_json::from_str(&header)?;
-                let body = receive(8 * 1024 * 1024)?;
+                let body = receive(crate::scrape::PAGE_LIMIT)?;
                 if let Ok((_, Some(data))) = &mut reply {
                     *data = body
                 }

@@ -6,6 +6,8 @@ use reqwest::Url;
 use scraper::{ElementRef, Html, Selector};
 use std::{cell::Cell, time::Instant};
 
+pub(crate) const PAGE_LIMIT: usize = 8 * 1024 * 1024;
+
 pub struct Document {
     pub html: Html,
     base: Url,
@@ -140,7 +142,7 @@ pub fn page_text(response: &Response) -> Result<String, String> {
         })
         .unwrap_or(encoding_rs::UTF_8);
     let text = encoding.decode(bytes).0;
-    if text.len() > 8 * 1024 * 1024 {
+    if text.len() > PAGE_LIMIT {
         return Err("decoded response exceeds size limit".into());
     }
     Ok(text.into_owned())

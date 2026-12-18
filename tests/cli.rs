@@ -1800,6 +1800,334 @@ mod subscriptions {
         assert_eq!(run(root, &import, 0).await["skipped"], json!([old]));
     }
 
+    fn plugin_failure(root: &Path, args: &[&str]) -> (String, Vec<u8>) {
+        let output = super::fft(root)
+            .args(["plugin", "--json"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let diagnostic: Value = serde_json::from_slice(&output.stderr).unwrap();
+        (diagnostic["error"].as_str().unwrap().into(), output.stdout)
+    }
+
+    #[test]
+    fn plugin_tools_replay_reports_call_site_and_physical_record() {
+        use std::fs;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let file = root.join("pc.lua");
+        let file = file.to_str().unwrap();
+        fs::write(
+            file,
+            r#"return {name="pc",api_version=1,hosts={"example.com"},
+            fetch=function(ctx)
+                local url=ctx.config.url
+                ctx.http.get(url)
+                pcall(ctx.http.get,url)
+                return {entries={}}
+            end}"#,
+        )
+        .unwrap();
+        let fixture = root.join("responses.jsonl");
+        let path = fixture.to_str().unwrap();
+        let record = concat!(
+            r#"{"request":"https://example.com/","response":{"Ok":["https://example.com/","body"]}}"#,
+            "\n"
+        );
+        let args = ["test", file, "--replay", path];
+        for (extra, expected) in [
+            ("{bad}\n", "invalid response"),
+            ("\n", "blank record"),
+            ("", "no saved response"),
+        ] {
+            fs::write(path, format!("{record}{extra}")).unwrap();
+            let (error, _) = plugin_failure(root, &args);
+            assert!(
+                error.starts_with(&format!("{file}:5: {path}:2: {expected}")),
+                "{error}"
+            );
+            assert!(!error.contains("at line 1"), "{error}");
+        }
+        for (url, body, expected) in [
+            ("https://example.com/", Value::Null, "string response body"),
+            ("ftp://example.com/", json!(""), "HTTP(S)"),
+            (
+                "https://user@example.com/",
+                json!(""),
+                "without credentials",
+            ),
+            (
+                "https://example.com/",
+                Value::String("x".repeat(8 * 1024 * 1024 + 1)),
+                "exceeds 8 MiB",
+            ),
+        ] {
+            let extra = json!({"request":"https://example.com/","response":{"Ok":[url,body]}});
+            fs::write(path, format!("{record}{extra}")).unwrap();
+            let (error, _) = plugin_failure(root, &args);
+            assert!(
+                error.starts_with(&format!("{file}:5: {path}:2:")) && error.contains(expected),
+                "{error}"
+            );
+        }
+        fs::write(path, record.repeat(3)).unwrap();
+        let (error, _) = plugin_failure(root, &args);
+        assert!(
+            error.starts_with(&format!("{path}:3: unused response")),
+            "{error}"
+        );
+        let (error, _) = plugin_failure(root, &["test", file, "--transform"]);
+        assert!(
+            error.starts_with(&format!("{file}:1: missing transform hook")),
+            "{error}"
+        );
+        let (error, _) = plugin_failure(root, &["test", file, "--save", path]);
+        assert!(error.contains("--replay"), "{error}");
+    }
+
+    #[test]
+    fn plugin_tools_check_the_library_without_migrating() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        super::success(super::fft(root).args(["plugin", "new", "label", "--transform"]));
+        let file = root.join("config/plugins/label.lua");
+        let sample = ["test", file.to_str().unwrap(), "--feed", "99"];
+        assert!(plugin_failure(root, &sample).0.contains("no library yet"));
+        assert!(!root.join("data").exists());
+        super::success(super::fft(root).arg("list"));
+        assert!(
+            plugin_failure(root, &sample)
+                .0
+                .contains("feed 99 not found")
+        );
+        let conn = rusqlite::Connection::open(root.join("data/fft.sqlite3")).unwrap();
+        for (version, hint) in [(9, "fft list"), (99, "requires a newer fft")] {
+            conn.pragma_update(None, "user_version", version).unwrap();
+            let (error, output) = plugin_failure(root, &["list"]);
+            assert!(error.contains(hint), "{error}");
+            let rows: Value = serde_json::from_slice(&output).unwrap();
+            assert_eq!(rows[0]["name"], "label");
+            assert_eq!(plugin_failure(root, &sample).0, error);
+            assert_eq!(
+                conn.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))
+                    .unwrap(),
+                version
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn plugin_tools_create_record_and_replay() {
+        use std::fs;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let new = ["plugin", "new", "news"];
+        let created = run(root, &new, 0).await;
+        let file = created["file"].as_str().unwrap();
+        let template = fs::read_to_string(file).unwrap();
+        assert!(template.contains("--"));
+        assert!(
+            plugin_failure(root, &["new", "news"])
+                .0
+                .contains("another name")
+        );
+        run(root, &["plugin", "new", "../escape"], 1).await;
+        assert_eq!(fs::read_to_string(file).unwrap(), template);
+        fs::write(file, template.replace("example.com", "127.0.0.1")).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let site = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                Router::new().route("/", get(|| async { "<a href=''>Empty</a><a href='https://user@example.org/'>Private</a><a href='/story'> Story </a>" })),
+            )
+            .await
+            .unwrap();
+        });
+        let fixture = root.join("responses.jsonl");
+        let path = fixture.to_str().unwrap();
+        let live = run(
+            root,
+            &["plugin", "test", file, "--url", &site, "--save", path],
+            0,
+        )
+        .await;
+        assert_eq!(live["entries"][0]["url"], format!("{site}/story"));
+        assert_eq!(live["logs"][0], "Found 1 links");
+        server.abort();
+        let _ = server.await;
+        fs::rename(file, root.join("news.lua")).unwrap();
+        let file = root.join("news.lua");
+        let file = file.to_str().unwrap();
+        assert_eq!(
+            run(
+                root,
+                &["plugin", "test", file, "--url", &site, "--replay", path],
+                0
+            )
+            .await,
+            live
+        );
+        run(
+            root,
+            &["plugin", "test", file, "--url", &site, "--save", path],
+            1,
+        )
+        .await;
+        fs::write(
+            file,
+            r#"return {name="news",api_version=1,hosts={"127.0.0.1"},
+            fetch=function(ctx)
+                pcall(ctx.http.get,ctx.config.url .. "other")
+                return {entries={}}
+            end}"#,
+        )
+        .unwrap();
+        run(
+            root,
+            &["plugin", "test", file, "--url", &site, "--replay", path],
+            1,
+        )
+        .await;
+        assert!(!root.join("data").exists());
+    }
+
+    #[tokio::test]
+    async fn plugin_tools_inspect_assignments_and_transform_without_writes() {
+        use std::fs;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        run(root, &["plugin", "new", "news"], 0).await;
+        let dir = root.join("config/plugins");
+        fs::write(
+            dir.join("news.lua"),
+            r#"return {name="news",api_version=1,hosts={},fetch=function(ctx)
+            return {entries={{id="x",title="First"},{title=string.rep("x",5000)}}}
+        end}"#,
+        )
+        .unwrap();
+        run(root, &["add", "example.org", "--plugin", "news"], 0).await;
+        let new = run(root, &["plugin", "new", "tag", "--transform"], 0).await;
+        let file = new["file"].as_str().unwrap();
+        let sample = ["plugin", "test", file, "--feed", "1"];
+        let result = run(root, &sample, 0).await;
+        assert_eq!(result["entries"][0]["tags"][0], "tag");
+        assert_eq!(result["entries"][1]["title"].as_str().unwrap().len(), 5000);
+        assert_eq!(result["logs"].as_array().unwrap().len(), 2);
+        run(
+            root,
+            &["transforms", "1", "--set", r#"[{"name":"tag"}]"#],
+            0,
+        )
+        .await;
+        run(root, &["plugin", "new", "missing", "--transform"], 0).await;
+        run(
+            root,
+            &["transforms", "--all", "--set", r#"[{"name":"missing"}]"#],
+            0,
+        )
+        .await;
+        fs::remove_file(dir.join("missing.lua")).unwrap();
+        fs::write(dir.join("broken.lua"), "return {").unwrap();
+        rusqlite::Connection::open(root.join("data/fft.sqlite3"))
+            .unwrap()
+            .execute(
+                "UPDATE feeds SET last_error=? WHERE id=1",
+                [format!("entry 1: {file}:2: boom")],
+            )
+            .unwrap();
+        let list = run(root, &["plugin", "list"], 0).await;
+        assert!(
+            list[0]["problems"][0]
+                .as_str()
+                .unwrap()
+                .contains("broken.lua:")
+        );
+        assert_eq!(list[1]["feeds"][0]["global"], true);
+        assert!(
+            list[1]["problems"][0]
+                .as_str()
+                .unwrap()
+                .contains("missing plugin")
+        );
+        assert_eq!(list[2]["api_version"], 1);
+        assert_eq!(list[2]["hooks"][0], "fetch");
+        assert_eq!(list[2]["feeds"][0]["id"], 1);
+        assert_eq!(list[3]["feeds"][0]["hook"], "transform");
+        assert_eq!(
+            list[3]["problems"][0],
+            format!("feed 1, last refresh: entry 1: {file}:2: boom")
+        );
+        fs::write(
+            file,
+            r#"return {name="tag",api_version=1,hosts={},transform=function(ctx,e)
+            assert(ctx.config.url=="https://example.org/")
+            if e.id=="x" then ctx.kv.set("test","ok") return nil end
+            e.title=ctx.kv.get("test")
+            return e
+        end}"#,
+        )
+        .unwrap();
+        let db = root.join("data/fft.sqlite3");
+        let before = fs::read(&db).unwrap();
+        let result = run(root, &sample, 0).await;
+        assert_eq!(result["dropped"], 1);
+        assert_eq!(result["entries"][0]["title"], "ok");
+        assert_eq!(fs::read(db).unwrap(), before);
+        let conn = rusqlite::Connection::open(root.join("data/fft.sqlite3")).unwrap();
+        assert!(
+            !conn
+                .prepare("SELECT 1 FROM plugin_kv")
+                .unwrap()
+                .exists([])
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn plugin_tools_keep_logs_on_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("bad.lua");
+        std::fs::write(
+            &file,
+            r#"return {name="bad",api_version=1,hosts={},fetch=function(ctx)
+            ctx.log("before")
+            error("oops")
+        end}"#,
+        )
+        .unwrap();
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let closed = super::fft(tmp.path())
+            .args(["plugin", "test", "--json"])
+            .arg(&file)
+            .stdout(writer)
+            .output()
+            .unwrap();
+        assert_eq!(closed.status.code(), Some(1));
+        assert!(
+            String::from_utf8(closed.stderr)
+                .unwrap()
+                .contains("bad.lua:3:")
+        );
+        let output = super::fft(tmp.path())
+            .args(["plugin", "test", "--json"])
+            .arg(file)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output.stdout).unwrap()["logs"][0],
+            "before"
+        );
+        let err = serde_json::from_slice::<Value>(&output.stderr).unwrap();
+        assert!(
+            err["error"].as_str().unwrap().contains("bad.lua:3"),
+            "{err}"
+        );
+    }
+
     #[tokio::test]
     async fn plugin_source_refresh_and_recovery() {
         use fft_core::storage::Storage;

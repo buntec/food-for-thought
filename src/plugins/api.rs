@@ -190,7 +190,7 @@ pub fn context(
     http.set(
         "get",
         function(lua, move |lua, url: String| {
-            if url.len() > 8192 {
+            if url.len() > super::host::URL_LIMIT {
                 return Err(Error::runtime("URL too long"));
             }
             // Free unreachable pages before the worker receives the next body.
