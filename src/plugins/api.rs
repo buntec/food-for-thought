@@ -50,7 +50,7 @@ impl Node {
             let first = std::iter::once(root).filter(|el| selector.matches(el));
             Box::new(first.chain(root.select(&selector)))
         };
-        let result = lua.create_table()?;
+        let result = json::array(lua, 0)?;
         for (i, el) in matches.enumerate() {
             result.raw_set(
                 i + 1,

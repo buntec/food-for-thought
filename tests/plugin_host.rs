@@ -90,6 +90,7 @@ local page=ctx.http.get(ctx.config.url)
 assert(page:url()==ctx.config.url.."/page" and #page:text()>0)
 local doc=page:html()
 assert(doc:select_one(".missing")==nil)
+assert(ctx.json.encode(doc:select(".missing"))=="[]")
 assert(not pcall(function() doc:select(string.rep("a",1025)) end))
 assert(not pcall(function() doc:select("[") end))
 local results={}

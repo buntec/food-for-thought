@@ -1,6 +1,23 @@
 use mlua::{Error, Lua, Result, Value};
 use serde_json::Value as Json;
 
+pub fn array(lua: &Lua, capacity: usize) -> Result<mlua::Table> {
+    let t = lua.create_table_with_capacity(capacity, 0)?;
+    // Keep array identity even when a transform removes the last item.
+    let meta = match lua.named_registry_value::<Option<mlua::Table>>("json.array")? {
+        Some(meta) => meta,
+        None => {
+            let meta = lua.create_table()?;
+            meta.raw_set("__fft_array", true)?;
+            meta.set_readonly(true);
+            lua.set_named_registry_value("json.array", meta.clone())?;
+            meta
+        }
+    };
+    t.set_metatable(Some(meta))?;
+    Ok(t)
+}
+
 pub fn decode(lua: &Lua, value: Json) -> Result<Value> {
     Ok(match value {
         Json::Null => Value::NULL,
@@ -11,19 +28,7 @@ pub fn decode(lua: &Lua, value: Json) -> Result<Value> {
         ),
         Json::String(s) => Value::String(lua.create_string(s)?),
         Json::Array(values) => {
-            let t = lua.create_table_with_capacity(values.len(), 0)?;
-            // Keep array identity even when a transform removes the last item.
-            let meta = match lua.named_registry_value::<Option<mlua::Table>>("json.array")? {
-                Some(meta) => meta,
-                None => {
-                    let meta = lua.create_table()?;
-                    meta.raw_set("__fft_array", true)?;
-                    meta.set_readonly(true);
-                    lua.set_named_registry_value("json.array", meta.clone())?;
-                    meta
-                }
-            };
-            t.set_metatable(Some(meta))?;
+            let t = array(lua, values.len())?;
             for (i, v) in values.into_iter().enumerate() {
                 t.raw_set(i + 1, decode(lua, v)?)?
             }
