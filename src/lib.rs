@@ -50,6 +50,7 @@ impl Paths {
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub port: u16,
+    pub listeners: Vec<server::Listener>,
     #[serde(deserialize_with = "parse_level")]
     pub log_level: LevelFilter,
 }
@@ -73,6 +74,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             port: 3000,
+            listeners: Vec::new(),
             log_level: LevelFilter::INFO,
         }
     }

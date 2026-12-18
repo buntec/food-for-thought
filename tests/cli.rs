@@ -222,7 +222,10 @@ mod serve {
     async fn health(addr: SocketAddr) {
         let mut stream = TcpStream::connect(addr).await.unwrap();
         stream
-            .write_all(b"GET /api/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .write_all(
+                format!("GET /api/health HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n")
+                    .as_bytes(),
+            )
             .await
             .unwrap();
         let mut response = String::new();

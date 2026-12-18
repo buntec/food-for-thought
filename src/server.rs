@@ -1,15 +1,27 @@
-use std::{io, net::Ipv4Addr, time::Duration};
+use std::{io, net::SocketAddr, time::Duration};
 
 use axum::{Extension, Router, routing::get};
 use thiserror::Error;
 use tokio::net::TcpListener;
 
 use crate::storage::Storage;
+mod access;
+pub use access::{Listener, set_password};
+use tokio::{sync::watch, task::JoinSet};
 
 #[derive(Debug, Error)]
 pub enum ServerError {
-    #[error("cannot bind 127.0.0.1:{port}: {source}")]
-    Bind { port: u16, source: io::Error },
+    #[error("{0}")]
+    Invalid(&'static str),
+    #[error("password operation failed: {0}")]
+    Password(#[from] io::Error),
+    #[error("listener task failed: {0}")]
+    Task(#[from] tokio::task::JoinError),
+    #[error("cannot bind {address}: {source}")]
+    Bind {
+        address: SocketAddr,
+        source: io::Error,
+    },
     #[error("cannot inspect listener: {0}")]
     Address(#[source] io::Error),
     #[error("cannot install shutdown handler: {0}")]
@@ -18,32 +30,57 @@ pub enum ServerError {
     Serve(#[source] io::Error),
 }
 
-pub async fn serve(port: u16, storage: Storage) -> Result<(), ServerError> {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
-        .await
-        .map_err(|source| ServerError::Bind { port, source })?;
-    let address = listener.local_addr().map_err(ServerError::Address)?;
+pub async fn serve(listeners: Vec<Listener>, storage: Storage) -> Result<(), ServerError> {
+    let mut bound = Vec::new();
+    let attempts = access::Attempts::default();
+    for config in listeners {
+        config.validate(&storage.data_dir)?;
+        let listener =
+            TcpListener::bind(config.bind)
+                .await
+                .map_err(|source| ServerError::Bind {
+                    address: config.bind,
+                    source,
+                })?;
+        let address = listener.local_addr().map_err(ServerError::Address)?;
+        let policy = config.policy(address, &storage.data_dir, attempts.clone())?;
+        let app = router()
+            .layer(Extension(storage.clone()))
+            .layer(axum::middleware::from_fn_with_state(policy, access::guard));
+        bound.push((address, listener, app));
+    }
     let mut signal = shutdown_signals().map_err(ServerError::Signal)?;
-    let (stop, stopped) = tokio::sync::oneshot::channel();
-    let server = axum::serve(listener, router().layer(Extension(storage)))
-        .with_graceful_shutdown(async {
-            let _ = stopped.await;
-        })
-        .into_future();
-    tokio::pin!(server);
-    tracing::info!(%address, "listening");
+    let (stop, stopped) = watch::channel(());
+    let mut servers = JoinSet::new();
+    for (address, listener, app) in bound {
+        let mut stopped = stopped.clone();
+        servers.spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    let _ = stopped.changed().await;
+                })
+                .await
+        });
+        tracing::info!(%address, "listening");
+    }
+    let drain = async {
+        while let Some(result) = servers.join_next().await {
+            result?.map_err(ServerError::Serve)?;
+        }
+        Ok(())
+    };
+    tokio::pin!(drain);
     tokio::select! {
-        result = &mut server => return result.map_err(ServerError::Serve),
+        result = &mut drain => return result,
         _ = signal() => {}
     }
     tracing::info!("draining connections");
     let _ = stop.send(());
     tokio::select! {
-        result = server => return result.map_err(ServerError::Serve),
+        result = drain => return result,
         _ = signal() => tracing::warn!("second signal interrupted shutdown"),
         _ = tokio::time::sleep(Duration::from_secs(5)) => tracing::warn!("shutdown timed out"),
     }
-    // Returning drops the CLI's Tokio runtime and cancels remaining connections.
     Ok(())
 }
 

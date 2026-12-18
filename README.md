@@ -42,8 +42,31 @@ to check the connection. The debug backend serves only the API. `just dev` runs 
 installed fft can keep port 3000. Use `just dev_port=4000 dev` for another port. Without just, set
 `FFT_BACKEND_PORT` to tell Vite where the backend is.
 
-The backend binds only to 127.0.0.1. Set `port` in config.toml (default 3000) or override it with
+By default the backend binds only to 127.0.0.1. Set `port` in config.toml (default 3000) or override it with
 `fft serve --port`. Port 0 lets the OS choose a port. The server logs its address at info level.
+
+### Access
+
+For multiple listeners, add one `[[listeners]]` table per socket as shown in
+[config.example.toml](config.example.toml). This replaces the default listener and disables
+`--port`. Use an IP and port for `bind`. The default allowed origin is the bound HTTP address
+(also localhost on loopback). Set `origin` to the exact browser origin, including scheme and any
+nonstandard port, without a trailing slash, for a hostname, wildcard bind or reverse proxy.
+Preserve the original Host and Origin headers. Requests other than GET and HEAD require Origin.
+
+* `local` allows passwordless access on loopback. Never forward a proxy to this port.
+* `password` is required outside loopback. Run `fft set-password` to set or rotate the password
+  interactively or pipe one line on stdin. The data directory holds only a salted Argon2id hash
+  in `password.phc`. Rotation and restarts end all sessions. Sessions expire after 12 hours.
+  Sign-in allows five attempts per minute across listeners.
+* `proxy` requires a dedicated loopback socket, an origin and an exact `identity` matching
+  the trusted proxy's Tailscale-User-Login header. The proxy must strip client-supplied
+  identity headers and supply its own. Any local process with access to this port can assert
+  that identity, so use this mode only on a trusted host.
+
+fft speaks plain HTTP. Use a TLS reverse proxy with an HTTPS origin and restrict the backend
+port to that proxy for remote access. Direct HTTP exposes credentials and session cookies
+to network observers. HTTPS origins enable the Secure cookie flag.
 On Ctrl-C it gives active requests up to five seconds to finish. Press Ctrl-C again to stop waiting.
 On Unix, SIGTERM works the same way.
 
