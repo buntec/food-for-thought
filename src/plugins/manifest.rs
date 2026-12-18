@@ -45,7 +45,10 @@ fn hosts(value: Value) -> Result<Vec<String>> {
                 "hosts must contain at most 128 hosts of up to 253 bytes",
             ));
         }
-        let value = value.to_str()?.to_ascii_lowercase();
+        let value = value
+            .to_str()
+            .map_err(|_| Error::runtime("invalid host (expected ASCII hostname)"))?
+            .to_ascii_lowercase();
         if !host(&value) || result.contains(&value) {
             return Err(Error::runtime(format!(
                 "invalid or duplicate host {value:?}"

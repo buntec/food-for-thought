@@ -105,6 +105,7 @@ async fn strict_manifest() {
         "{[2]='a'}",
         "{k='a'}",
         "{3}",
+        "{string.char(255)}",
     ] {
         fs::write(
             dir.join("demo.lua"),
