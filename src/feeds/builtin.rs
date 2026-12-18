@@ -201,6 +201,12 @@ fn check_xml(bytes: &[u8]) -> Result<(), FetchError> {
             }
             Event::Empty(_) if depth == 0 => roots += 1,
             Event::End(_) => depth = depth.checked_sub(1).ok_or(FetchError::NotFeed)?,
+            Event::Text(t) if depth == 0 && !t.trim_ascii().is_empty() => {
+                return Err(FetchError::NotFeed);
+            }
+            Event::CData(_) | Event::GeneralRef(_) if depth == 0 => {
+                return Err(FetchError::NotFeed);
+            }
             Event::Eof if depth == 0 && roots == 1 => return Ok(()),
             Event::Eof => return Err(FetchError::NotFeed),
             _ => (),
@@ -223,6 +229,15 @@ fn parse(response: Response) -> Result<(FeedDetails, Vec<Entry>), FetchError> {
             let feed = parser
                 .parse(text.as_bytes())
                 .map_err(|_| FetchError::NotFeed)?;
+            // feed-rs dispatches by local root name alone. An unrelated RDF
+            // document or foreign <feed> can produce a completely empty model.
+            if feed.entries.is_empty()
+                && feed.title.is_none()
+                && feed.links.is_empty()
+                && feed.id.is_empty()
+            {
+                return Err(FetchError::NotFeed);
+            }
             let site = link(base, &feed.links, false);
             (feed, site)
         }

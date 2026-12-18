@@ -370,3 +370,23 @@ async fn json_numeric_ids_literal_titles_and_text_fallbacks() {
     assert_eq!(first.content.as_deref(), Some("a &lt;b&gt; c<br>d &amp; e"));
     assert_eq!(json.entries[1].content.as_deref(), Some("&lt;summary&gt;"));
 }
+
+#[tokio::test]
+async fn rejects_unrelated_xml_and_garbage_after_the_root() {
+    for body in [
+        r##"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description/></rdf:RDF>"##,
+        r#"<feed xmlns="urn:warehouse"><product/></feed>"#,
+        r#"<rss version="2.0"><channel><title>Example</title></channel></rss>broken"#,
+    ] {
+        let url = server(Router::new().route("/", get(move || async move { body }))).await;
+        let result = source().fetch(&config(url), &FetchState::default()).await;
+        assert!(
+            matches!(result, Err(FetchError::NotFeed)),
+            "{body}: {result:?}"
+        );
+    }
+    let empty =
+        fetch_bytes(r#"<feed xmlns="http://www.w3.org/2005/Atom"><title>Empty</title></feed>"#)
+            .await;
+    assert!(empty.entries.is_empty());
+}
