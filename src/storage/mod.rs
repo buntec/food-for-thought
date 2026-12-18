@@ -84,6 +84,8 @@ impl Storage {
         let mut writer = Connection::open(&path)?;
         writer.set_transaction_behavior(TransactionBehavior::Immediate);
         configure(&writer, false)?;
+        // Changing journal mode persists even if we reject the file later.
+        let current = schema_version(&writer, migrations.len())?;
         let mode: String = writer.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
         if mode != "wal" {
             return Err(StorageError::JournalMode(mode));
@@ -94,7 +96,9 @@ impl Storage {
             Ok(conn)
         };
         let first = reader()?;
-        migrate(&mut writer, &first, dir, migrations)?;
+        if current < migrations.len() {
+            migrate(&mut writer, &first, dir, migrations)?;
+        }
         writer.pragma_update(None, "foreign_keys", true)?;
         Ok(Self {
             writer: Arc::new(Mutex::new(writer)),
@@ -157,6 +161,18 @@ fn configure(conn: &Connection, foreign_keys: bool) -> Result<()> {
     Ok(())
 }
 
+fn schema_version(conn: &Connection, supported: usize) -> Result<usize> {
+    let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let current = usize::try_from(version).map_err(|_| StorageError::InvalidVersion(version))?;
+    if current > supported {
+        return Err(StorageError::TooNew {
+            found: version,
+            supported,
+        });
+    }
+    Ok(current)
+}
+
 fn migrate(
     writer: &mut Connection,
     reader: &Connection,
@@ -164,14 +180,8 @@ fn migrate(
     migrations: &[&str],
 ) -> Result<()> {
     let tx = writer.transaction()?;
-    let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    let current = usize::try_from(version).map_err(|_| StorageError::InvalidVersion(version))?;
-    if current > migrations.len() {
-        return Err(StorageError::TooNew {
-            found: version,
-            supported: migrations.len(),
-        });
-    }
+    // Recheck after acquiring the SQLite writer lock.
+    let current = schema_version(&tx, migrations.len())?;
     if current == migrations.len() {
         return Ok(());
     }

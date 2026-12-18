@@ -309,3 +309,22 @@ async fn panicking_operation_releases_the_writer() {
         .unwrap();
     assert_eq!(storage.write(|conn| values(conn)).await.unwrap().1, 43);
 }
+
+#[test]
+fn rejecting_newer_database_preserves_journal_mode() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join(DATABASE);
+    let live = Connection::open(&path).unwrap();
+    live.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA user_version=9999")
+        .unwrap();
+    drop(live);
+    assert!(matches!(
+        Storage::initialize(dir.path(), MIGRATIONS),
+        Err(StorageError::TooNew { .. })
+    ));
+    let mode: String = Connection::open(path)
+        .unwrap()
+        .pragma_query_value(None, "journal_mode", |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode, "delete");
+}
