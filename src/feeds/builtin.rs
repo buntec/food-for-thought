@@ -373,11 +373,31 @@ fn resolve(base: &Url, href: &str) -> Option<String> {
 }
 
 fn link(base: &Url, links: &[Link], json: bool) -> Option<String> {
-    links
-        .iter()
-        .filter(|l| matches!(l.rel.as_deref(), None | Some("alternate")))
-        .filter(|l| !json || l.media_type.is_none())
-        .find_map(|l| resolve(base, &l.href))
+    let mut fallback = None;
+    for link in links {
+        if !matches!(link.rel.as_deref(), None | Some("alternate")) {
+            continue;
+        }
+        let Some(url) = resolve(base, &link.href) else {
+            continue;
+        };
+        // JSON Feed attachments have a media type but no relation.
+        let Some(media_type) = &link.media_type else {
+            return Some(url);
+        };
+        if json {
+            continue;
+        }
+        if media_type
+            .parse::<mime::Mime>()
+            .is_ok_and(|mime| matches!(mime.essence_str(), "text/html" | "application/xhtml+xml"))
+        {
+            return Some(url);
+        }
+        // Keep a PDF or other representation when there is no web page.
+        fallback.get_or_insert(url);
+    }
+    fallback
 }
 
 fn nonempty(s: &str) -> Option<String> {

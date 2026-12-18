@@ -390,3 +390,31 @@ async fn rejects_unrelated_xml_and_garbage_after_the_root() {
             .await;
     assert!(empty.entries.is_empty());
 }
+
+#[tokio::test]
+async fn prefers_html_alternates_for_atom_sites_and_articles() {
+    let feed = fetch_bytes(
+        r#"<feed xmlns="http://www.w3.org/2005/Atom" xml:base="https://example.org/">
+          <link type="application/json" href="api"/>
+          <link type="text/html" href="home"/>
+          <entry xml:base="posts/">
+            <link rel="alternate" type="application/pdf" href="print.pdf"/>
+            <link rel="alternate" type="text/html; charset=utf-8" href="read"/>
+          </entry>
+          <entry><link type="application/pdf" href="only.pdf"/></entry>
+        </feed>"#,
+    )
+    .await;
+    assert_eq!(
+        feed.details.unwrap().site_url.as_deref(),
+        Some("https://example.org/home")
+    );
+    assert_eq!(
+        feed.entries[0].url.as_deref(),
+        Some("https://example.org/posts/read")
+    );
+    assert_eq!(
+        feed.entries[1].url.as_deref(),
+        Some("https://example.org/only.pdf")
+    );
+}
