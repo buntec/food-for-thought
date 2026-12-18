@@ -46,10 +46,10 @@ export type Context = {
 		--- Reads a value this plugin stored earlier.
 		get: (key: string) -> string?,
 		--- Stores a value for later runs. Pass nil to delete it.
-		set: (key: string, value: string?) -> (),
+		set: (key: string, value: string?) -> nil,
 	},
 	--- Writes a message to the fft log.
-	log: (message: string) -> (),
+	log: (message: string) -> nil,
 	--- Parses an RFC 3339, RFC 2822 or HTML date to Unix seconds. Raises an error if invalid.
 	date: (text: string) -> number,
 	json: {

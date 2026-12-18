@@ -23,6 +23,8 @@ pub(super) const FIELDS: [&str; 6] = [
     "transform",
 ];
 pub(super) const TYPES: [&str; 3] = ["string", "number", "boolean"];
+pub(super) const HOST_LIMIT: usize = 253;
+pub(super) const LABEL_LIMIT: usize = 63;
 pub(super) const NAME_LIMIT: usize = 64;
 // Applies to declared hosts and to config fields.
 pub(super) const DECLARATIONS: usize = 128;
@@ -35,9 +37,9 @@ pub fn valid_name(s: &str) -> bool {
 }
 
 fn host(s: &str) -> bool {
-    s.len() <= 253
+    s.len() <= HOST_LIMIT
         && s.split('.').all(|label| {
-            (1..=63).contains(&label.len())
+            (1..=LABEL_LIMIT).contains(&label.len())
                 && !label.starts_with('-')
                 && !label.ends_with('-')
                 && label
@@ -57,10 +59,10 @@ fn hosts(value: Value) -> Result<Vec<String>> {
         let (Value::Integer(index), Value::String(value)) = pair? else {
             return Err(Error::runtime("hosts must be an array of strings"));
         };
-        if !(1..=DECLARATIONS as i64).contains(&index) || value.as_bytes().len() > 253 {
-            return Err(Error::runtime(
-                "hosts must contain at most 128 hosts of up to 253 bytes",
-            ));
+        if !(1..=DECLARATIONS as i64).contains(&index) || value.as_bytes().len() > HOST_LIMIT {
+            return Err(Error::runtime(format!(
+                "hosts must contain at most {DECLARATIONS} hosts of up to {HOST_LIMIT} bytes"
+            )));
         }
         let value = value
             .to_str()

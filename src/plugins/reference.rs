@@ -73,11 +73,14 @@ fn section<'a>(heading: &str) -> &'a str {
     body.split("\n## ").next().unwrap()
 }
 
-/// The names in the first column of a section's tables.
-fn rows(heading: &str) -> BTreeSet<String> {
+/// The first two columns of a section's table of fields.
+fn rows(heading: &str) -> BTreeMap<String, String> {
     section(heading)
         .lines()
-        .filter_map(|l| Some(l.strip_prefix("| `")?.split_once('`')?.0.into()))
+        .filter_map(|l| {
+            let (name, rest) = l.strip_prefix("| `")?.split_once("` | `")?;
+            Some((name.into(), rest.split_once("` |")?.0.into()))
+        })
         .collect()
 }
 
@@ -160,30 +163,44 @@ fn return_types_match() {
     lua.globals().set("ctx", ctx).unwrap();
     let results: Table = lua
         .load(
-            r#"
+            r##"
             local page = ctx.http.get("https://example.org/")
             local el = page:html()
+            -- nil and no result at all look the same without the count.
+            local function call(f, ...)
+                return {count = select("#", f(...)), (f(...))}
+            end
+            local p, a = el:select_one("p"), el:select_one("a")
             return {
-                ["Context.http.get"] = {page},
-                ["Context.kv.get"] = {ctx.kv.get("set"), missing = ctx.kv.get("unset") == nil},
-                ["Context.kv.set"] = {missing = ctx.kv.set("key", "value") == nil and ctx.kv.set("key", nil) == nil},
-                ["Context.log"] = {missing = ctx.log("message") == nil},
-                ["Context.date"] = {ctx.date("2026-12-18")},
-                ["Context.json.decode"] = {ctx.json.decode("[]")},
-                ["Context.json.encode"] = {ctx.json.encode({})},
-                ["Page.url"] = {page:url()},
-                ["Page.text"] = {page:text()},
-                ["Page.html"] = {el},
-                ["Element.select"] = {el:select("a")},
-                ["Element.select_one"] = {el:select_one("a"), missing = el:select_one("b") == nil},
-                ["Element.text"] = {el:text()},
-                ["Element.attr"] = {el:select_one("p"):attr("class"), missing = el:attr("class") == nil},
-                ["Element.link"] = {el:select_one("a"):link("href"), missing = el:link("href") == nil},
+                ["Context.http.get"] = call(ctx.http.get, "https://example.org/"),
+                ["Context.kv.get"] = call(ctx.kv.get, "set"),
+                ["Context.kv.set"] = call(ctx.kv.set, "key", "value"),
+                ["Context.log"] = call(ctx.log, "message"),
+                ["Context.date"] = call(ctx.date, "2026-12-18"),
+                ["Context.json.decode"] = call(ctx.json.decode, "[]"),
+                ["Context.json.encode"] = call(ctx.json.encode, {}),
+                ["Page.url"] = call(page.url, page),
+                ["Page.text"] = call(page.text, page),
+                ["Page.html"] = call(page.html, page),
+                ["Element.select"] = call(el.select, el, "a"),
+                ["Element.select_one"] = call(el.select_one, el, "a"),
+                ["Element.text"] = call(el.text, el),
+                ["Element.attr"] = call(p.attr, p, "class"),
+                ["Element.link"] = call(a.link, a, "href"),
+                absent = {
+                    ["Context.kv.get"] = call(ctx.kv.get, "unset"),
+                    ["Context.kv.set"] = call(ctx.kv.set, "key", nil),
+                    ["Context.log"] = call(ctx.log, ""),
+                    ["Element.select_one"] = call(el.select_one, el, "b"),
+                    ["Element.attr"] = call(el.attr, el, "class"),
+                    ["Element.link"] = call(el.link, el, "href"),
+                },
             }
-            "#,
+            "##,
         )
         .eval()
         .unwrap();
+    let absent: Table = results.get("absent").unwrap();
     for (name, members) in definitions() {
         if !matches!(name.as_str(), "Context" | "Page" | "Element") {
             continue;
@@ -194,15 +211,19 @@ fn return_types_match() {
             };
             let key = format!("{name}.{member}");
             let result: Table = results.get(key.as_str()).expect(&key);
-            let missing = result.get::<Option<bool>>("missing").unwrap() == Some(true);
+            let absent: Option<Table> = absent.get(key.as_str()).unwrap();
             assert_eq!(
-                missing,
-                declared.ends_with('?') || declared == "()",
+                absent.is_some(),
+                declared.ends_with('?') || declared == "nil",
                 "{key} returns nil"
             );
+            for result in [Some(&result), absent.as_ref()].into_iter().flatten() {
+                assert_eq!(result.get::<usize>("count").unwrap(), 1, "{key}");
+            }
+            assert!(absent.is_none_or(|t| t.get::<Value>(1).unwrap().is_nil()));
             let value: Value = result.get(1).unwrap();
             let matches = match declared.trim_end_matches('?') {
-                "()" => value.is_nil(),
+                "nil" => value.is_nil(),
                 "any" => !value.is_nil(),
                 "string" => value.is_string(),
                 "number" => value.is_number() || value.is_integer(),
@@ -216,32 +237,178 @@ fn return_types_match() {
     }
 }
 
+/// Offer every kind of value for each declared field. Only the declared kind may
+/// pass, and leaving the field out only if its type ends in a question mark.
+fn check_fields<T: Clone>(
+    name: &str,
+    accepted: &[&str],
+    samples: &[(&str, T)],
+    accepts: impl Fn(&str, Option<T>) -> bool,
+) {
+    let declared: BTreeMap<_, _> = definitions()[name]
+        .iter()
+        .map(|(field, kind)| (field.clone(), kind.trim_start_matches(": ").to_owned()))
+        .collect();
+    assert_eq!(
+        declared.keys().cloned().collect::<BTreeSet<_>>(),
+        set(accepted.iter().copied()),
+        "{name} in fft.d.luau"
+    );
+    assert_eq!(rows(name), declared, "{name} in docs/plugin-api.md");
+    for (field, declared) in &declared {
+        let kind = declared.trim_end_matches('?');
+        let kind = if kind.contains("->") {
+            "function"
+        } else {
+            kind
+        };
+        assert!(samples.iter().any(|(k, _)| *k == kind), "{field}: {kind}");
+        for (sample, value) in samples {
+            assert_eq!(
+                accepts(field, Some(value.clone())),
+                *sample == kind,
+                "{name}.{field} is declared {declared}, given {sample}"
+            );
+        }
+        assert_eq!(
+            accepts(field, None),
+            declared.ends_with('?'),
+            "{name}.{field} is declared {declared}, left out"
+        );
+    }
+}
+
 #[test]
 fn data_fields_match() {
-    let types = definitions();
-    let fields = |name: &str| types[name].keys().cloned().collect::<BTreeSet<_>>();
-    let keys = |value: serde_json::Value| set(value.as_object().unwrap().keys().map(|k| &**k));
+    use feeds::{plugin, transform};
+    use serde_json::json;
 
-    let mut entry = keys(serde_json::to_value(feeds::Entry::default()).unwrap());
-    assert!(entry.remove("source_id"));
-    entry.extend(set(["id", "tags"]));
-    let mut feed = keys(serde_json::to_value(feeds::FeedDetails::default()).unwrap());
-    feed.insert("entries".into());
-    for (name, accepted) in [
-        ("Entry", entry),
-        ("Feed", feed),
-        ("Plugin", set(manifest::FIELDS)),
-    ] {
-        assert_eq!(fields(name), accepted, "{name} in fft.d.luau");
-        assert_eq!(rows(name), accepted, "{name} in docs/plugin-api.md");
+    let samples = [
+        ("string", json!("https://example.org/")),
+        ("number", json!(1)),
+        ("boolean", json!(true)),
+        ("{string}", json!(["a"])),
+        ("{Entry}", json!([{"title": "a"}])),
+        ("{[string]: string}", json!({"a": "string"})),
+    ];
+    let with = |mut base: serde_json::Value, field: &str, value: Option<serde_json::Value>| {
+        match value {
+            Some(value) => base[field] = value,
+            None => {
+                base.as_object_mut().unwrap().remove(field);
+            }
+        }
+        base
+    };
+    let transformed = |field: &str, value| {
+        // An entry needs one of these two besides the field in question.
+        let base = json!({"url": "https://example.org/", "title": "a"});
+        transform::output(with(base, field, value), &Default::default()).is_ok()
+    };
+    let fetched =
+        |field: &str, value| plugin::result(with(json!({"entries": []}), field, value)).is_ok();
+    let mut entry = plugin::ENTRY_FIELDS.to_vec();
+    entry.push(transform::TAGS);
+    check_fields("Entry", &entry, &samples, transformed);
+    check_fields("Feed", &plugin::FEED_FIELDS, &samples, fetched);
+
+    // The documented exceptions: tags are for transforms, and neither list can be null.
+    for field in &entry {
+        let null = Some(serde_json::Value::Null);
+        assert_eq!(transformed(field, null), *field != "tags", "{field}");
+        let source = with(json!({"title": "a"}), field, Some(json!([])));
+        assert!(*field != "tags" || plugin::entry(source, None).is_err());
     }
-    assert_eq!(fields("Config"), set(["url", "[string]"]));
+    for field in plugin::FEED_FIELDS {
+        let null = Some(serde_json::Value::Null);
+        assert_eq!(fetched(field, null), field != "entries", "{field}");
+    }
+
+    let lua = Lua::new();
+    let value = |code: &str| lua.load(code).eval::<Value>().unwrap();
+    let samples = [
+        ("string", value("'sample'")),
+        ("number", value("1")),
+        ("boolean", value("true")),
+        ("{string}", value("{'example.org'}")),
+        ("{[string]: string}", value("{option = 'string'}")),
+        ("function", value("function() end")),
+    ];
+    let parse = |field: &str, value: Option<Value>| {
+        let plugin: Table = lua
+            .load(
+                "{name = 'sample', api_version = 1, hosts = {},
+                  fetch = function() end, transform = function() end}",
+            )
+            .eval()
+            .unwrap();
+        plugin.set(field, value).unwrap();
+        super::Manifest::parse("sample", &plugin).is_ok()
+    };
+    check_fields("Plugin", &manifest::FIELDS, &samples, parse);
+
+    let config = definitions().remove("Config").unwrap();
+    assert_eq!(
+        config.into_iter().collect::<Vec<_>>(),
+        [("[string]", ": any"), ("url", ": string")].map(|(k, v)| (k.into(), v.into()))
+    );
     for kind in manifest::TYPES {
         assert!(
             section("Plugin").contains(&format!("`\"{kind}\"`"))
                 && TYPES.contains(&format!("\"{kind}\"")),
             "{kind}"
         );
+    }
+}
+
+/// The bounds in the reference are the ones that the validators enforce.
+#[test]
+fn bounds_are_enforced() {
+    let (first, last) = feeds::plugin::DATES.into_inner();
+    for (seconds, valid) in [
+        (first - 1, false),
+        (first, true),
+        (last, true),
+        (last + 1, false),
+    ] {
+        let entry = serde_json::json!({"title": "a", "updated_at": seconds});
+        assert_eq!(feeds::plugin::entry(entry, None).is_ok(), valid);
+    }
+    let label = "a".repeat(manifest::LABEL_LIMIT);
+    let mut longest = [label.as_str(); 4].join(".");
+    longest.truncate(manifest::HOST_LIMIT);
+    let lua = Lua::new();
+    for (hosts, valid) in [
+        (vec![label.clone()], true),
+        (vec![format!("{label}a")], false),
+        (vec![longest.clone()], true),
+        (vec![format!("{longest}a")], false),
+        (vec!["Example.org".into()], true),
+        (vec!["Example.org".into(), "example.org".into()], false),
+        (vec!["127.0.0.1".into()], true),
+        (vec!["[::1]".into()], false),
+        (vec!["example.org:80".into()], false),
+        (vec!["-a.org".into()], false),
+        (vec!["münchen.example".into()], false),
+        (vec!["xn--mnchen-3ya.example".into()], true),
+    ] {
+        let plugin = lua.create_table().unwrap();
+        plugin.set("name", "sample").unwrap();
+        plugin.set("api_version", 1).unwrap();
+        let hook = lua.create_function(|_, ()| Ok(())).unwrap();
+        plugin.set("fetch", hook).unwrap();
+        plugin.set("hosts", hosts.clone()).unwrap();
+        let parsed = super::Manifest::parse("sample", &plugin);
+        assert_eq!(parsed.is_ok(), valid, "{hosts:?}");
+    }
+    let (_lua, ctx) = context();
+    let kv: Table = ctx.get("kv").unwrap();
+    let get: mlua::Function = kv.get("get").unwrap();
+    for size in [api::KEY.start() - 1, api::KEY.end() + 1] {
+        assert!(get.call::<Value>("k".repeat(size)).is_err());
+    }
+    for size in [*api::KEY.start(), *api::KEY.end()] {
+        assert!(get.call::<Value>("k".repeat(size)).is_ok());
     }
 }
 
@@ -303,6 +470,12 @@ fn limits_match() {
         ("Plugin file", bytes(super::SOURCE_LIMIT as usize)),
         ("Plugin name", bytes(manifest::NAME_LIMIT)),
         ("Hosts, and options", manifest::DECLARATIONS.to_string()),
+        ("Host name", bytes(manifest::HOST_LIMIT)),
+        ("Part of a host", bytes(manifest::LABEL_LIMIT)),
+        ("Dates", {
+            let (first, last) = feeds::plugin::DATES.into_inner();
+            format!("{first} to {last}")
+        }),
         ("Page, decompressed", bytes(scrape::PAGE_LIMIT)),
         ("URL", bytes(host::URL_LIMIT)),
         ("Time for a page", time(http::TIMEOUT)),
@@ -312,7 +485,10 @@ fn limits_match() {
         ("Size of those", bytes(host::CACHE_BYTES)),
         ("CSS selector", bytes(scrape::SELECTOR_LIMIT)),
         ("Log message", bytes(api::LOG_LIMIT)),
-        ("Storage key", bytes(api::KEY_LIMIT)),
+        (
+            "Storage key",
+            format!("{} to {}", api::KEY.start(), bytes(*api::KEY.end())),
+        ),
         ("Storage per plugin", bytes(host::QUOTA)),
         ("Plugin processes", worker::MAX_PROCESSES.to_string()),
     ];

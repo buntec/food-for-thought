@@ -22,14 +22,19 @@ return {
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `api_version` | number | Always `1`. See [versioning](#versioning) |
-| `name` | string | The filename without `.lua`: 1–64 ASCII letters, digits, `-` or `_`, starting with a letter or digit |
-| `hosts` | array of strings | Every host the plugin fetches from, including those it is redirected to. Exact names without a scheme, port or wildcard. Required, so use `{}` for none |
-| `config` | table, optional | Options by name. See below |
-| `fetch` | function | Makes the plugin a source for `fft add URL --plugin NAME` |
-| `transform` | function | Makes the plugin a transform for `fft transforms` |
+| `api_version` | `number` | Always `1`. See [versioning](#versioning) |
+| `name` | `string` | The filename without `.lua`: 1–64 ASCII letters, digits, `-` or `_`, starting with a letter or digit |
+| `hosts` | `{string}` | Every host the plugin fetches from, including those it is redirected to. `{}` if there are none. See below |
+| `config` | `{[string]: string}?` | Options by name. See below |
+| `fetch` | `((ctx: Context) -> Feed)?` | Makes the plugin a source for `fft add URL --plugin NAME` |
+| `transform` | `((ctx: Context, entry: Entry) -> Entry?)?` | Makes the plugin a transform for `fft transforms` |
 
-Define `fetch`, `transform` or both. Any other field is an error.
+Types are written as in Luau: `{string}` is an array of strings, and a final `?` marks what you can leave out. Define
+`fetch`, `transform` or both. Any other field is an error.
+
+Hosts are exact ASCII names or IPv4 addresses, without a scheme, port, path or wildcard. Upper and lower case are the
+same, and listing a host twice is an error. Each part between dots has 1–63 letters, digits or hyphens, with no hyphen at
+either end. Write international names in their `xn--` form. IPv6 addresses aren't supported.
 
 Option types are `"string"`, `"number"` and `"boolean"`. Add `?` for an optional one, such as `"number?"`.
 Option names follow the same rules as plugin names, and `url` is reserved. Missing, mistyped and undeclared
@@ -51,7 +56,23 @@ look as expected, for example with `assert(#entries > 0, "no articles found")`.
 
 `transform(ctx, entry)` gets one new or changed [entry](#entry) at a time, from any kind of feed. Change it and
 return it, or return nil to drop it. Return the entry you were given rather than a new table, so that fields
-you don't use survive. Absent fields are nil. A changed `id` is ignored.
+you don't use survive. Absent fields are nil, and `tags` is always absent at first. fft keeps the original `id`
+whatever you return, but still rejects one that isn't valid, such as `""`.
+
+**Dropping is permanent.** When the hook returns nil,
+
+- later transforms don't run for that entry
+- a new entry is never stored
+- an article already in the library is deleted, unless it is starred. A starred one stays as it was, without the
+  publisher's change
+- fft remembers the entry, so it doesn't come back, even if you remove the transform or the publisher edits the
+  entry again. It can only return if it changes so much that fft takes it for another article, or if you
+  unsubscribe, which deletes all the feed's articles, and subscribe again
+
+So try a filter with `fft plugin test FILE --feed ID` before using it. That command changes nothing.
+
+Tags from all transforms add up. A transform doesn't see the tags of earlier ones or of the reader, and can't remove
+them. When the publisher changes an entry, fft replaces the tags from transforms and keeps those set by the reader.
 
 Transforms run in order, the global list first, and each sees the changes of the one before. After an error the
 entry is stored as published, without changes or tags from any transform, and `fft list` shows the error.
@@ -61,25 +82,32 @@ Existing articles aren't transformed until their publisher changes them.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `title` | string | The feed's name |
-| `site_url` | string | The site's address, as an absolute HTTP(S) URL |
-| `entries` | array of [entries](#entry) | Required. `{}` if there are none |
+| `title` | `string?` | The feed's name |
+| `site_url` | `string?` | The site's address, as an absolute HTTP(S) URL |
+| `entries` | `{Entry}` | The [entries](#entry). `{}` if there are none |
+
+As in entries, blank strings and unknown fields are errors, and JSON null counts as absent except for `entries`.
 
 ## Entry
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `id` | string | The site's own ID. Convert numbers with `tostring` |
-| `url` | string | An absolute HTTP(S) URL without credentials. Use [`el:link`](#ellinkname-string-string) for relative links |
-| `title` | string | Plain text. fft trims it and collapses whitespace |
-| `author` | string | Plain text, treated like the title |
-| `published_at` | number | Whole Unix seconds, as from [`ctx.date`](#ctxdatetext-string-number) |
-| `updated_at` | number | Whole Unix seconds |
-| `content` | string | HTML, so escape plain text. Use absolute URLs. fft sanitizes it for display |
-| `tags` | array of strings | Tags to add. Only for transforms |
+| `id` | `string?` | The site's own ID. Convert numbers with `tostring` |
+| `url` | `string?` | An absolute HTTP(S) URL without credentials, backslashes or control characters. Use [`el:link`](#ellinkname-string-string) for relative links |
+| `title` | `string?` | Plain text. fft trims it and collapses whitespace |
+| `author` | `string?` | Plain text, treated like the title |
+| `published_at` | `number?` | Whole Unix seconds [in range](#limits), as from [`ctx.date`](#ctxdatetext-string-number) |
+| `updated_at` | `number?` | Like `published_at` |
+| `content` | `string?` | HTML, so escape plain text. Use absolute URLs. fft sanitizes it for display |
+| `tags` | `{string}?` | Tags to add. Only for transforms, and an error in `fetch` |
 
 Set at least one of `url`, `title` and `content`. Leave out what you don't have: blank strings and unknown fields
-are errors. JSON null counts as absent.
+are errors. JSON null counts as absent, except for `tags`.
+
+Leave `tags` out or use a list without gaps, which may be empty. Tags are case-sensitive and can't be blank or contain
+NUL characters. fft trims spaces around them.
+
+A transform may return any field of a feed's entry unchanged, even if it breaks these rules.
 
 ## Context
 
@@ -106,14 +134,14 @@ support it. It respects Retry-After: if a run fails after the site asked to wait
 Reads a stored value, or nil. Values belong to the plugin, so all its subscriptions share them. Include
 `ctx.config.url` in the key to keep them apart.
 
-### `ctx.kv.set(key: string, value: string?): ()`
+### `ctx.kv.set(key: string, value: string?): nil`
 
-Stores a string for later runs. Pass nil to delete the key. Use `ctx.json` for anything else. The value is stored
+Stores a string for later runs and returns nil. The key can't be empty. Pass nil to delete the key. Use `ctx.json` for anything else. The value is stored
 at once and stays even if the run fails later. It starts empty in `fft plugin test` and is gone afterwards.
 
-### `ctx.log(message: string): ()`
+### `ctx.log(message: string): nil`
 
-Writes to the log of `fft serve`. `fft plugin test` prints it.
+Returns nil. Writes to the log of `fft serve`. `fft plugin test` prints it.
 
 ### `ctx.date(text: string): number`
 
@@ -214,6 +242,9 @@ Running out of time, calls or total memory ends the run, even inside `pcall`.
 | Plugin file | 256 KiB |
 | Plugin name | 64 bytes |
 | Hosts, and options, per plugin | 128 |
+| Host name | 253 bytes |
+| Part of a host name between dots | 63 bytes |
+| Dates, as Unix seconds, inclusive | -210866760000 to 253402300799 |
 | Page, decompressed | 8 MiB |
 | URL | 8 KiB |
 | Time for a page, with redirects | 30 s |
@@ -223,7 +254,7 @@ Running out of time, calls or total memory ends the run, even inside `pcall`.
 | Size of those pages together | 16 MiB |
 | CSS selector | 1 KiB |
 | Log message | 4 KiB |
-| Storage key | 256 bytes |
+| Storage key | 1 to 256 bytes |
 | Storage per plugin, keys and values together | 64 KiB |
 | Plugin processes at once | 8 |
 

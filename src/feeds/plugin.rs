@@ -66,6 +66,19 @@ impl Source for PluginSource {
     }
 }
 
+pub(crate) const FEED_FIELDS: [&str; 3] = ["title", "site_url", "entries"];
+pub(crate) const ENTRY_FIELDS: [&str; 7] = [
+    "id",
+    "url",
+    "title",
+    "author",
+    "published_at",
+    "updated_at",
+    "content",
+];
+/// Unix seconds that SQLite datetime(..., 'unixepoch') can display.
+pub(crate) const DATES: std::ops::RangeInclusive<i64> = -210_866_760_000..=253_402_300_799;
+
 type Fields = Map<String, Value>;
 
 fn string(fields: &mut Fields, key: &str) -> Result<Option<String>, String> {
@@ -109,7 +122,6 @@ fn date(fields: &mut Fields, key: &str, previous: Option<i64>) -> Result<Option<
     match fields.remove(key) {
         None | Some(Value::Null) => Ok(None),
         Some(v) => {
-            // Match SQLite datetime(..., 'unixepoch') used by fft entries.
             // Luau numbers include -0.0, which also represents the epoch.
             let seconds = v
                 .as_f64()
@@ -120,7 +132,7 @@ fn date(fields: &mut Fields, key: &str, previous: Option<i64>) -> Result<Option<
             {
                 return Ok(Some(original));
             }
-            if !(-210_866_760_000.0..=253_402_300_799.0).contains(&seconds) {
+            if !(*DATES.start() as f64..=*DATES.end() as f64).contains(&seconds) {
                 return Err(format!(
                     "{key} is outside SQLite's date range (check for milliseconds and use Unix seconds)"
                 ));
@@ -130,14 +142,14 @@ fn date(fields: &mut Fields, key: &str, previous: Option<i64>) -> Result<Option<
     }
 }
 
-fn check_keys(fields: Fields) -> Result<(), String> {
-    if let Some(key) = fields.keys().next() {
-        return Err(format!(
+fn check_keys(fields: &Fields, known: &[&str]) -> Result<(), String> {
+    match fields.keys().find(|key| !known.contains(&key.as_str())) {
+        Some(key) => Err(format!(
             "unknown field {:?}",
             &key[..key.floor_char_boundary(80)]
-        ));
+        )),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 // A built-in feed may supply fields outside the source plugin schema.
@@ -157,10 +169,11 @@ fn text_field(
     parse(fields, key)
 }
 
-pub(super) fn entry(value: Value, previous: Option<&Entry>) -> Result<Entry, String> {
+pub(crate) fn entry(value: Value, previous: Option<&Entry>) -> Result<Entry, String> {
     let Value::Object(mut fields) = value else {
         return Err("expected an entry table".into());
     };
+    check_keys(&fields, &ENTRY_FIELDS)?;
     let blank = Entry::default();
     let old = previous.unwrap_or(&blank);
     let item = Entry {
@@ -172,7 +185,6 @@ pub(super) fn entry(value: Value, previous: Option<&Entry>) -> Result<Entry, Str
         updated_at: date(&mut fields, "updated_at", old.updated_at)?,
         content: text_field(&mut fields, "content", old.content.as_ref(), string)?,
     };
-    check_keys(fields)?;
     let empty = |e: &Entry| e.url.is_none() && e.title.is_none() && e.content.is_none();
     if empty(&item) && !previous.is_some_and(empty) {
         return Err("expected at least one of url, title or content".into());
@@ -180,10 +192,11 @@ pub(super) fn entry(value: Value, previous: Option<&Entry>) -> Result<Entry, Str
     Ok(item)
 }
 
-fn result(value: Value) -> Result<FetchResult, String> {
+pub(crate) fn result(value: Value) -> Result<FetchResult, String> {
     let Value::Object(mut fields) = value else {
         return Err("fetch must return a table with entries".into());
     };
+    check_keys(&fields, &FEED_FIELDS)?;
     let items = match fields.remove("entries") {
         Some(Value::Array(items)) => items,
         Some(Value::Object(map)) if map.is_empty() => vec![],
@@ -193,7 +206,6 @@ fn result(value: Value) -> Result<FetchResult, String> {
         title: display_text(&mut fields, "title")?,
         site_url: link(&mut fields, "site_url")?,
     };
-    check_keys(fields)?;
     let entries = items
         .into_iter()
         .enumerate()

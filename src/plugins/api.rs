@@ -9,7 +9,7 @@ use scraper::ElementRef;
 use std::rc::Rc;
 
 use crate::scrape::{self, Document};
-pub(super) const KEY_LIMIT: usize = 256;
+pub(super) const KEY: std::ops::RangeInclusive<usize> = 1..=256;
 pub(super) const LOG_LIMIT: usize = 4096;
 
 pub(super) struct Node {
@@ -172,7 +172,7 @@ fn key(value: Value) -> Result<String> {
         return Err(Error::runtime("expected a string key"));
     };
     let s = s.to_str()?;
-    if (1..=KEY_LIMIT).contains(&s.len()) {
+    if KEY.contains(&s.len()) {
         Ok(s.to_owned())
     } else {
         Err(Error::runtime("expected key of 1–256 bytes"))
