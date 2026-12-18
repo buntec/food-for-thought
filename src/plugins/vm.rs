@@ -2,16 +2,16 @@ use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use mlua::{ChunkMode, Lua, LuaOptions, StdLib, Value, VmState};
 
-use super::{Hook, Manifest};
+use super::{Hook, Manifest, json::Data};
 
 const HEAP: usize = 16 * 1024 * 1024;
-const TIME: Duration = Duration::from_millis(500);
+pub(super) const TIME: Duration = Duration::from_millis(500);
 
-fn sandbox(line: Arc<AtomicUsize>, deadline: Instant) -> mlua::Result<Lua> {
+fn sandbox(line: Arc<AtomicUsize>, deadline: impl Fn() -> bool + 'static) -> mlua::Result<Lua> {
     let libraries = StdLib::TABLE | StdLib::STRING | StdLib::MATH | StdLib::UTF8 | StdLib::BIT;
     let lua = Lua::new_with(libraries, LuaOptions::default())?;
     // mlua installs a filesystem-backed require even without the package library.
@@ -28,10 +28,20 @@ fn sandbox(line: Arc<AtomicUsize>, deadline: Instant) -> mlua::Result<Lua> {
     lua.sandbox(true)?;
     lua.set_memory_limit(HEAP)?;
     lua.set_interrupt(move |lua| {
-        if let Some(n) = lua.inspect_stack(0, |frame| frame.current_line()).flatten() {
+        // Only report plugin locations, never lines in the host error wrapper.
+        if let Some(n) = lua
+            .inspect_stack(0, |frame| {
+                if frame.source().source.as_deref() == Some("=host") {
+                    None
+                } else {
+                    frame.current_line()
+                }
+            })
+            .flatten()
+        {
             line.store(n, Ordering::Relaxed);
         }
-        if Instant::now() >= deadline {
+        if deadline() {
             return Err(mlua::Error::runtime("plugin time limit exceeded"));
         }
         Ok(VmState::Continue)
@@ -44,15 +54,22 @@ pub(super) fn execute(
     source: &str,
     hook: Option<Hook>,
     line: Arc<AtomicUsize>,
-) -> Result<Manifest, String> {
+    bridge: super::worker::Bridge,
+    args: &str,
+) -> Result<(Manifest, Data), String> {
     // Luau treats a literal NUL as end of input and ignores the remaining code.
     if let Some((before, _)) = source.split_once('\0') {
         let number = 1 + before.bytes().filter(|&b| b == b'\n').count();
         return Err(format!("{number}: unexpected NUL byte in plugin source"));
     }
-    let deadline = Instant::now() + TIME;
-    let run = || -> mlua::Result<Manifest> {
-        let lua = sandbox(line.clone(), deadline)?;
+    let deadline = || bridge.expired();
+    let run = || -> mlua::Result<_> {
+        let clock = bridge.clone();
+        let lua = sandbox(line.clone(), move || clock.expired())?;
+        if hook.is_some() {
+            super::api::install(&lua)?;
+        }
+        let mut output = serde_json::Value::Null;
         let value = lua
             .load(source)
             .set_name(format!("@{name}.lua"))
@@ -66,17 +83,20 @@ pub(super) fn execute(
             let function = table
                 .raw_get::<mlua::Function>(hook.key())
                 .map_err(|_| mlua::Error::runtime(format!("missing {} hook", hook.key())))?;
-            let ctx = lua.create_table()?;
-            match hook {
-                Hook::Fetch => function.call::<()>(ctx)?,
-                Hook::Transform => function.call::<()>((ctx, lua.create_table()?))?,
-            }
+            let (Data(config), Data(entry)) =
+                serde_json::from_str(args).map_err(mlua::Error::external)?;
+            let ctx = super::api::context(&lua, &manifest, bridge.clone(), config)?;
+            let value: Value = match hook {
+                Hook::Fetch => function.call(ctx)?,
+                Hook::Transform => function.call((ctx, super::json::decode(&lua, entry)?))?,
+            };
+            output = super::json::encode(value)?;
         }
-        Ok(manifest)
+        Ok((manifest, Data(output)))
     };
     let result = run();
     // Protected calls can catch an interrupt or replace its error object.
-    if Instant::now() >= deadline {
+    if deadline() {
         return Err(format!(
             "{}: plugin time limit exceeded",
             line.load(Ordering::Relaxed)
@@ -120,7 +140,7 @@ mod tests {
 
     #[test]
     fn restricted_globals() {
-        let lua = sandbox(Arc::new(AtomicUsize::new(1)), Instant::now() + TIME).unwrap();
+        let lua = sandbox(Arc::new(AtomicUsize::new(1)), || false).unwrap();
         lua.load(
             r#"
             assert(io == nil and os == nil and debug == nil and package == nil)
