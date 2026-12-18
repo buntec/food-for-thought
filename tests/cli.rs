@@ -2003,7 +2003,7 @@ mod subscriptions {
         fs::write(
             dir.join("news.lua"),
             r#"return {name="news",api_version=1,hosts={},fetch=function(ctx)
-            return {entries={{id="x",title="First"},{title="Second"}}}
+            return {entries={{id="x",title="First"},{title=string.rep("x",5000)}}}
         end}"#,
         )
         .unwrap();
@@ -2013,6 +2013,7 @@ mod subscriptions {
         let sample = ["plugin", "test", file, "--feed", "1"];
         let result = run(root, &sample, 0).await;
         assert_eq!(result["entries"][0]["tags"][0], "tag");
+        assert_eq!(result["entries"][1]["title"].as_str().unwrap().len(), 5000);
         assert_eq!(result["logs"].as_array().unwrap().len(), 2);
         run(
             root,

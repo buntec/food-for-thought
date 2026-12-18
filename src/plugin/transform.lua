@@ -6,7 +6,7 @@ return {
 
     transform = function(ctx, entry)
         -- Return nil to drop an entry, or edit its fields and return it.
-        ctx.log(entry.title or "Untitled")
+        ctx.log("Adding tag NAME")
         entry.tags = {"NAME"}
         return entry
     end,
