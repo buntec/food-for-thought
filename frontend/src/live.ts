@@ -78,7 +78,11 @@ function synchronizer(client: QueryClient, onExpired: () => void) {
     for (;;) {
       await idle(query, signal)
       signal.throwIfAborted()
-      if (!query.isActive()) return
+      if (!query.isActive()) {
+        // Another list opened. An article that stays open gets its flags there.
+        pending.add('lists')
+        return
+      }
       const data = query.state.data as List | undefined
       if (!data) {
         // Recover a list that failed to load while the server was away.
@@ -178,6 +182,8 @@ function synchronizer(client: QueryClient, onExpired: () => void) {
         }
         // Nothing else would repeat this update while the stream stays open.
         batch.forEach(part => pending.add(part))
+        // A hidden tab catches up when it is shown.
+        if (document.visibilityState === 'hidden') return
         clearTimeout(timer)
         timer = setTimeout(start, 5000)
         return
