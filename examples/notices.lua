@@ -12,6 +12,18 @@ local function escape(text: string): string
     return (text:gsub("[&<>]", {["&"] = "&amp;", ["<"] = "&lt;", [">"] = "&gt;"}))
 end
 
+-- Reads dates such as "18 December 2026". Returns nil for any other text.
+local function parse_date(ctx: Context, text: string): number?
+    local day, month, year = text:match("^(%d+) (%a+) (%d+)$")
+    if not (day and month and year and MONTHS[month]) then
+        return nil
+    end
+    -- ctx.date raises an error for impossible dates such as 31 February.
+    local iso = string.format("%s-%02d-%02d", year, MONTHS[month], tonumber(day) or 0)
+    local ok, date = pcall(ctx.date, iso)
+    return if ok then date else nil
+end
+
 return {
     api_version = 1,
     name = "notices",
@@ -30,12 +42,8 @@ return {
                 if meta then
                     local when, author = meta:text():match("^(.-), (.+)$")
                     entry.author = author
-                    local day, month, year = (when or ""):match("^(%d+) (%a+) (%d+)$")
-                    if day and month and year and MONTHS[month] then
-                        entry.published_at = ctx.date(
-                            string.format("%s-%02d-%02d", year, MONTHS[month], tonumber(day) or 0)
-                        )
-                    else
+                    entry.published_at = parse_date(ctx, when or "")
+                    if not entry.published_at then
                         ctx.log("No date for " .. link:text())
                     end
                 end

@@ -60,6 +60,31 @@ fn notices_read_one_page() {
 }
 
 #[test]
+fn notices_survive_an_impossible_date() {
+    let root = tempfile::tempdir().unwrap();
+    let saved = fs::read_to_string("examples/notices.jsonl").unwrap();
+    let changed = saved.replace("9 December", "31 February");
+    assert_ne!(saved, changed);
+    let file = root.path().join("saved.jsonl");
+    fs::write(&file, changed).unwrap();
+    let args = [
+        "plugin",
+        "test",
+        "examples/notices.lua",
+        "--url",
+        &format!("{SITE}/notices/"),
+        "--replay",
+        file.to_str().unwrap(),
+    ];
+    let result = fft(root.path(), &args);
+    assert_eq!(
+        column(&result, "published_at"),
+        [json!(1_797_552_000), json!(null), json!(null)]
+    );
+    assert_eq!(result["logs"][0], "No date for Dredging at the north pier");
+}
+
+#[test]
 fn stories_read_several_pages() {
     let result = replay("stories", "/stories/", "{}");
     assert_eq!(

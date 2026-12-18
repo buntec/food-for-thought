@@ -16,6 +16,7 @@ return {
 
     transform = function(ctx: Context, entry: Entry): Entry?
         -- Any field can be missing. Pass entries on unless you are sure.
+        -- lower() only changes ASCII letters, so É and é count as different.
         local title = (entry.title or ""):lower()
         for part in ctx.config.words:lower():gmatch("[^,]+") do
             local word = part:match("^%s*(.-)%s*$") or ""
