@@ -1,7 +1,8 @@
 use crate::CliError;
 use fft_core::{
     feeds::{
-        Discovery, FeedConfig, FeedSource, PluginSource, Refresh, Scheduler, Skip, Source, discover,
+        Discovery, FeedConfig, FeedSource, PluginSource, Refresh, Scheduler, Skip, Source,
+        Transform, discover,
     },
     http::HttpClient,
     plugins::Plugins,
@@ -30,6 +31,16 @@ pub enum Command {
         /// JSON object of plugin options
         #[arg(long, requires = "plugin", value_name = "JSON")]
         config: Option<String>,
+    },
+    /// Replace the ordered transform list for a feed or all feeds
+    Transforms {
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        id: Option<i64>,
+        #[arg(long)]
+        all: bool,
+        /// Ordered array of plugin names and optional config objects
+        #[arg(long, value_name = "JSON")]
+        set: String,
     },
     /// Import subscriptions from an OPML file without fetching them
     Import { file: std::path::PathBuf },
@@ -84,6 +95,36 @@ impl Command {
     pub async fn run(self, db: Storage, json: bool, plugins: Plugins) -> Result<()> {
         let interactive = !json && io::stdin().is_terminal() && io::stderr().is_terminal();
         match self {
+            Self::Transforms { id, set, .. } => {
+                let steps: Vec<Transform> = serde_json::from_str(&set)
+                    .map_err(|e| CliError::Message(format!("invalid transform list: {e}")))?;
+                for step in &steps {
+                    let manifest = plugins
+                        .load(&step.name)
+                        .await
+                        .map_err(|e| CliError::Message(plain(&e.to_string())))?;
+                    if !manifest.transform {
+                        return Err(CliError::Message(format!(
+                            "{} has no transform hook",
+                            step.name
+                        )));
+                    }
+                    if step.config.get("url").is_some() {
+                        return Err(CliError::Message("config.url is supplied by fft".into()));
+                    }
+                    manifest.check_config(&step.config).map_err(|e| {
+                        CliError::Message(format!("{}: {}", step.name, plain(&e.to_string())))
+                    })?;
+                }
+                let count = steps.len();
+                db.set_transforms(id, steps).await?;
+                if json {
+                    writeln!(io::stdout(), "{}", json!({"feed_id":id,"transforms":count}))?;
+                } else {
+                    writeln!(io::stdout(), "Assigned {count} transforms")?;
+                }
+                Ok(())
+            }
             Self::Import { file } => {
                 let xml = std::fs::read(&file).map_err(|error| {
                     CliError::Message(format!("cannot read {}: {error}", file.display()))
@@ -159,7 +200,7 @@ impl Command {
                 config,
             } => {
                 let Some(name) = plugin else {
-                    return add(db, url, select, interactive, json).await;
+                    return add(db, url, select, interactive, json, plugins).await;
                 };
                 let config = FeedConfig {
                     url: parse_url(&url)?.into(),
@@ -175,7 +216,7 @@ impl Command {
                     .fetch(&config, &Default::default())
                     .await
                     .map_err(|e| CliError::Message(plain(&e.to_string())))?;
-                let (id, created) = db.subscribe(config, result).await?;
+                let (id, created) = db.subscribe(config, result, &source).await?;
                 added(&db, id, created, json).await
             }
             Self::Remove { id, yes } => {
@@ -259,9 +300,12 @@ async fn add(
     select: Option<String>,
     interactive: bool,
     json: bool,
+    plugins: Plugins,
 ) -> Result<()> {
     let config = FeedConfig::builtin(parse_url(&url)?.into());
-    let mut feeds = discover(&db, HttpClient::new()?, config).await?;
+    let http = HttpClient::new()?;
+    let source = PluginSource::new(plugins, http.clone(), db.clone());
+    let mut feeds = discover(&db, http, config).await?;
     if feeds.is_empty() {
         return Err(CliError::Message("no feeds found".into()));
     }
@@ -306,7 +350,7 @@ async fn add(
         .result
         .map_err(|e| CliError::Message(format!("{}: {e}", candidate.config.url)))?;
     let (id, created) = db
-        .subscribe_discovered(candidate.config, result, None)
+        .subscribe_discovered(candidate.config, result, None, Some(&source))
         .await?;
     added(&db, id, created, json).await
 }

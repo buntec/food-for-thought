@@ -10,8 +10,8 @@ use serde_json::{Map, Value};
 
 #[derive(Clone)]
 pub struct PluginSource {
-    plugins: Plugins,
-    host: Host,
+    pub(super) plugins: Plugins,
+    pub(super) host: Host,
 }
 
 impl PluginSource {
@@ -135,7 +135,7 @@ fn check_keys(fields: Fields) -> Result<(), String> {
     Ok(())
 }
 
-fn entry(value: Value) -> Result<Entry, String> {
+pub(super) fn entry(value: Value) -> Result<Entry, String> {
     let Value::Object(mut fields) = value else {
         return Err("expected an entry table".into());
     };

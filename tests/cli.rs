@@ -781,6 +781,237 @@ mod subscriptions {
     const JSON: &str = r#"{"version":"https://jsonfeed.org/version/1","title":"Notes","items":[{"id":"1","title":"Note","content_text":"Hello","date_published":"2025-01-01T00:00:00Z"}]}"#;
 
     #[tokio::test]
+    async fn global_transforms_run_first_and_starred_articles_survive_drops() {
+        use fft_core::storage::Storage;
+        use std::{fs, sync::atomic::AtomicUsize};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let dir = root.join("config/plugins");
+        fs::create_dir_all(&dir).unwrap();
+        let version = Arc::new(AtomicUsize::new(1));
+        let publisher = version.clone();
+        let site = serve_fixture(Router::new().route(
+            "/",
+            get(move || {
+                let n = publisher.load(Ordering::SeqCst);
+                async move {
+                    format!(
+                        r#"<rss version="2.0"><channel><title>News</title>
+              <item><guid>a</guid><title>story {n}</title></item>
+              <item><guid>b</guid><title>other {n}</title></item>
+              </channel></rss>"#
+                    )
+                }
+            }),
+        ))
+        .await;
+        fs::write(
+            dir.join("news.lua"),
+            r#"return {api_version=1,name="news",hosts={},
+            fetch=function() return {entries={{title="plugin"}}} end,
+            transform=function(ctx,e)
+                e.title="global "..e.title
+                e.tags={"news"}
+                return e
+            end}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("localize.lua"),
+            r#"return {api_version=1,name="localize",hosts={},
+            transform=function(ctx,e)
+                if string.find(e.title,"3") then return nil end
+                e.title="local "..e.title
+                return e
+            end}"#,
+        )
+        .unwrap();
+        run(
+            root,
+            &["transforms", "--all", "--set", r#"[{"name":"news"}]"#],
+            0,
+        )
+        .await;
+        run(root, &["add", &site], 0).await;
+        run(root, &["add", &site, "--plugin", "news"], 0).await;
+        let db = Storage::open(root.join("data")).await.unwrap();
+        assert_eq!(
+            db.entries(2).await.unwrap()[0].title.as_deref(),
+            Some("global plugin")
+        );
+        let entries = db.entries(1).await.unwrap();
+        assert_eq!(entries.len(), 2);
+        let key = entries
+            .iter()
+            .find(|e| e.title.as_deref() == Some("global story 1"))
+            .unwrap()
+            .id;
+        db.set_entry_state(key, Some(true), Some(true))
+            .await
+            .unwrap();
+        run(
+            root,
+            &["transforms", "1", "--set", r#"[{"name":"localize"}]"#],
+            0,
+        )
+        .await;
+        version.store(2, Ordering::SeqCst);
+        run(root, &["refresh", "1"], 0).await;
+        let entries = db.entries(1).await.unwrap();
+        assert_eq!(entries.len(), 2);
+        let saved = entries.iter().find(|e| e.id == key).unwrap();
+        assert_eq!(saved.title.as_deref(), Some("local global story 2"));
+        version.store(3, Ordering::SeqCst);
+        run(root, &["refresh", "1"], 0).await;
+        run(root, &["transforms", "--all", "--set", "[]"], 0).await;
+        run(root, &["transforms", "1", "--set", "[]"], 0).await;
+        run(root, &["refresh", "1"], 0).await;
+        assert_eq!(
+            db.entries(1).await.unwrap().as_slice(),
+            std::slice::from_ref(saved)
+        );
+        assert_eq!(
+            db.read(move |conn| conn.query_row(
+                "SELECT count(*) FROM entry_tags WHERE entry_id=? AND origin='transform:news'",
+                [key],
+                |r| r.get::<_, i64>(0)
+            ))
+            .await
+            .unwrap(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn transforms_follow_publisher_changes_and_preserve_manual_tags() {
+        use fft_core::storage::Storage;
+        use std::fs;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let dir = root.join("config/plugins");
+        fs::create_dir_all(&dir).unwrap();
+        let publish = |version: i32| {
+            fs::write(
+                dir.join("news.lua"),
+                r#"return {api_version=1,name="news",hosts={},
+                fetch=function()
+                    return {entries={{url="https://example.org/a",title="story",updated_at=VERSION},
+                        {id="ad",title="ad",updated_at=VERSION}}}
+                end}"#
+                    .replace("VERSION", &version.to_string()),
+            )
+            .unwrap();
+        };
+        publish(1);
+        fs::write(
+            dir.join("first.lua"),
+            r#"return {api_version=1,name="first",hosts={},config={prefix="string"},
+            transform=function(ctx,e)
+                if e.id=="ad" then return nil end
+                e.url="https://edited.example/"
+                e.title=ctx.config.prefix..e.title
+                e.tags={"topic","topic"}
+                return e
+            end}"#,
+        )
+        .unwrap();
+        let second = |body: &str| {
+            fs::write(dir.join("second.lua"),format!("return {{api_version=1,name='second',hosts={{}},\ntransform=function(ctx,e) {body} end}}")).unwrap();
+        };
+        second("e.title=e.title..'!'; e.tags={'topic'}; return e");
+        let db = Storage::open(root.join("data")).await.unwrap();
+        let id = db
+            .add_feed(
+                fft_core::feeds::FeedConfig {
+                    url: "https://example.org/".into(),
+                    source: "plugin:news".into(),
+                    config: json!({}),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(id, 1);
+        let chain = r#"[{"name":"first","config":{"prefix":"A"}},{"name":"second"}]"#;
+        run(root, &["transforms", "1", "--set", chain], 0).await;
+        let refresh = || run(root, &["refresh", "1"], 0);
+        refresh().await;
+        let entries = db.entries(id).await.unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].title.as_deref(), Some("Astory!"));
+        let key = entries[0].id;
+        db.set_entry_state(key, Some(true), Some(true))
+            .await
+            .unwrap();
+        db.write(move |conn| {
+            conn.execute(
+                "INSERT INTO entry_tags(entry_id,tag_id) SELECT ?,id FROM tags WHERE name='topic'",
+                [key],
+            )
+        })
+        .await
+        .unwrap();
+        let origins = || {
+            db.read(|conn| {
+                conn.prepare("SELECT origin FROM entry_tags ORDER BY origin")?
+                    .query_map([], |r| r.get(0))?
+                    .collect::<rusqlite::Result<Vec<String>>>()
+            })
+        };
+        assert_eq!(
+            origins().await.unwrap(),
+            ["manual", "transform:first", "transform:second"]
+        );
+        second("error('broken')");
+        refresh().await;
+        assert_eq!(db.feed(id).await.unwrap().last_error, None);
+        assert_eq!(db.entries(id).await.unwrap()[0].title, entries[0].title);
+        publish(2);
+        refresh().await;
+        let warning = db.feed(id).await.unwrap().last_error.unwrap();
+        assert!(
+            warning.contains("second.lua:2") && warning.contains("broken"),
+            "{warning}"
+        );
+        assert_eq!(origins().await.unwrap(), ["manual"]);
+        let entries = db.entries(id).await.unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].title.as_deref(), Some("story"));
+        assert_eq!(entries[0].url.as_deref(), Some("https://example.org/a"));
+        assert_eq!(entries[0].id, key);
+        assert!(entries[0].read_at.is_some() && entries[0].starred_at.is_some());
+        second("e.tags={false}; return e");
+        publish(3);
+        refresh().await;
+        assert!(
+            db.feed(id)
+                .await
+                .unwrap()
+                .last_error
+                .unwrap()
+                .contains("tags")
+        );
+        second("e.title='new'; return e");
+        run(
+            root,
+            &["transforms", "1", "--set", r#"[{"name":"second"}]"#],
+            0,
+        )
+        .await;
+        refresh().await;
+        assert_eq!(
+            db.entries(id).await.unwrap()[0].title.as_deref(),
+            Some("story")
+        );
+        publish(4);
+        refresh().await;
+        let entries = db.entries(id).await.unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].title.as_deref(), Some("new"));
+        assert_eq!(entries[0].id, key);
+    }
+
+    #[tokio::test]
     async fn import_during_redirect_keeps_ownership_of_requested_url() {
         use fft_core::{feeds::FeedConfig, storage::Storage};
         let tmp = tempfile::tempdir().unwrap();

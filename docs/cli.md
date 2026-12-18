@@ -131,3 +131,12 @@ With `--json`, commands skip prompts. Results go to stdout and errors to stderr.
 | 1 | Operational failure or unconfirmed deletion |
 | 2 | Invalid arguments or selection needed. For ambiguous feeds, stderr includes `choices` |
 | 3 | Some or all refreshes failed. stdout still includes each ID with its new article count, skip reason or error |
+
+## Transforms
+
+Replace a feed's ordered list with `fft transforms 12 --set '[{"name":"clean"},{"name":"label","config":{"topic":"news"}}]'`.
+Replace the global list with `fft transforms --all --set '[{"name":"clean"}]'`.
+Global transforms run first, including on the first fetch of future subscriptions.
+Use `--set '[]'` to clear the selected list. fft checks the files and options before replacing
+the list. Assignments leave subscription identity and existing articles intact.
+See [entry transforms](ingestion.md#entry-transforms-task-210).

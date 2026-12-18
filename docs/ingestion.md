@@ -124,3 +124,38 @@ Import checks duplicates, creates folders and assigns deadlines in one immediate
 Element and attribute names are case-insensitive. The first repeated attribute wins. Bare ampersands and unknown entities stay literal. Use absolute HTTP(S) xmlUrl without credentials, strip fragments and use `FeedConfig::builtin`. Legacy feed:// means HTTP. A feed: prefix before HTTP or HTTPS preserves the transport.
 
 Use title then text for names. An outline with children and a missing or blank URL is a folder even when typed as a feed. A typed feed leaf without a URL is invalid. Ignore blank folder names, join nested names with ` / ` and create folders only for inserted subscriptions. E32 should export the stored name literally because a name can contain the separator. The first valid occurrence owns the single folder slot, including when unfiled. Existing subscriptions stay untouched. A normal refresh may replace imported titles.
+
+## Entry transforms (task 210)
+
+Use `fft transforms --all --set '[{"name":"clean"}]'` for the global list and
+`fft transforms 12 --set '[{"name":"label","config":{"topic":"news"}}]'` for
+feed 12. Each command replaces one list. Both default to empty. Global transforms
+run first, including on initial subscription. A drop leaves a tombstone unless
+the item is starred at commit time. In that case keep its payload, tags and
+reader state and remember the publisher fingerprint to skip repeat processing.
+
+A transform receives `transform(ctx, entry)` with the same fields as a source entry.
+Missing fields are nil. The host supplies the subscription URL in `ctx.config.url`
+and validates the assignment's own options against the executing declaration.
+Return a complete entry, optionally with `tags = {"news", "local"}`, or return nil
+to stop processing and drop it. Each hook sees the previous hook's edited fields
+with the original publisher ID. Tags are separate contributions from each hook.
+Use dense arrays of nonblank strings. Names are trimmed and case sensitive.
+
+The scheduler holds the feed lock during processing. A short read transaction
+matches the whole publisher response and snapshots assignments. The worker runs
+outside database transactions. The final write stores the original identity keys,
+SHA-256 of the publisher fields, edited payload and tag assignments together.
+Unchanged entries and tombstones skip the chain. Editing a file, changing options
+or removing a transform has no effect until the publisher changes the entry.
+Migration 010 compares existing payloads directly on first observation.
+
+If a hook fails or returns invalid data, discard the chain's edits and tags for
+that item and store the publisher version. Other items continue. The feed keeps
+the first diagnostic in last_error until the next successful refresh and honors
+the longest failed hook Retry-After. The source fetch still succeeds.
+
+E32 should use `tags(id,name)` and `entry_tags(entry_id,tag_id,origin)`.
+Manual assignments default to `manual`. Each plugin contributes as
+`transform:NAME`. Select distinct tags for display. Only plugin contributions
+are replaced on a publisher change.

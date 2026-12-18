@@ -11,6 +11,7 @@ pub struct Manifest {
     pub fetch: bool,
     pub(super) fetch_line: usize,
     pub transform: bool,
+    pub(super) transform_line: usize,
 }
 
 pub(super) fn valid_name(s: &str) -> bool {
@@ -153,6 +154,10 @@ impl Manifest {
             api_version: 1,
             hosts: hosts(table.raw_get("hosts")?)?,
             config: schema(table.raw_get("config")?)?,
+            transform_line: table
+                .raw_get::<Option<mlua::Function>>("transform")?
+                .and_then(|f| f.info().line_defined)
+                .unwrap_or(1),
             fetch_line: table
                 .raw_get::<Option<mlua::Function>>("fetch")?
                 .and_then(|f| f.info().line_defined)
@@ -162,7 +167,7 @@ impl Manifest {
         })
     }
 
-    pub(super) fn check_config(&self, config: &serde_json::Value) -> Result<()> {
+    pub fn check_config(&self, config: &serde_json::Value) -> Result<()> {
         let fields = config
             .as_object()
             .ok_or_else(|| Error::runtime("expected config object"))?;

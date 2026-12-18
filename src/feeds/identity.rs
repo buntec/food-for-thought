@@ -1,5 +1,5 @@
 use super::Entry;
-use rusqlite::{Result, Transaction, params};
+use rusqlite::{OptionalExtension, Result, Transaction, params};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
@@ -190,7 +190,36 @@ fn remember(tx: &Transaction<'_>, feed: i64, key: i64, keys: &Keys) -> Result<()
     Ok(())
 }
 
-pub(super) fn store(tx: &Transaction<'_>, feed: i64, entries: &[Entry]) -> Result<usize> {
+pub(super) struct Plan {
+    pub items: Vec<Item>,
+    stale_ids: Vec<(i64, String)>,
+}
+
+pub(super) struct Item {
+    keys: Keys,
+    existing: Option<i64>,
+    hash: [u8; 32],
+    pub index: usize,
+    pub changed: bool,
+    pub drop_entry: bool,
+    pub tags: Vec<(String, String)>,
+}
+
+// Older databases contain only publisher payloads. Compare those directly
+// until the first post-migration observation seeds the fingerprint.
+fn changed(tx: &Transaction<'_>, id: i64, entry: &Entry, hash: &[u8; 32]) -> Result<bool> {
+    Ok(tx.prepare_cached("SELECT CASE WHEN publisher_hash IS NULL THEN
+        (url,title,author,published_at,updated_at,content,
+          (SELECT key FROM entry_keys WHERE entry_id=?1 AND key GLOB 'id:*' ORDER BY seen DESC LIMIT 1))
+        IS NOT (?2,?3,?4,?5,?6,?7,?8)
+        ELSE publisher_hash IS NOT ?9 END
+        FROM entry_identities JOIN entries USING(id) WHERE id=?1")?
+        .query_row(params![id,entry.url,entry.title,entry.author,entry.published_at,
+            entry.updated_at,entry.content,nonempty(&entry.source_id).map(|s|format!("id:{s}")),hash],
+            |r|r.get(0)).optional()?.unwrap_or(false))
+}
+
+pub(super) fn plan(tx: &Transaction<'_>, feed: i64, entries: &[Entry]) -> Result<Plan> {
     // Collapse only exact identity repeats, keeping the last payload.
     let mut distinct = HashMap::new();
     for (index, entry) in entries.iter().enumerate() {
@@ -232,7 +261,7 @@ pub(super) fn store(tx: &Transaction<'_>, feed: i64, entries: &[Entry]) -> Resul
                     && let Some(id) = &keys.id
                     && !repeated.contains(id)
                 {
-                    stale_ids.push((c.key, id));
+                    stale_ids.push((c.key, id.clone()));
                 }
                 retry.push((index, keys));
             }
@@ -253,28 +282,68 @@ pub(super) fn store(tx: &Transaction<'_>, feed: i64, entries: &[Entry]) -> Resul
         };
         plan.push((index, keys, existing));
     }
-    for (key, id) in stale_ids {
+    plan.sort_by_key(|(index, _, _)| *index);
+    let mut items = Vec::with_capacity(plan.len());
+    for (index, keys, existing) in plan {
+        let entry = &entries[index];
+        let hash = Sha256::digest(serde_json::to_vec(entry).expect("serializable entry")).into();
+        let changed = match existing {
+            Some(id) => changed(tx, id, entry, &hash)?,
+            None => true,
+        };
+        items.push(Item {
+            keys: keys.clone(),
+            existing,
+            index,
+            hash,
+            changed,
+            drop_entry: false,
+            tags: vec![],
+        });
+    }
+    Ok(Plan { items, stale_ids })
+}
+
+pub(super) fn store(
+    tx: &Transaction<'_>,
+    feed: i64,
+    entries: &[Entry],
+    plan: Plan,
+) -> Result<usize> {
+    for (key, id) in plan.stale_ids {
         tx.execute(
             "DELETE FROM entry_keys WHERE entry_id=? AND key=?",
             (key, id),
         )?;
     }
-    plan.sort_by_key(|(index, _, _)| *index);
     let mut added = 0;
-    for (index, keys, existing) in plan {
-        let entry = &entries[index];
+    for item in plan.items {
+        let existing = item.existing;
+        let entry = &entries[item.index];
         let key = match existing {
             Some(key) => key,
-            None => {
-                added += 1;
-                tx.query_row(
-                    "INSERT INTO entry_identities(feed_id) VALUES(?) RETURNING id",
-                    [feed],
-                    |r| r.get(0),
-                )?
-            }
+            None => tx.query_row(
+                "INSERT INTO entry_identities(feed_id) VALUES(?) RETURNING id",
+                [feed],
+                |r| r.get(0),
+            )?,
         };
-        remember(tx, feed, key, keys)?;
+        remember(tx, feed, key, &item.keys)?;
+        tx.prepare_cached(
+            "UPDATE entry_identities SET publisher_hash=?1 WHERE id=?2 AND publisher_hash IS NOT ?1",
+        )?.execute((item.hash,key))?;
+        if !item.changed {
+            continue;
+        }
+        if item.drop_entry {
+            // Check the star at commit time, even if it changed while Luau ran.
+            tx.execute(
+                "DELETE FROM entries WHERE id=?1 AND EXISTS
+                    (SELECT 1 FROM entry_state WHERE entry_id=?1 AND starred_at IS NULL)",
+                [key],
+            )?;
+            continue;
+        }
         let fields = params![
             key,
             feed,
@@ -286,6 +355,7 @@ pub(super) fn store(tx: &Transaction<'_>, feed: i64, entries: &[Entry]) -> Resul
             entry.content
         ];
         if existing.is_none() {
+            added += 1;
             tx.prepare_cached(
                 "INSERT INTO entries(id,feed_id,url,title,author,published_at,updated_at,content)
                 VALUES(?,?,?,?,?,?,?,?)",
@@ -298,6 +368,16 @@ pub(super) fn store(tx: &Transaction<'_>, feed: i64, entries: &[Entry]) -> Resul
             tx.prepare_cached("UPDATE entries SET url=?3,title=?4,author=?5,published_at=?6,updated_at=?7,content=?8
                 WHERE id=?1 AND feed_id=?2 AND (url,title,author,published_at,updated_at,content)
                 IS NOT (?3,?4,?5,?6,?7,?8)")?.execute(fields)?;
+        }
+        tx.execute(
+            "DELETE FROM entry_tags WHERE entry_id=? AND origin!='manual'",
+            [key],
+        )?;
+        for (name, origin) in item.tags {
+            tx.prepare_cached("INSERT INTO tags(name) VALUES(?) ON CONFLICT DO NOTHING")?
+                .execute([&name])?;
+            tx.prepare_cached("INSERT INTO entry_tags(entry_id,tag_id,origin)
+                SELECT e.id,t.id,? FROM entries e,tags t WHERE e.id=? AND t.name=? ON CONFLICT DO NOTHING")?.execute((origin,key,name))?;
         }
     }
     Ok(added)

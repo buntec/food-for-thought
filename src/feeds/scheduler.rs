@@ -70,7 +70,7 @@ pub struct Scheduler {
     shutdown: Option<watch::Receiver<()>>,
     progress: Option<Progress>,
     db: Storage,
-    plugins: Option<super::PluginSource>,
+    pub(crate) plugins: Option<super::PluginSource>,
     source: Arc<dyn Source<Error = FetchError>>,
     interval: u32,
     cooldowns: Arc<Mutex<HashMap<i64, Instant>>>,
@@ -384,7 +384,14 @@ impl Scheduler {
         let result = tokio::select! {
             biased;
             _ = stop => return Ok(Refresh::Skipped(Skip::Cancelled)),
-            result = source.fetch(&current.config,&current.state) => result,
+            result = async {
+                match source.fetch(&current.config, &current.state).await {
+                    Ok(result) => super::transform::prepare(
+                        &self.db, Some(id), &current.config.url, result, self.plugins.as_ref(),
+                    ).await.map(Ok),
+                    Err(error) => Ok(Err(error)),
+                }
+            } => result?,
         };
         let now = (self.now)();
         let interval = self.interval;

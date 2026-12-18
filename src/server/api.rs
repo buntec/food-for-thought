@@ -325,9 +325,13 @@ async fn add(
     }
     if candidates.len() == 1 {
         let c = candidates.pop().unwrap();
-        let (id, created) = db
-            .subscribe_discovered(c.config, c.result?, input.folder_id)
-            .await?;
+        let (id, created) = tokio::select! {
+            biased;
+            _ = scheduler.cancelled() => return Err(Code::Busy.into()),
+            result = db.subscribe_discovered(
+                c.config, c.result?, input.folder_id, scheduler.plugins.as_ref(),
+            ) => result?,
+        };
         return Ok(Json(Subscription::Subscribed { id, created }));
     }
     let mut choices = Vec::with_capacity(candidates.len());

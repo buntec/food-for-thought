@@ -177,8 +177,9 @@ impl Storage {
         &self,
         config: FeedConfig,
         result: FetchResult,
+        plugins: &super::PluginSource,
     ) -> Result<(i64, bool), StorageError> {
-        self.subscribe_in(config, result, None).await
+        self.subscribe_in(config, result, None, Some(plugins)).await
     }
 
     /// Commit a discovery selection without changing an existing subscription's settings.
@@ -187,6 +188,7 @@ impl Storage {
         config: FeedConfig,
         result: Discovery,
         folder: Option<i64>,
+        plugins: Option<&super::PluginSource>,
     ) -> Result<(i64, bool), StorageError> {
         match result {
             Discovery::Existing {
@@ -194,7 +196,7 @@ impl Storage {
                 permanent: true,
             } => Ok((self.remember_redirect(id, config).await?, false)),
             Discovery::Existing { id, .. } => Ok((id, false)),
-            Discovery::Fetched(feed) => self.subscribe_in(config, *feed, folder).await,
+            Discovery::Fetched(feed) => self.subscribe_in(config, *feed, folder, plugins).await,
         }
     }
 
@@ -203,9 +205,12 @@ impl Storage {
         config: FeedConfig,
         result: FetchResult,
         folder: Option<i64>,
+        plugins: Option<&super::PluginSource>,
     ) -> Result<(i64, bool), StorageError> {
+        let batch = super::transform::prepare(self, None, &config.url, result, plugins).await?;
         self.write(move |db| {
             let tx = db.transaction()?;
+            let result = &batch.result;
             if let Some(id) = existing(&tx, &config, result.permanent_url.as_deref())? {
                 if result.permanent_url.is_some() {
                     remember_requested_url(&tx, id, &config.url)?;
@@ -213,8 +218,8 @@ impl Storage {
                 }
                 return Ok((id, false));
             }
-            let details = result.details.unwrap_or_default();
-            let state = result.state;
+            let details = result.details.clone().unwrap_or_default();
+            let state = &result.state;
             let id = tx.query_row(
                 "INSERT INTO feeds(url,source,config,title,site_url,etag,last_modified,
                     source_state,folder_id,last_success_at,next_fetch_at)
@@ -236,7 +241,8 @@ impl Storage {
             if result.permanent_url.is_some() {
                 remember_requested_url(&tx, id, &config.url)?;
             }
-            identity::store(&tx, id, &result.entries)?;
+            batch.record(&tx, id)?;
+            identity::store(&tx, id, &result.entries, batch.plan)?;
             tx.commit()?;
             Ok((id, true))
         })

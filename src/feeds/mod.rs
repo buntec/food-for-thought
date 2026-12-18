@@ -4,6 +4,8 @@ mod subscriptions;
 pub use subscriptions::{EntrySummary, FeedSummary, FeedUrlError};
 mod discovery;
 pub use discovery::{Candidate, Discovery, DiscoveryError, discover};
+mod transform;
+pub use transform::Transform;
 mod plugin;
 pub use plugin::PluginSource;
 mod builtin;
@@ -286,6 +288,7 @@ impl Storage {
         id: i64,
         result: FetchResult,
     ) -> Result<usize, StorageError> {
+        let result = transform::prepare(self, Some(id), "", result, None).await?;
         self.write(move |db| {
             let tx = db.transaction()?;
             let now = tx.query_row("SELECT unixepoch()", [], |row| row.get(0))?;
@@ -300,11 +303,12 @@ impl Storage {
 fn store_success(
     tx: &rusqlite::Transaction<'_>,
     id: i64,
-    result: FetchResult,
+    batch: transform::Batch,
     now: i64,
     default_interval: u32,
 ) -> rusqlite::Result<usize> {
-    let state = result.state;
+    let result = &batch.result;
+    let state = &result.state;
     let n = tx.execute(
         "UPDATE feeds SET etag=?, last_modified=?, source_state=?,
                 last_success_at=?4, error_count=0, last_error=NULL, gone_at=NULL, retry_after_until=NULL,
@@ -321,7 +325,7 @@ fn store_success(
     if n == 0 {
         return Err(rusqlite::Error::QueryReturnedNoRows);
     }
-    if let Some(url) = result.permanent_url {
+    if let Some(url) = &result.permanent_url {
         // Keep both subscriptions when the redirect target is already taken.
         tx.execute(
             "UPDATE feeds SET url=?1 WHERE id=?2 AND NOT EXISTS (
@@ -330,11 +334,12 @@ fn store_success(
             (url, id),
         )?;
     }
-    if let Some(details) = result.details {
+    if let Some(details) = &result.details {
         tx.execute(
             "UPDATE feeds SET title=?,site_url=? WHERE id=?",
             params![details.title, details.site_url, id],
         )?;
     }
-    identity::store(tx, id, &result.entries)
+    batch.record(tx, id)?;
+    identity::store(tx, id, &result.entries, batch.plan)
 }
