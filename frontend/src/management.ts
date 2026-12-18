@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { useMutation, useQueryClient, type QueryClient, type QueryFilters } from '@tanstack/react-query'
 import type { ApiError, Feed, Problem, RefreshResult } from './api.generated'
 import { RequestError, send } from './reading'
@@ -143,6 +143,10 @@ export function useRefresh() {
     },
   })
 
+  const one = useCallback((feed: Feed) => {
+    if (!isPending) mutate({ feeds: [feed], batch: false })
+  }, [isPending, mutate])
+
   let summary: string | null = null
   if (data && variables) {
     const { added, failed, last, stopped } = data
@@ -161,7 +165,7 @@ export function useRefresh() {
   }
   return {
     /** Retry one feed the user named, even if it's gone. */
-    one: (feed: Feed) => { if (!isPending) mutate({ feeds: [feed], batch: false }) },
+    one,
     all: (feeds: Feed[]) => { if (!isPending) mutate({ feeds, batch: true }) },
     isPending, done, total: variables?.feeds.length ?? 0,
     has: (feed: Feed) => isPending && !!variables?.feeds.some(f => f.id === feed.id),

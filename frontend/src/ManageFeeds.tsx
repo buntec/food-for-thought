@@ -1,5 +1,5 @@
 // Dialogs adapted from Astryx's DialogFormDialog, copyright Meta Platforms, Inc. and affiliates.
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { AlertDialog } from '@astryxdesign/core/AlertDialog'
 import { Banner } from '@astryxdesign/core/Banner'
@@ -9,6 +9,7 @@ import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog'
 import { DropdownMenu } from '@astryxdesign/core/DropdownMenu'
 import { FormLayout } from '@astryxdesign/core/FormLayout'
 import { Icon } from '@astryxdesign/core/Icon'
+import { useAnnounce } from '@astryxdesign/core/hooks'
 import { HStack, Layout, LayoutContent, VStack } from '@astryxdesign/core/Layout'
 import { ProgressBar } from '@astryxdesign/core/ProgressBar'
 import { RadioList, RadioListItem } from '@astryxdesign/core/RadioList'
@@ -26,7 +27,17 @@ type Refresh = ReturnType<typeof useRefresh>
 function Failure({ error }: { error: Error | null }) {
   if (!error) return null
   const { title, help } = explain(error)
-  return <Banner status="error" title={title} description={help} />
+  return <Banner role="alert" status="error" title={title} description={help} />
+}
+
+// Dialogs focus their title on opening, after a field's own autofocus.
+function useFirstField() {
+  const ref = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => ref.current?.focus())
+    return () => cancelAnimationFrame(frame)
+  }, [])
+  return ref
 }
 
 // Folder IDs are positive, so these can't clash.
@@ -67,6 +78,9 @@ function FindFeed({ action, initial = '', request, onFound, onClose, isReady = t
   const [url, setUrl] = useState(initial)
   const [choices, setChoices] = useState<Choice[]>([])
   const [selected, setSelected] = useState('')
+  const field = useFirstField()
+  const client = useQueryClient()
+  const announce = useAnnounce()
   const controller = useRef<AbortController>(null)
   useEffect(() => () => controller.current?.abort(), [])
   const search = useMutation({
@@ -76,9 +90,12 @@ function FindFeed({ action, initial = '', request, onFound, onClose, isReady = t
     },
     onSuccess(result) {
       if (result.kind === 'subscribed') return onFound(result.id)
+      announce(`This site has ${result.choices.length} feeds. Choose one.`)
       setChoices(result.choices)
       setSelected((result.choices.find(choice => !choice.error) ?? result.choices[0]).url)
     },
+    // The server may have recorded a failed retry, or finished after a cancel.
+    onError: () => { void reload(client, false) },
   })
   return <form onSubmit={event => {
     event.preventDefault()
@@ -91,7 +108,7 @@ function FindFeed({ action, initial = '', request, onFound, onClose, isReady = t
     <VStack gap={4} hAlign="stretch">
       <Failure error={search.error} />
       <FormLayout>
-        <TextInput label="Website or feed address" value={url} placeholder="example.org" hasAutoFocus
+        <TextInput label="Website or feed address" value={url} placeholder="example.org" ref={field}
           inputMode="url" autoCapitalize="none" hasAutoCorrect={false} hasSpellCheck={false}
           isReadOnly={search.isPending}
           onChange={value => { setUrl(value); setChoices([]); search.reset() }} />
@@ -166,6 +183,7 @@ function EditFeed({ feed, folders, onClose }: { feed: Feed, folders: Folder[], o
   const [title, setTitle] = useState(feed.custom_title ?? '')
   const [folder, setFolder] = useState<FolderChoice>({ value: String(feed.folder_id ?? NONE), name: '' })
   const [interval, setInterval] = useState(String(feed.fetch_interval_seconds ?? 'default'))
+  const field = useFirstField()
   const custom = feed.fetch_interval_seconds
   const save = useMutation({
     mutationFn: async () => {
@@ -185,7 +203,7 @@ function EditFeed({ feed, folders, onClose }: { feed: Feed, folders: Folder[], o
     <VStack gap={4} hAlign="stretch">
       <Failure error={save.error} />
       <FormLayout>
-        <TextInput label="Title" value={title} onChange={setTitle} hasAutoFocus
+        <TextInput label="Title" value={title} onChange={setTitle} ref={field}
           placeholder={feed.title ?? feed.url} description="Leave empty to use the publisher’s title." />
         <FolderFields folders={folders} choice={folder} onChange={setFolder} />
         <Selector label="Check for new articles" value={interval} onChange={value => setInterval(value ?? 'default')}
@@ -254,20 +272,23 @@ export function ManageDialogs({ managing, folders, onClose, onAdded, onRemoved, 
   </>
 }
 
-export function FeedMenu({ feed, manage, refresh }: { feed: Feed, manage: Manage, refresh: Refresh }) {
+// There is one for each feed, and App renders on every navigation.
+export const FeedMenu = memo(function FeedMenu({ feed, manage, refresh, isBusy, isRefreshing }: {
+  feed: Feed, manage: Manage, refresh: (feed: Feed) => void, isBusy: boolean, isRefreshing: boolean,
+}) {
   return <DropdownMenu alignment="end" hasChevron={false}
     button={{
       label: 'Actions for ' + name(feed), isIconOnly: true, variant: 'ghost', size: 'sm',
-      icon: <Icon icon="moreHorizontal" />, isLoading: refresh.has(feed),
+      icon: <Icon icon="moreHorizontal" />, isLoading: isRefreshing,
     }}
     items={[
-      { label: 'Refresh', isDisabled: refresh.isPending, onClick: () => refresh.one(feed) },
+      { label: 'Refresh', isDisabled: isBusy, onClick: () => refresh(feed) },
       { label: 'Edit…', onClick: () => manage({ action: 'edit', feed }) },
       // A plugin's address is part of its options.
       ...(feed.source === 'feed' ? [{ label: 'Change address…', onClick: () => manage({ action: 'url', feed }) }] : []),
       { label: 'Remove…', variant: 'destructive' as const, onClick: () => manage({ action: 'remove', feed }) },
     ]} />
-}
+})
 
 /** Says what is wrong with a feed and what the user can do about it. */
 export function Trouble({ feed, manage, refresh, isNamed = false }: {
@@ -298,17 +319,17 @@ export function Trouble({ feed, manage, refresh, isNamed = false }: {
   </section>
 }
 
-export function RefreshStatus({ refresh, onShow }: { refresh: Refresh, onShow: () => void }) {
-  return <VStack gap={2} role="status">
+export function RefreshStatus({ refresh, onShow, onDismiss }: {
+  refresh: Refresh, onShow: () => void, onDismiss: () => void,
+}) {
+  return <VStack gap={2}>
     {refresh.isPending && <ProgressBar label="Refreshing" value={refresh.done} max={refresh.total}
       hasValueLabel formatValueLabel={(value, max) => `${value} of ${max}`} />}
-    {refresh.summary && <>
-      <Text size="sm">{refresh.summary}</Text>
-      <HStack gap={2}>
-        {refresh.updated.length > 0 && <Button size="sm" variant="secondary" label="Show" onClick={onShow} />}
-        <Button size="sm" variant="ghost" label="Dismiss" onClick={refresh.dismiss} />
-      </HStack>
-    </>}
+    <VStack role="status">{refresh.summary && <Text size="sm">{refresh.summary}</Text>}</VStack>
+    {refresh.summary && <HStack gap={2}>
+      {refresh.updated.length > 0 && <Button size="sm" variant="secondary" label="Show" onClick={onShow} />}
+      <Button size="sm" variant="ghost" label="Dismiss" onClick={onDismiss} />
+    </HStack>}
   </VStack>
 }
 

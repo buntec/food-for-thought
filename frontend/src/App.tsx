@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useVirtualizer, type VirtualItem } from '@tanstack/react-virtual'
 import { AppShell } from '@astryxdesign/core/AppShell'
 import { SideNav, SideNavItem } from '@astryxdesign/core/SideNav'
+import { useAnnounce } from '@astryxdesign/core/hooks'
 import { HStack, Layout, LayoutContent, LayoutHeader, LayoutPanel, VStack } from '@astryxdesign/core/Layout'
 import { Badge } from '@astryxdesign/core/Badge'
 import { Button } from '@astryxdesign/core/Button'
@@ -97,6 +98,8 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
   const refresh = useRefresh()
   const [managing, setManaging] = useState<Managing | null>(null)
   const [notice, setNotice] = useState<string>()
+  const announce = useAnnounce()
+  const refreshAll = useRef<HTMLButtonElement>(null)
   // Scroll positions belong to one snapshot of the lists.
   const [generation, setGeneration] = useState(0)
   const place = generation + url
@@ -118,15 +121,25 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
         {feed && trouble(feed) && <Icon icon="warning" color="warning" size="sm" label="Has a problem" />}
         <Badge label={count} />
       </>}
-      actions={feed && <FeedMenu feed={feed} manage={setManaging} refresh={refresh} />}>{children}</SideNavItem>
+      actions={feed && <FeedMenu feed={feed} manage={setManaging} refresh={refresh.one}
+        isBusy={refresh.isPending} isRefreshing={refresh.has(feed)} />}>{children}</SideNavItem>
   }
   const feedItem = (feed: Feed) => nav('feed-' + feed.id, name(feed), feed.unread, undefined, feed)
   const failing = feeds.filter(trouble)
   const current = feeds.find(feed => feed.id === constraints.feed_id)
   const isEmpty = !!subscriptions.data && !feeds.length
-  function showNew() {
-    const { updated } = refresh
+  function inform(message?: string) {
+    setNotice(message)
+    if (message) announce(message)
+  }
+  // The buttons disappear, so keep the keyboard focus beside them.
+  function dismissRefresh() {
+    refreshAll.current?.focus()
     refresh.dismiss()
+  }
+  function showNew() {
+    const updated = refresh.updated.filter(id => feeds.some(feed => feed.id === id))
+    dismissRefresh()
     setGeneration(generation + 1)
     void client.resetQueries({ queryKey: ['entries'] })
     // Stay if the current list has all the new articles.
@@ -155,10 +168,10 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
       topContent={!isEmpty && <VStack gap={2}>
         <HStack gap={2} wrap="wrap">
           <Button size="sm" variant="primary" label="Add feed" onClick={() => setManaging({ action: 'add' })} />
-          <Button size="sm" variant="secondary" label="Refresh all" isDisabled={!subscriptions.data || refresh.isPending}
+          <Button size="sm" variant="secondary" label="Refresh all" ref={refreshAll} isDisabled={!subscriptions.data || refresh.isPending}
             onClick={() => refresh.all(feeds)} />
         </HStack>
-        <RefreshStatus refresh={refresh} onShow={showNew} />
+        <RefreshStatus refresh={refresh} onShow={showNew} onDismiss={dismissRefresh} />
       </VStack>}
       footer={<Button variant="secondary" label={'Appearance · ' + mode} onClick={cycle} />}>
       {nav('library', 'All feeds', total(feeds))}
@@ -175,10 +188,10 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
             {feeds.filter(feed => feed.folder_id === null).map(feedItem)}
           </>}
     </SideNav>}>
-    <ManageDialogs managing={managing} folders={folders.data ?? []} onClose={() => setManaging(null)} onAdded={setNotice}
+    <ManageDialogs managing={managing} folders={folders.data ?? []} onClose={() => setManaging(null)} onAdded={inform}
       onFixed={() => { if (!refresh.isPending && !refresh.updated.length) refresh.dismiss() }}
       onRemoved={feed => { if (constraints.feed_id === feed.id) location.hash = 'library/unread' }} />
-    {isEmpty ? <Welcome folders={folders.data ?? []} onAdded={setNotice} />
+    {isEmpty ? <Welcome folders={folders.data ?? []} onAdded={inform} />
       : problems ? <Layout height="fill"
         header={<LayoutHeader padding={4} hasDivider><Heading level={2}>Feeds with problems</Heading></LayoutHeader>}
         content={<LayoutContent padding={4} isScrollable>

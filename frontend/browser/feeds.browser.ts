@@ -100,13 +100,14 @@ test('adds a feed to a new folder, created only once the feed is found', async (
   })
   await button(page, 'Add feed').click()
   const dialog = page.getByRole('dialog', { name: 'Add a feed' })
+  await expect(address(page)).toBeFocused()
   await dialog.getByRole('combobox', { name: 'Folder' }).click()
   await page.getByRole('option', { name: 'New folder…' }).click()
   await address(page).fill('empty.test')
   await expect(button(page, 'Find feed')).toBeDisabled()
   await dialog.getByLabel('Folder name').fill('Daily')
   await button(page, 'Find feed').click()
-  await expect(dialog.getByText('No feed found')).toBeVisible()
+  await expect(dialog.getByRole('alert')).toContainText('No feed found')
   await address(page).fill('news.test')
   await button(page, 'Find feed').click()
   await expect(dialog).toHaveCount(0)
@@ -129,7 +130,9 @@ test('says when a feed is already followed', async ({ page }) => {
   await page.getByRole('option', { name: 'Science' }).click()
   await address(page).fill('journal.test/feed')
   await address(page).press('Enter')
-  await expect(page.getByText('You already follow this feed.')).toBeVisible()
+  // It is also announced to screen readers, joined with other messages.
+  await expect(page.locator('[aria-live]').filter({ hasText: 'You already follow this feed.' })).toBeAttached()
+  await expect(page.getByText('You already follow this feed. Its settings are unchanged.', { exact: true }).first()).toBeVisible()
   await expect(page).toHaveURL(/#feed-1\/unread$/)
   expect(library.requests).toEqual([['POST feeds', { url: 'journal.test/feed', folder_id: 5 }]])
 })
@@ -164,6 +167,7 @@ test('edits title, folder and interval', async ({ page }) => {
   })
   await act(page, 'Journal', 'Edit…')
   const dialog = page.getByRole('dialog', { name: 'Edit feed' })
+  await expect(dialog.getByLabel('Title')).toBeFocused()
   await dialog.getByLabel('Title').fill(' My journal ')
   await dialog.getByRole('combobox', { name: 'Folder' }).click()
   await page.getByRole('option', { name: 'Science' }).click()
@@ -277,6 +281,7 @@ test('refreshes one feed and respects its publisher’s deadline', async ({ page
   await act(page, 'Journal', 'Refresh')
   await expect(page.getByText(/The site asked fft to wait until/)).toBeVisible()
   await button(page, 'Dismiss').click()
+  await expect(button(page, 'Refresh all')).toBeFocused()
   await expect(page.getByText(/The site asked fft to wait until/)).toHaveCount(0)
 })
 
@@ -367,4 +372,38 @@ test('a lost connection waits for running refreshes and keeps their results', as
   await expect(button(page, 'Show')).toBeVisible()
   // Feeds 4 and 5 never started.
   expect(library.requests).toHaveLength(2)
+})
+
+test('a failed change of address updates what the reader says about the feed', async ({ page }) => {
+  const { library } = await open(page, [journal, broken], {
+    'PUT feeds/2/url': () => {
+      library.feeds = [journal, { ...broken, gone_at: 1, problem: 'gone' }]
+      return error('gone', 'gone')
+    },
+  }, '/#feed-2/all')
+  const problem = page.getByRole('region', { name: 'Problem with Broken' })
+  await expect(problem).toContainText('There’s nothing at this address')
+  await problem.getByRole('button', { name: 'Change address' }).click()
+  await button(page, 'Find feed').click()
+  await expect(page.getByRole('dialog').getByRole('alert')).toContainText('This feed was removed')
+  await button(page, 'Cancel').click()
+  await expect(problem).toContainText('fft no longer checks this one')
+})
+
+test('Show ignores a feed removed after the refresh', async ({ page }) => {
+  const { library, stories } = await open(page, [journal, { ...journal, id: 2, title: 'Other' }], {
+    'POST feeds/1/refresh': () => {
+      stories.set(1, 2)
+      return { feed_id: 1, added: 1, error: null, retry_at: null }
+    },
+    'DELETE feeds/1': () => { library.feeds = library.feeds.slice(1) },
+  }, '/#feed-1/starred')
+  await act(page, 'Journal', 'Refresh')
+  await expect(button(page, 'Show')).toBeVisible()
+  await act(page, 'Journal', 'Remove…')
+  await button(page, 'Remove').click()
+  await expect(page.getByRole('alertdialog')).toHaveCount(0)
+  await button(page, 'Show').click()
+  await expect(page.getByText('Other story 20')).toBeVisible()
+  await expect(page).toHaveURL(/#library\/unread$/)
 })
