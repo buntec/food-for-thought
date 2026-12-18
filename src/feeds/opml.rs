@@ -203,7 +203,8 @@ fn parse(xml: &str) -> Result<Plan, ImportError> {
                     .iter()
                     .filter(|&&b| b == b'\n')
                     .count(),
-                reason: cause.to_string(),
+                // Mismatched element names come directly from the input.
+                reason: cause.to_string().escape_debug().to_string(),
             })?;
         match event {
             Event::Start(start) => {
@@ -229,7 +230,12 @@ fn parse(xml: &str) -> Result<Plan, ImportError> {
                     let invalid = |reason| Invalid {
                         outline: number,
                         line,
-                        title: outline.title.clone(),
+                        // Readers sometimes copy the rejected URL into the title.
+                        title: outline
+                            .title
+                            .as_ref()
+                            .filter(|s| !(s.contains("://") && s.contains('@')))
+                            .cloned(),
                         reason,
                     };
                     let Some(url) = outline.url.as_deref().filter(|s| !s.is_empty()) else {

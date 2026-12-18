@@ -896,3 +896,27 @@ fn import_reports_the_line_and_cause_of_structural_errors() {
         "[]"
     );
 }
+
+#[test]
+fn import_diagnostics_do_not_echo_credentials_or_terminal_escapes() {
+    let tmp = tempdir().unwrap();
+    let file = tmp.path().join("diagnostics.opml");
+    fs::write(&file, r#"<opml><body>
+      <outline text="https://reader:secret@private.example/" xmlUrl="https://reader:secret@private.example/"/>
+      <outline title="Private news" xmlUrl="feed://reader:secret@private.example/"/>
+    </body></opml>"#).unwrap();
+    for json in [false, true] {
+        let mut command = fft(tmp.path());
+        command.arg("import").arg(&file);
+        if json {
+            command.arg("--json");
+        }
+        let output = success(&mut command);
+        assert!(!output.contains("secret"));
+        assert!(output.contains("Private news"));
+    }
+    fs::write(&file, "<opml><body></bad\x1b[31m></opml>").unwrap();
+    let result = fft(tmp.path()).arg("import").arg(file).output().unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    assert!(!result.stderr.contains(&0x1b));
+}
