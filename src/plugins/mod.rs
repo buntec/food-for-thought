@@ -1,0 +1,134 @@
+//! File-backed Luau plugins. Each evaluation reads a fresh source snapshot.
+mod manifest;
+mod vm;
+mod worker;
+pub use manifest::Manifest;
+pub use worker::run_worker;
+
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+
+// The Luau compiler allocates outside the VM heap.
+const SOURCE_LIMIT: u64 = 256 * 1024;
+
+fn read_source(path: &Path) -> io::Result<String> {
+    if !path.symlink_metadata()?.is_file() {
+        return Err(io::Error::other("expected a regular plugin file"));
+    }
+    let mut source = String::new();
+    File::open(path)?
+        .take(SOURCE_LIMIT + 1)
+        .read_to_string(&mut source)?;
+    if source.len() as u64 > SOURCE_LIMIT {
+        return Err(io::Error::other("plugin source exceeds 256 KiB"));
+    }
+    Ok(source)
+}
+
+fn files(directory: &Path) -> io::Result<Vec<PathBuf>> {
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut paths = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        if path.extension().is_some_and(|ext| ext == "lua") && entry.file_type()?.is_file() {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+    Ok(paths)
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+pub enum Hook {
+    Fetch,
+    Transform,
+}
+
+impl Hook {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Fetch => "fetch",
+            Self::Transform => "transform",
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{}:{detail}",path.display())]
+pub struct PluginError {
+    pub path: PathBuf,
+    detail: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Plugins {
+    directory: PathBuf,
+    executable: PathBuf,
+}
+
+impl Plugins {
+    /// Pass the path of the fft binary (std::env::current_exe in fft).
+    pub fn new(config_dir: &Path, executable: PathBuf) -> Self {
+        Self {
+            directory: config_dir.join("plugins"),
+            executable,
+        }
+    }
+
+    /// Missing directories are empty. A broken plugin has its own result.
+    pub async fn discover(&self) -> io::Result<Vec<Result<Manifest, PluginError>>> {
+        let directory = self.directory.clone();
+        let paths = tokio::task::spawn_blocking(move || files(&directory)).await??;
+        let mut results = Vec::new();
+        for path in paths {
+            results.push(self.evaluate(path, None).await);
+        }
+        Ok(results)
+    }
+
+    /// Check the declaration without calling a hook.
+    pub async fn load(&self, name: &str) -> Result<Manifest, PluginError> {
+        self.evaluate(self.path(name)?, None).await
+    }
+
+    /// Exercise a hook with empty inputs. The host API will supply real inputs.
+    pub async fn test_hook(&self, name: &str, hook: Hook) -> Result<Manifest, PluginError> {
+        self.evaluate(self.path(name)?, Some(hook)).await
+    }
+
+    fn path(&self, name: &str) -> Result<PathBuf, PluginError> {
+        if !manifest::valid_name(name) {
+            return Err(PluginError {
+                path: self.directory.clone(),
+                detail: "1: invalid plugin name".into(),
+            });
+        }
+        Ok(self.directory.join(format!("{name}.lua")))
+    }
+
+    async fn evaluate(&self, path: PathBuf, hook: Option<Hook>) -> Result<Manifest, PluginError> {
+        let error = |detail| PluginError {
+            path: path.clone(),
+            detail,
+        };
+        let name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| manifest::valid_name(s))
+            .ok_or_else(|| error("1: invalid plugin filename".into()))?;
+        let file = path.clone();
+        let source = tokio::task::spawn_blocking(move || read_source(&file))
+            .await
+            .map_err(|e| error(format!("1: {e}")))?
+            .map_err(|e| error(format!("1: {e}")))?;
+        worker::evaluate(&self.executable, name, source.as_bytes(), hook)
+            .await
+            .map_err(error)
+    }
+}

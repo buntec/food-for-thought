@@ -108,5 +108,6 @@ pub fn init_server_logging(
 
 pub mod feeds;
 pub mod http;
+pub mod plugins;
 pub mod server;
 pub mod storage;
