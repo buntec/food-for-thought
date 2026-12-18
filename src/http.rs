@@ -1,0 +1,242 @@
+//! Shared, bounded HTTP transport for source adapters.
+use reqwest::{
+    Client, StatusCode, Url,
+    header::{HeaderMap, LOCATION},
+};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, Weak},
+    time::Duration,
+};
+use tokio::sync::Semaphore;
+
+const MAX_REDIRECTS: usize = 10;
+const PER_HOST: usize = 4;
+
+#[derive(Clone)]
+pub struct HttpClient {
+    client: Client,
+    hosts: Arc<Mutex<HashMap<String, Weak<Semaphore>>>>,
+    timeout: Duration,
+    max_bytes: usize,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum HttpError {
+    #[error("invalid HTTP URL")]
+    InvalidUrl,
+    #[error("invalid or excessive redirects")]
+    Redirect,
+    #[error("HTTP request timed out")]
+    Timeout,
+    #[error("response exceeds size limit")]
+    TooLarge,
+    #[error("HTTP request failed: {0}")]
+    Request(#[source] reqwest::Error),
+}
+
+impl From<reqwest::Error> for HttpError {
+    fn from(error: reqwest::Error) -> Self {
+        if error.is_timeout() {
+            Self::Timeout
+        } else {
+            Self::Request(error.without_url())
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Response {
+    pub url: Url,
+    pub permanent_url: Option<Url>,
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    /// Decoded body for successful responses only.
+    pub body: Vec<u8>,
+}
+
+impl HttpClient {
+    pub fn new() -> Result<Self, HttpError> {
+        let client = Client::builder()
+            .user_agent(concat!(
+                "fft/",
+                env!("CARGO_PKG_VERSION"),
+                " (food-for-thought feed reader)"
+            ))
+            .connect_timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        Ok(Self {
+            client,
+            hosts: Default::default(),
+            timeout: Duration::from_secs(30),
+            max_bytes: 8 * 1024 * 1024,
+        })
+    }
+
+    fn limit(&self, host: &str) -> Arc<Semaphore> {
+        let mut hosts = self.hosts.lock().unwrap();
+        if let Some(limit) = hosts.get(host).and_then(Weak::upgrade) {
+            return limit;
+        }
+        hosts.retain(|_, limit| limit.strong_count() > 0);
+        let limit = Arc::new(Semaphore::new(PER_HOST));
+        hosts.insert(host.to_owned(), Arc::downgrade(&limit));
+        limit
+    }
+
+    /// Extra headers apply only to the specified resource, even across redirects.
+    pub async fn get(
+        &self,
+        url: &str,
+        scoped: Option<(&Url, HeaderMap)>,
+    ) -> Result<Response, HttpError> {
+        tokio::time::timeout(self.timeout, self.follow(url, scoped))
+            .await
+            .map_err(|_| HttpError::Timeout)?
+    }
+
+    async fn follow(
+        &self,
+        url: &str,
+        scoped: Option<(&Url, HeaderMap)>,
+    ) -> Result<Response, HttpError> {
+        let mut url = Url::parse(url).map_err(|_| HttpError::InvalidUrl)?;
+        let mut permanent_url = None;
+        let mut permanent = true;
+        for _ in 0..=MAX_REDIRECTS {
+            url.set_fragment(None);
+            if !matches!(url.scheme(), "http" | "https")
+                || !url.username().is_empty()
+                || url.password().is_some()
+            {
+                return Err(HttpError::InvalidUrl);
+            }
+            let limit = self.limit(url.host_str().ok_or(HttpError::InvalidUrl)?);
+            let _permit = limit.acquire().await.expect("host semaphore never closed");
+            let mut request = self.client.get(url.clone());
+            if let Some((target, headers)) = &scoped
+                && *target == &url
+            {
+                request = request.headers(headers.clone());
+            }
+            let mut response = request.send().await?;
+            let status = response.status();
+            let headers = response.headers();
+            if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
+                let location = headers
+                    .get(LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .ok_or(HttpError::Redirect)?;
+                url = url.join(location).map_err(|_| HttpError::Redirect)?;
+                url.set_fragment(None);
+                // A permanent move after a temporary detour only moves the detour.
+                permanent &= matches!(status.as_u16(), 301 | 308);
+                if permanent {
+                    permanent_url = Some(url.clone());
+                }
+                continue;
+            }
+            let headers = headers.clone();
+            let mut body = Vec::new();
+            if status.is_success() {
+                if response
+                    .content_length()
+                    .is_some_and(|n| n > self.max_bytes as u64)
+                {
+                    return Err(HttpError::TooLarge);
+                }
+                while let Some(chunk) = response.chunk().await? {
+                    if chunk.len() > self.max_bytes - body.len() {
+                        return Err(HttpError::TooLarge);
+                    }
+                    body.extend_from_slice(&chunk);
+                }
+            }
+            return Ok(Response {
+                url,
+                permanent_url,
+                status,
+                headers,
+                body,
+            });
+        }
+        Err(HttpError::Redirect)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Router, routing::get};
+    use flate2::{Compression, write::GzEncoder};
+    use std::io::Write;
+
+    async fn serve(router: Router) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn limit_counts_expanded_bytes() {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(&[b'x'; 1024]).unwrap();
+        let gzip = encoder.finish().unwrap();
+        assert!(gzip.len() < 100);
+        let url = serve(Router::new().route(
+            "/",
+            get(|| async { ([("content-encoding", "gzip")], gzip) }),
+        ))
+        .await;
+        let mut client = HttpClient::new().unwrap();
+        assert_eq!(client.get(&url, None).await.unwrap().body, vec![b'x'; 1024]);
+        client.max_bytes = 100;
+        assert!(matches!(
+            client.get(&url, None).await,
+            Err(HttpError::TooLarge)
+        ));
+    }
+
+    #[tokio::test]
+    async fn clones_share_host_budget_and_queue_time_counts_toward_timeout() {
+        let url = serve(Router::new().route("/", get(|| async { "ok" }))).await;
+        let client = HttpClient::new().unwrap();
+        let limit = client.limit("127.0.0.1");
+        let permits = limit.acquire_many(PER_HOST as u32).await.unwrap();
+        let mut clone = client.clone();
+        clone.timeout = Duration::from_millis(50);
+        assert!(matches!(
+            clone.get(&url, None).await,
+            Err(HttpError::Timeout)
+        ));
+        drop(permits);
+        assert_eq!(client.get(&url, None).await.unwrap().body, b"ok");
+    }
+
+    #[tokio::test]
+    async fn bounds_redirect_loops_and_slow_servers() {
+        let url = serve(
+            Router::new()
+                .route(
+                    "/loop",
+                    get(|| async { (StatusCode::FOUND, [("location", "/loop")]) }),
+                )
+                .route("/", get(|| async { std::future::pending::<()>().await })),
+        )
+        .await;
+        let mut client = HttpClient::new().unwrap();
+        assert!(matches!(
+            client.get(&format!("{url}/loop"), None).await,
+            Err(HttpError::Redirect)
+        ));
+        client.timeout = Duration::from_millis(50);
+        assert!(matches!(
+            client.get(&url, None).await,
+            Err(HttpError::Timeout)
+        ));
+    }
+}

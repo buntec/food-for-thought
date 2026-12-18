@@ -1,4 +1,6 @@
 //! Feed ingestion. All dates are Unix seconds.
+mod builtin;
+pub use builtin::{FeedSource, FetchError, TemporaryError};
 mod identity;
 #[cfg(test)]
 mod tests;
