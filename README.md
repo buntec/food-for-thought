@@ -51,7 +51,7 @@ For multiple listeners, add one `[[listeners]]` table per socket as shown in
 [config.example.toml](config.example.toml). This replaces the default listener and disables
 `--port`. Use an IP and port for `bind`. The default allowed origin is the bound HTTP address
 (also localhost on loopback). Set `origin` to the exact browser origin, including scheme and any
-nonstandard port, without a trailing slash, for a hostname, wildcard bind or reverse proxy.
+nonstandard port, without a trailing slash, for a hostname, wildcard bind, scoped IPv6 address or reverse proxy.
 Preserve the original Host and Origin headers. Requests other than GET and HEAD require Origin.
 Links from other sites can open the reader in a top-level tab. Cross-site API requests,
 embedded frames and background fetches are denied. Set `log_level = "debug"` to see

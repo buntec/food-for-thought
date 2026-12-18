@@ -53,7 +53,7 @@ pub async fn serve(listeners: Vec<Listener>, storage: Storage) -> Result<(), Ser
                     source,
                 })?;
         let address = listener.local_addr().map_err(ServerError::Address)?;
-        let policy = config.policy(address, &storage.data_dir);
+        let policy = config.policy(address, &storage.data_dir)?;
         let app = router()
             .layer(Extension(storage.clone()))
             .layer(axum::middleware::from_fn_with_state(policy, access::guard));

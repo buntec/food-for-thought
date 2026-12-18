@@ -112,6 +112,12 @@ impl Listener {
         } else if self.identity.is_some() {
             return Err(self.invalid("identity requires proxy authentication"));
         }
+        self.origins().map(|_| ())
+    }
+
+    // Validate the configured bind up front, then derive the actual origin
+    // again after binding (port zero is replaced by the OS).
+    fn origins(&self) -> Result<Vec<String>, crate::ConfigError> {
         if let Some(origin) = &self.origin {
             if !reqwest::Url::parse(origin).is_ok_and(|u| {
                 matches!(u.scheme(), "http" | "https")
@@ -121,10 +127,22 @@ impl Listener {
                     "expected a canonical http or https origin without a trailing slash",
                 ));
             }
-        } else if self.bind.ip().is_unspecified() {
+            return Ok(vec![origin.clone()]);
+        }
+        if self.bind.ip().is_unspecified() {
             return Err(self.invalid("wildcard bind requires an explicit origin"));
         }
-        Ok(())
+        let mut urls = vec![format!("http://{}", self.bind)];
+        if self.bind.ip().is_loopback() {
+            urls.push(format!("http://localhost:{}", self.bind.port()));
+        }
+        urls.into_iter()
+            .map(|url| {
+                reqwest::Url::parse(&url)
+                    .map(|url| url.origin().ascii_serialization())
+                    .map_err(|_| self.invalid("bind address requires an explicit origin"))
+            })
+            .collect()
     }
 
     pub(super) fn check_password(&self, dir: &Path) -> Result<(), ServerError> {
@@ -158,32 +176,21 @@ impl Listener {
         Ok(())
     }
 
-    pub(super) fn policy(mut self, address: SocketAddr, dir: &Path) -> Arc<Policy> {
+    pub(super) fn policy(
+        mut self,
+        address: SocketAddr,
+        dir: &Path,
+    ) -> Result<Arc<Policy>, crate::ConfigError> {
         self.bind = address;
-        let origins = if let Some(origin) = self.origin.take() {
-            vec![origin]
-        } else {
-            let mut urls = vec![format!("http://{address}")];
-            if address.ip().is_loopback() {
-                urls.push(format!("http://localhost:{}", address.port()))
-            }
-            urls.into_iter()
-                .map(|url| {
-                    reqwest::Url::parse(&url)
-                        .unwrap()
-                        .origin()
-                        .ascii_serialization()
-                })
-                .collect()
-        };
-        Arc::new(Policy {
+        let origins = self.origins()?;
+        Ok(Arc::new(Policy {
             config: self,
             origins,
             path: dir.join(FILE),
             attempts: Attempts::default(),
             sessions: Mutex::default(),
             cookie: format!("fft_session_{}", address.port()),
-        })
+        }))
     }
 }
 
@@ -417,8 +424,25 @@ mod tests {
     use axum::body::Body;
 
     #[test]
+    fn scoped_ipv6_needs_a_browser_origin() {
+        let mut listener: Listener =
+            toml::from_str("bind='[fe80::1%3]:8080'\nauth='password'").unwrap();
+        assert!(
+            listener
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("explicit origin")
+        );
+        listener.origin = Some("https://reader.example".into());
+        listener.validate().unwrap();
+    }
+
+    #[test]
     fn origin_must_match_the_actual_host_and_port() {
-        let policy = Listener::local(3000).policy(([127, 0, 0, 1], 3000).into(), Path::new("."));
+        let policy = Listener::local(3000)
+            .policy(([127, 0, 0, 1], 3000).into(), Path::new("."))
+            .unwrap();
         for (host, origin, allowed) in [
             ("localhost:3000", "http://localhost:3000", true),
             ("127.0.0.1:3000", "http://127.0.0.1:3000", true),
@@ -452,7 +476,9 @@ mod tests {
     async fn expired_cookie_cannot_be_replayed() {
         let dir = tempfile::tempdir().unwrap();
         let config: Listener = toml::from_str("bind='127.0.0.1:3000'\nauth='password'").unwrap();
-        let policy = config.policy(([127, 0, 0, 1], 3000).into(), dir.path());
+        let policy = config
+            .policy(([127, 0, 0, 1], 3000).into(), dir.path())
+            .unwrap();
         fs::write(&policy.path, "current").unwrap();
         policy.sessions.lock().unwrap().insert(
             "token".into(),
@@ -493,7 +519,9 @@ mod tests {
     async fn password_shell_accepts_links_but_protects_api_and_subresources() {
         use tower::ServiceExt;
         let config: Listener = toml::from_str("bind='127.0.0.1:3000'\nauth='password'").unwrap();
-        let policy = config.policy(([127, 0, 0, 1], 3000).into(), Path::new("."));
+        let policy = config
+            .policy(([127, 0, 0, 1], 3000).into(), Path::new("."))
+            .unwrap();
         let app = super::super::router().layer(axum::middleware::from_fn_with_state(policy, guard));
         for (path, site, mode, dest, expected) in [
             ("/", "cross-site", "navigate", "document", 200),
