@@ -513,3 +513,29 @@ async fn stable_id_disambiguates_its_neighbor_with_changing_ids() {
         );
     }
 }
+
+#[tokio::test]
+async fn unchanged_refresh_leaves_aliases_untouched() {
+    let (_dir, db, id) = setup().await;
+    let entry = item("stable", "same");
+    fetch(&db, id, vec![entry.clone()]).await;
+    db.write(|db| {
+        db.execute_batch(
+            "CREATE TRIGGER no_alias_write BEFORE UPDATE ON entry_keys
+        BEGIN SELECT raise(ABORT,'unchanged alias'); END",
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(fetch(&db, id, vec![entry]).await, 0);
+}
+
+#[tokio::test]
+async fn revisiting_an_old_alias_refreshes_its_eviction_order() {
+    let (_dir, db, id) = setup().await;
+    for guid in ["a", "b", "c", "d", "a", "e"] {
+        fetch(&db, id, vec![item(guid, "home")]).await;
+    }
+    assert_eq!(fetch(&db, id, vec![item("a", "moved")]).await, 0);
+    assert_eq!(fetch(&db, id, vec![item("b", "elsewhere")]).await, 1);
+}

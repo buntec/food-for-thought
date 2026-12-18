@@ -151,16 +151,31 @@ fn remember(tx: &Transaction<'_>, feed: i64, key: i64, keys: &Keys) -> Result<()
         WHERE id=?3 AND (title_date,body) IS NOT (?1,?2)",
     )?
     .execute(params![keys.title_date, keys.body, key])?;
-    for alias in keys.id.iter().chain([&keys.fallback]) {
-        tx.prepare_cached(
-            "INSERT INTO entry_keys(feed_id,key,entry_id,seen)
-            VALUES(?1,?2,?3,(SELECT coalesce(max(seen),0)+1 FROM entry_keys WHERE entry_id=?3))
-            ON CONFLICT DO UPDATE SET seen=excluded.seen",
-        )?
-        .execute(params![feed, alias, key])?;
-    }
-    // Bound both kinds of alias independently, even for tombstones.
-    for pattern in ["id:*", "url:*", "hash:*"] {
+    let fallback_kind = if keys.fallback.starts_with("url:") {
+        "url:*"
+    } else {
+        "hash:*"
+    };
+    let aliases = keys
+        .id
+        .iter()
+        .map(|id| (id, "id:*"))
+        .chain([(&keys.fallback, fallback_kind)]);
+    for (alias, pattern) in aliases {
+        // Each kind has its own recency order. Seeing the newest key
+        // again changes neither that order nor the eviction decision.
+        let changed = tx
+            .prepare_cached(
+                "INSERT INTO entry_keys(feed_id,key,entry_id,seen)
+            VALUES(?1,?2,?3,(SELECT coalesce(max(seen),0)+1 FROM entry_keys
+                             WHERE entry_id=?3 AND key GLOB ?4))
+            ON CONFLICT DO UPDATE SET seen=excluded.seen
+            WHERE seen=0 OR seen < excluded.seen-1",
+            )?
+            .execute(params![feed, alias, key, pattern])?;
+        if changed == 0 {
+            continue;
+        }
         tx.prepare_cached(
             "DELETE FROM entry_keys WHERE entry_id=?1 AND key IN (
             SELECT key FROM entry_keys WHERE entry_id=?1 AND key GLOB ?2
