@@ -1,0 +1,80 @@
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use tempfile::tempdir;
+
+fn fft(root: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fft"));
+    cmd.env("FFT_CONFIG_DIR", root.join("config"))
+        .env("FFT_DATA_DIR", root.join("data"));
+    cmd
+}
+
+fn success(cmd: &mut Command) -> String {
+    let output = cmd.output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn help_and_version_skip_configuration() {
+    let tmp = tempdir().unwrap();
+    fs::create_dir(tmp.path().join("config")).unwrap();
+    fs::write(tmp.path().join("config/config.toml"), "invalid").unwrap();
+    let help = success(fft(tmp.path()).arg("--help"));
+    assert!(help.contains("config") && help.contains("--data-dir"));
+    assert_eq!(
+        success(fft(tmp.path()).arg("--version")).trim(),
+        concat!("fft ", env!("CARGO_PKG_VERSION"))
+    );
+}
+
+#[test]
+fn environment_overrides_are_read_only_and_missing_config_uses_defaults() {
+    let tmp = tempdir().unwrap();
+    let output = success(fft(tmp.path()).arg("config"));
+    assert!(output.contains(&tmp.path().join("config/config.toml").display().to_string()));
+    assert!(output.contains(&tmp.path().join("data").display().to_string()));
+    assert!(output.contains("Log level: info"));
+    assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn flags_override_environment_on_either_side_of_subcommand() {
+    let tmp = tempdir().unwrap();
+    fs::write(tmp.path().join("config.toml"), "log_level = 'debug'").unwrap();
+    let data = tmp.path().join("other");
+    let output = success(
+        fft(tmp.path())
+            .arg("--config-dir")
+            .arg(tmp.path())
+            .args(["config", "--data-dir"])
+            .arg(&data),
+    );
+    assert!(output.contains("Log level: debug"));
+    assert!(output.contains(&data.display().to_string()));
+}
+
+#[test]
+fn bad_config_reports_path_and_fails() {
+    let tmp = tempdir().unwrap();
+    fs::create_dir(tmp.path().join("config")).unwrap();
+    let file = tmp.path().join("config/config.toml");
+    for input in ["log_level = 'invalid'", "typo = true", "log_level ="] {
+        fs::write(&file, input).unwrap();
+        let output = fft(tmp.path()).arg("config").output().unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.starts_with("fft: invalid configuration"));
+        assert!(error.contains(&file.display().to_string()));
+    }
+}
+
+#[test]
+fn example_matches_defaults() {
+    let example: fft_core::Config = toml::from_str(include_str!("../config.example.toml")).unwrap();
+    assert_eq!(example.log_level, fft_core::Config::default().log_level);
+}

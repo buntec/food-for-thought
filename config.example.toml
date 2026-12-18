@@ -1,0 +1,5 @@
+# Copy to config.toml in the directory shown by fft config.
+# Omitted settings use the defaults shown here.
+
+# Maximum server log verbosity (off, error, warn, info, debug, trace).
+log_level = "info"
