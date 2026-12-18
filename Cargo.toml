@@ -44,3 +44,4 @@ tracing-subscriber = { version = "0.3", features = ["json"] }
 flate2 = "1"
 tokio = { version = "1", features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
+ts-rs = { version = "12", features = ["no-serde-warnings"] }

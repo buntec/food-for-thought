@@ -10,7 +10,7 @@ Every food-for-thought epic holds a copy of this file. Epic E26 commits it to th
 ## Frontend
 - [Astryx](https://github.com/meta/astryx) for components, layout and theming, starting from its neutral theme. No other component library, Tailwind or hand-written stylesheets. `frontend/AGENTS.md` has the working rules.
 - All `@astryxdesign/*` packages stay on the same exact version.
-- TanStack Query for server state, with API types generated from the Rust code.
+- TanStack Query for server state, with [Reader API](api.md) types generated from Rust using ts-rs and checked by the test suite.
 - The app's own files, fonts and icons included, never load from other servers. Only feed content may, such as images in articles.
 
 ## Backend
@@ -29,9 +29,9 @@ Every food-for-thought epic holds a copy of this file. Epic E26 commits it to th
   - `feed_urls`: former URLs after permanent redirects, scoped to the subscription and removed on unsubscribe
   - `entry_identities` and `entry_keys` map publisher IDs and fallback keys to stable integers within a feed
   - `entries`: identity, feed, URL, title, author, dates, original content
-  - `entry_state`: read, starred, timestamps. Separate, so that feed updates never touch it
+  - `entry_state`: immutable feed ID for filtered indexes, read and starred timestamps. Separate, so that feed updates never touch it
   - `folders`, `tags`, `entry_tags`, `plugin_kv`, `entries_fts`
-- Entries have stable integer IDs, which keeps a Google Reader-compatible API possible later.
+- Entries have stable integer IDs, which keeps a Google Reader-compatible API possible later. Reader pages and mark-read operations use the maximum arrival ID from the initial list as an inclusive cutoff.
 - Store original HTML and sanitize it when serving, so sanitizer fixes apply to old entries.
 - Deleting an entry keeps its identity and keys as a tombstone so refresh cannot bring it back as unread. Starred entries never expire.
 - Images are not stored in the database.
