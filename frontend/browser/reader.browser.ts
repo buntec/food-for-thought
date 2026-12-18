@@ -28,6 +28,15 @@ test.beforeEach(async ({ page }) => {
         json = { updated: 1 }
         break
       }
+      case '/api/entries/lookup': {
+        const { ids } = req.postDataJSON()
+        json = entries.filter(e => ids.includes(e.id))
+        break
+      }
+      // One stream, with no reconnect during the test.
+      case '/api/events':
+        await route.fulfill({ contentType: 'text/event-stream', body: 'retry: 600000\ndata: {"type":"reload"}\n\n' })
+        return
       case '/api/entries/mark-read':
         entries.forEach(e => { e.read = true })
         json = { updated: unread }

@@ -5,6 +5,8 @@ import { useVirtualizer, type VirtualItem } from '@tanstack/react-virtual'
 import { AppShell } from '@astryxdesign/core/AppShell'
 import { SideNav, SideNavItem } from '@astryxdesign/core/SideNav'
 import { HStack, Layout, LayoutContent, LayoutHeader, LayoutPanel, VStack } from '@astryxdesign/core/Layout'
+import { Spinner } from '@astryxdesign/core/Spinner'
+import { StatusDot } from '@astryxdesign/core/StatusDot'
 import { Badge } from '@astryxdesign/core/Badge'
 import { Button } from '@astryxdesign/core/Button'
 import { EmptyState } from '@astryxdesign/core/EmptyState'
@@ -13,7 +15,8 @@ import { TabList, Tab } from '@astryxdesign/core/TabList'
 import { Heading, Text } from '@astryxdesign/core/Text'
 import type { Entry, Feed, Folder } from './api.generated'
 import { Article, date } from './Article'
-import { api, useEntries, useReading } from './reading'
+import { useLive } from './live'
+import { api, useArrivals, useEntries, useReading } from './reading'
 
 function subscribe(update: () => void) {
   window.addEventListener('hashchange', update)
@@ -30,10 +33,11 @@ function total(feeds: Feed[]) {
 
 type Positions = Map<string, { offset: number, measurements: VirtualItem[] }>
 
-function Rows({ entries, names, selected, url, more, load, positions, status }: {
+function Rows({ entries, names, selected, url, more, load, positions, status, snapshot, shown }: {
   positions: Positions, status: React.ReactNode,
   entries: Entry[], names: Map<number, string>, selected: number, url: string,
   more: boolean, load: () => void,
+  snapshot: number, shown: boolean,
 }) {
   const [saved] = useState(() => positions.get(url))
   const ref = useRef<HTMLDivElement>(null)
@@ -43,6 +47,18 @@ function Rows({ entries, names, selected, url, more, load, positions, status }: 
     initialOffset: saved?.offset, initialMeasurementsCache: saved?.measurements,
     count: entries.length, getScrollElement: () => ref.current,
     getItemKey, estimateSize: () => 60, useAnimationFrameWithResizeObserver: true, overscan: 8,
+    // Keep the first visible row in place when rows above it come or go.
+    // The negative threshold turns off following the end of the list.
+    anchorTo: 'end', scrollEndThreshold: -1,
+  })
+  // A fresh queue starts at its newest entry if the reader asked for it or
+  // was at the top already.
+  const seen = useRef({ snapshot, top: !saved?.offset })
+  useLayoutEffect(() => {
+    const previous = seen.current
+    const toTop = previous.snapshot !== snapshot && (shown || previous.top)
+    if (toTop) rows.scrollToOffset(0)
+    seen.current = { snapshot, top: toTop || !rows.scrollOffset }
   })
   useLayoutEffect(() => {
     return () => {
@@ -76,7 +92,7 @@ function Rows({ entries, names, selected, url, more, load, positions, status }: 
   </LayoutContent>
 }
 
-export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
+export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => void, onExpired: () => void }) {
   const [positions] = useState<Positions>(() => new Map())
   const hash = useSyncExternalStore(subscribe, () => location.hash)
   const [, scope = 'library', filter = 'unread', id] =
@@ -88,14 +104,23 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
     ...(scope.startsWith('folder-') && { folder_id: scopeId }),
     ...(filter === 'starred' && { starred: true }),
   }
-  const pages = useEntries({ ...constraints, ...(filter === 'unread' && { unread: true }) })
+  const list = { ...constraints, ...(filter === 'unread' && { unread: true }) }
+  const pages = useEntries(list)
+  const first = pages.data?.pages[0]
+  const [shown, setShown] = useState<number>()
+  const arrivals = useArrivals(list, first?.snapshot, setShown)
+  const live = useLive(onExpired)
   const subscriptions = useQuery({ queryKey: ['feeds'], queryFn: ({ signal }) => api<Feed[]>('feeds', { signal }) })
   const folders = useQuery({ queryKey: ['folders'], queryFn: () => api<Folder[]>('folders') })
   const reading = useReading()
   const feeds = reading.feeds(subscriptions.data ?? [])
   const names = new Map(feeds.map(feed => [feed.id, name(feed)]))
   const loaded = pages.data?.pages.flatMap(page => page.entries.map(reading.project)) ?? []
-  const entries = filter === 'starred' ? loaded.filter(entry => entry.starred) : loaded
+  // Rows stay loaded when another tab unstars them or moves their feed.
+  const folder = new Map(feeds.map(feed => [feed.id, feed.folder_id]))
+  const entries = loaded.filter(entry => (filter !== 'starred' || entry.starred)
+    && (!constraints.folder_id || !folder.has(entry.feed_id)
+      || folder.get(entry.feed_id) === scopeId))
   // Removing the final visible star can leave only the next page.
   const { hasNextPage, isFetching, isError, fetchNextPage } = pages
   useEffect(() => {
@@ -103,12 +128,15 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
   }, [entries.length, hasNextPage, isFetching, isError, fetchNextPage])
   const title = constraints.feed_id ? names.get(scopeId) : constraints.folder_id
     ? folders.data?.find(folder => folder.id === scopeId)?.name : 'All feeds'
-  function nav(key: string, label: string, count: number, children?: React.ReactNode) {
+  function nav(key: string, label: string, count: number, children?: React.ReactNode, feed?: Feed) {
     return <SideNavItem key={key} label={label} href={'#' + key + '/' + filter}
-      isSelected={scope === key} endContent={<Badge label={count} />}>{children}</SideNavItem>
+      isSelected={scope === key} endContent={<HStack gap={1} vAlign="center">
+        {feed && live.fetching.has(feed.id) && <Spinner size="sm" aria-label="Refreshing" />}
+        {feed?.last_error && <StatusDot variant="error" label="Refresh failed" tooltip={feed.last_error} />}
+        <Badge label={count} />
+      </HStack>}>{children}</SideNavItem>
   }
-  const feedItem = (feed: Feed) => nav('feed-' + feed.id, name(feed), feed.unread)
-  const first = pages.data?.pages[0]
+  const feedItem = (feed: Feed) => nav('feed-' + feed.id, name(feed), feed.unread, undefined, feed)
   const status = pages.isError
     ? <EmptyState title="Couldn’t load entries" actions={
       <Button label="Retry" onClick={() => pages.isFetchNextPageError ? pages.fetchNextPage() : pages.refetch()} />
@@ -120,19 +148,23 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
       <Button variant="ghost" label="Dismiss" onClick={reading.dismiss} />
     </HStack>}
     sideNav={<SideNav header={<Heading level={3}>food-for-thought</Heading>}
-      footer={<Button variant="secondary" label={'Appearance · ' + mode} onClick={cycle} />}>
+      footer={<VStack gap={2}>
+        {!live.connected && <Text color="secondary">Reconnecting…</Text>}
+        <Button variant="secondary" label={'Appearance · ' + mode} onClick={cycle} />
+      </VStack>}>
       {nav('library', 'All feeds', total(feeds))}
-      {subscriptions.isPending || folders.isPending ? <Text>Loading feeds…</Text>
+      {subscriptions.data && folders.data
+        ? <>
+          {folders.data.map(folder => {
+            const group = feeds.filter(feed => feed.folder_id === folder.id)
+            return nav('folder-' + folder.id, folder.name, total(group), group.map(feedItem))
+          })}
+          {feeds.filter(feed => feed.folder_id === null).map(feedItem)}
+          {!feeds.length && <Text>No subscriptions yet.</Text>}
+        </>
         : subscriptions.isError || folders.isError
           ? <Button label="Retry loading feeds" onClick={() => { void subscriptions.refetch(); void folders.refetch() }} />
-          : <>
-            {folders.data.map(folder => {
-              const group = feeds.filter(feed => feed.folder_id === folder.id)
-              return nav('folder-' + folder.id, folder.name, total(group), group.map(feedItem))
-            })}
-            {feeds.filter(feed => feed.folder_id === null).map(feedItem)}
-            {!feeds.length && <Text>No subscriptions yet.</Text>}
-          </>}
+          : <Text>Loading feeds…</Text>}
     </SideNav>}>
     <Layout height="fill" header={<LayoutHeader padding={0} hasDivider>
       <VStack gap={0}>
@@ -142,15 +174,22 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
             isDisabled={!first || reading.marking || !subscriptions.data || (!pages.hasNextPage && !entries.some(e => !e.read))}
             onClick={() => first && reading.mutate({ list: { ...constraints, snapshot: first.snapshot }, feeds, entries })} />
         </HStack>
-        <TabList value={filter} onChange={value => { location.hash = scope + '/' + value }}>
-          <Tab value="unread" label="Unread" />
-          <Tab value="all" label="All" />
-          <Tab value="starred" label="Starred" />
-        </TabList>
+        <HStack gap={2} vAlign="center">
+          <TabList value={filter} onChange={value => { location.hash = scope + '/' + value }}>
+            <Tab value="unread" label="Unread" />
+            <Tab value="all" label="All" />
+            <Tab value="starred" label="Starred" />
+          </TabList>
+          <HStack role="status">
+            {arrivals.label && <Button size="sm" variant="secondary" label={arrivals.label}
+              isLoading={arrivals.isLoading} onClick={arrivals.show} />}
+          </HStack>
+        </HStack>
       </VStack>
     </LayoutHeader>}
-      content={entries.length
+      content={entries.length && first
         ? <Rows key={url} positions={positions} status={status} entries={entries} names={names} url={url} selected={Number(id)}
+          snapshot={first.snapshot} shown={first.snapshot === shown}
           more={pages.hasNextPage && !pages.isFetching && !pages.isError} load={pages.fetchNextPage} />
         : <LayoutContent padding={6}>{status ?? <EmptyState title={
           filter === 'unread' ? 'All caught up' : filter === 'starred' ? 'No starred entries' : 'No entries'

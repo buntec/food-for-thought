@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useInfiniteQuery, useMutation, useMutationState, useQueryClient, type InfiniteData } from '@tanstack/react-query'
+import { useInfiniteQuery, useMutation, useMutationState, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import type { Entry, EntryDetail, EntryPage, EntryQuery, Feed, MarkRead, StateChange, Updated } from './api.generated'
 
 export class RequestError extends Error {
@@ -17,20 +17,53 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json()
 }
 
+export function post(body: unknown): RequestInit {
+  return { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+}
+
+export function entryPage(query: EntryQuery, signal?: AbortSignal) {
+  const params = new URLSearchParams()
+  for (const [key, value] of Object.entries(query)) params.set(key, String(value))
+  return api<EntryPage>('entries?' + params, { signal })
+}
+
 export function useEntries(filter: EntryQuery) {
   return useInfiniteQuery({
     queryKey: ['entries', filter],
     initialPageParam: {} as Pick<EntryQuery, 'before' | 'snapshot'>,
-    queryFn: ({ pageParam, signal }) => {
-      const params = new URLSearchParams()
-      for (const [key, value] of Object.entries({ ...filter, ...pageParam })) {
-        params.set(key, String(value))
-      }
-      return api<EntryPage>('entries?' + params, { signal })
-    },
+    queryFn: ({ pageParam, signal }) => entryPage({ ...filter, ...pageParam }, signal),
     getNextPageParam: ({ next_before, snapshot }) =>
       next_before === null ? undefined : { before: next_before, snapshot },
   })
+}
+
+/** Entries that arrived after the list's snapshot. They stay out of the list
+ * until the reader asks for a fresh one. */
+export function useArrivals(filter: EntryQuery, snapshot: number | undefined, onShow: (snapshot: number) => void) {
+  const client = useQueryClient()
+  const { data } = useQuery({
+    queryKey: ['arrivals', filter, snapshot],
+    enabled: snapshot !== undefined,
+    queryFn: async ({ signal }) => {
+      const { entries, next_before } = await entryPage(filter, signal)
+      const count = entries.filter(entry => entry.id > snapshot!).length
+      return { count, more: count === entries.length && next_before !== null }
+    },
+  })
+  const show = useMutation({
+    mutationFn: (filter: EntryQuery) => entryPage(filter),
+    onSuccess(page, filter) {
+      const queryKey = ['entries', filter]
+      void client.cancelQueries({ queryKey, exact: true })
+      onShow(page.snapshot)
+      client.setQueryData<InfiniteData<EntryPage>>(queryKey, { pages: [page], pageParams: [{}] })
+    },
+  })
+  const count = data?.count ?? 0
+  return {
+    label: count ? `${count}${data?.more ? '+' : ''} new ${count === 1 ? 'entry' : 'entries'}` : null,
+    isLoading: show.isPending, show: () => show.mutate(filter),
+  }
 }
 
 type Change = { entry: Entry, patch: { read: boolean } | { starred: boolean } }
@@ -66,6 +99,9 @@ function counts(feeds: Feed[], change: Change) {
 
 const mutationKey = ['reading']
 
+/** Lets live updates notice that a change was saved while they were loading. */
+export const writes = { committed: 0 }
+
 export function useReading() {
   const client = useQueryClient()
   const [error, setError] = useState(false)
@@ -90,6 +126,7 @@ export function useReading() {
       if (single && !result.updated) throw new Error('Entry no longer exists')
     },
     onSuccess(_, change) {
+      writes.committed++
       // Infinite queries write back all pages captured at fetch start.
       // Cancel before editing the cache. Rows resumes interrupted pagination
       // when fetching stops. Restart initial loads and refetches explicitly.
