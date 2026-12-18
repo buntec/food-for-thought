@@ -50,6 +50,25 @@ test('Back leads from the article to its row and from the list to the previous o
   await expect(page.locator(':focus')).toHaveCount(1)
 })
 
+test('tapping Back twice goes no further than the list', async ({ page }) => {
+  await serve(page)
+  await page.goto('/#library/starred')
+  await page.evaluate(() => { location.hash = 'library/all' })
+  // The second time checks that the way back still works after the first.
+  for (const id of [120, 119]) {
+    await row(page, id).tap()
+    await button(page, 'Back to list').evaluate((el: HTMLElement) => { el.click(); el.click() })
+    await expect(row(page, id)).toBeFocused()
+    await expect(page).toHaveURL(/#library\/all$/)
+  }
+  // Safari focuses the region around a tapped link instead of the link.
+  await row(page, 118).tap()
+  await expect(article(page)).toBeFocused()
+  await page.getByRole('main').focus()
+  await page.goBack()
+  await expect(row(page, 118)).toBeFocused()
+})
+
 test('an article opened from a link leads to its list without leaving the app', async ({ page }) => {
   await serve(page)
   await page.goto('/#library/all/120')

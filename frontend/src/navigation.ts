@@ -30,10 +30,17 @@ window.addEventListener('hashchange', ({ oldURL, newURL }) => {
   if (oldURL && newURL === location.href && !history.state) history.replaceState({ from: new URL(oldURL).hash }, '')
 })
 
+// Going back takes a moment. A second tap meanwhile would leave the list too.
+let isLeaving = false
+window.addEventListener('hashchange', () => { isLeaving = false })
+
 /** Leaves an article for its list, like the browser's Back if that's where it was opened. */
 export function closeArticle() {
+  if (isLeaving) return
   const { url } = parse(location.hash)
   const from: unknown = history.state?.from
-  if (typeof from === 'string' && (!from || isList(from)) && !parse(from).id && parse(from).url === url) history.back()
-  else replace(url)
+  if (typeof from === 'string' && (!from || isList(from)) && !parse(from).id && parse(from).url === url) {
+    isLeaving = true
+    history.back()
+  } else replace(url)
 }
