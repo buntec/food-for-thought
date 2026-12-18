@@ -41,6 +41,11 @@ const safeArea = {
   paddingInlineStart: 'env(safe-area-inset-left, 0px)', paddingInlineEnd: 'env(safe-area-inset-right, 0px)',
 }
 
+/** Whether nothing in particular has the focus. Safari gives it to the region around a tapped link or button. */
+function hasNoFocus() {
+  return !document.activeElement || document.activeElement.matches('body, [role="main"]')
+}
+
 function total(feeds: Feed[]) {
   return feeds.reduce((sum, feed) => sum + feed.unread, 0)
 }
@@ -343,7 +348,7 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
     const previous = before.current
     before.current = { url, cursor, isListed }
     if (isListed || !previous.isListed || previous.url !== url || previous.cursor !== cursor || cursor === undefined) return
-    const lostFocus = !document.activeElement || document.activeElement === document.body
+    const lostFocus = hasNoFocus()
     const tab = tabs.current[filter]
     if (cursor === Number(id)) {
       if (lostFocus) (scroller.current ?? tab)?.focus()
@@ -363,7 +368,7 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
     settled.current = { url, id, isAlone }
     const isSame = previous.url === url && previous.id === id
     if (isSame && previous.isAlone === isAlone) return
-    if (document.activeElement && document.activeElement !== document.body) return
+    if (!hasNoFocus()) return
     if (id) {
       // Resizing removes the list, or the buttons that stood in for it.
       if (isSame) (scroller.current ?? pane.current)?.focus({ preventScroll: true })
@@ -375,6 +380,18 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
     }
   })
   useLayoutEffect(() => keepFocus(), [url, id, isAlone])
+  // A dialog returns the focus to what opened it, which goes away with a removed feed.
+  const leaveDialog = useEffectEvent(() => {
+    if (!hasNoFocus()) return
+    if (navAt === hash) refreshAll.current?.focus()
+    else focusTab()
+  })
+  const isManaging = !!managing
+  const wasManaging = useRef(false)
+  useEffect(() => {
+    if (wasManaging.current && !isManaging) leaveDialog()
+    wasManaging.current = isManaging
+  }, [isManaging])
   function open() {
     const target = cursor ?? entries[0]?.id
     if (target !== undefined) select(target, true)
@@ -616,7 +633,7 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
           filter === 'unread' ? 'All caught up' : filter === 'starred' ? 'No starred entries' : 'No entries'
         } />}</LayoutContent>}
       end={(id || !isAlone) && <LayoutPanel ref={pane} width={isAlone ? '100%' : '58%'} padding={0} hasDivider={!isAlone}
-        isScrollable={false} role="region" label="Reading pane" tabIndex={isAlone ? -1 : undefined}>
+        isScrollable={false} role="region" label="Reading pane" tabIndex={-1}>
         {id ? <Article key={id} id={Number(id)} reading={reading} scroller={scroller} alone={isAlone ? {
           close: closeArticle, step: direction => step(direction, true), waiting: waiting?.direction,
           isFirst: !neighbor(-1), isLast: !neighbor(1),

@@ -6,6 +6,7 @@ const button = (page: Page, name: string) => page.getByRole('button', { name, ex
 const entries = (page: Page) => page.getByRole('region', { name: 'Entries' })
 const row = (page: Page, id: number) => entries(page).locator(`a[href$="/${id}"]`)
 const pane = (page: Page) => page.getByRole('region', { name: 'Reading pane' })
+const article = (page: Page) => page.getByRole('group', { name: 'Article' })
 const scrollTop = (page: Page) => entries(page).evaluate(el => el.parentElement!.scrollTop)
 
 test('Back leads from the article to its row and from the list to the previous one', async ({ page }) => {
@@ -22,7 +23,7 @@ test('Back leads from the article to its row and from the list to the previous o
   await row(page, 94).tap()
   await expect(pane(page).getByText('The end')).toBeAttached()
   await expect(entries(page)).toHaveCount(0)
-  await expect(page.getByRole('group', { name: 'Article' })).toBeFocused()
+  await expect(article(page)).toBeFocused()
   // Reading on adds no history, so that Back needs only one step.
   await button(page, 'Next article').tap()
   await expect(page).toHaveURL(/\/92$/)
@@ -182,7 +183,6 @@ test('controls are large enough for a fingertip', async ({ page }) => {
   }
 })
 
-const article = (page: Page) => page.getByRole('group', { name: 'Article' })
 /** The state changes that the page sends. */
 function changes(page: Page) {
   const sent: unknown[] = []
@@ -271,6 +271,20 @@ for (const [name, id, query] of [['the next page', 71, 'before=71'], ['the list'
     await expect(button(page, 'Retry')).toHaveCount(0)
   })
 }
+
+test('resizing keeps the focus while an article loads', async ({ page }) => {
+  await serve(page)
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/entries/120', async route => { await gate; await route.fallback() })
+  await page.goto('/#library/all')
+  await row(page, 120).tap()
+  await expect(pane(page)).toBeFocused()
+  await page.setViewportSize({ width: 800, height: 1000 })
+  await expect(entries(page)).toBeVisible()
+  release()
+  await expect(article(page)).toBeFocused()
+})
 
 test('dismissing a failed save leaves the focus in the article or on the page', async ({ page }) => {
   await serve(page)

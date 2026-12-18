@@ -259,7 +259,7 @@ export function ManageDialogs({ managing, manage, feeds, refresh, folders, onClo
   // Unlike a form, an explanation follows the feed's current state.
   const explained = form?.action === 'problem' ? feeds.find(feed => feed.id === form.feed.id) : undefined
   return <>
-    <Dialog isOpen={!!form} onOpenChange={open => { if (!open) close() }} 
+    <Dialog isOpen={!!form} onOpenChange={open => { if (!open) close() }}
       purpose={form?.action === 'problem' ? 'info' : 'form'} width={480}>
       {form && <Layout header={<DialogHeader onOpenChange={close}
         title={form.action !== 'problem' ? titles[form.action]

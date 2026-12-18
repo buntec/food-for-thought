@@ -208,8 +208,9 @@ test('edits title, folder and interval', async ({ page }) => {
 })
 
 test('removes a feed only after confirmation', async ({ page }) => {
-  const { library } = await open(page, [journal, { ...journal, id: 4, title: 'Other' }], {
+  const { library } = await open(page, [journal, { ...journal, id: 4, title: 'Other' }, { ...journal, id: 5, title: 'Third' }], {
     'DELETE feeds/1': () => { library.feeds = library.feeds.filter(feed => feed.id !== 1) },
+    'DELETE feeds/5': () => { library.feeds = library.feeds.filter(feed => feed.id !== 5) },
   }, '/#feed-1/all')
   await act(page, 'Journal', 'Remove…')
   const dialog = page.getByRole('alertdialog', { name: 'Remove Journal?' })
@@ -223,6 +224,12 @@ test('removes a feed only after confirmation', async ({ page }) => {
   await expect(page).toHaveURL(/#library\/unread$/)
   await expect(page.getByText('Other story 40')).toBeVisible()
   await expect(page.getByText('Journal')).toHaveCount(0)
+  // The menu that opened the dialog has gone.
+  await expect(page.locator(':focus')).toBeVisible()
+  await act(page, 'Third', 'Remove…')
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click()
+  await expect(page.getByText('Third')).toHaveCount(0)
+  await expect(page.locator(':focus')).toBeVisible()
 })
 
 test('explains a failing feed and lets the user retry, fix or remove it', async ({ page }) => {
