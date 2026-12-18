@@ -177,25 +177,7 @@ fn confirmed(answer: &str) -> bool {
 }
 
 fn parse_url(input: &str) -> Result<Url> {
-    let input = input.trim();
-    let mut url = if input.contains("://") {
-        Url::parse(input)
-    } else {
-        Url::parse(&format!("https://{input}"))
-    }
-    .map_err(|_| CliError::Message("expected a valid HTTP or HTTPS URL".into()))?;
-    if !matches!(url.scheme(), "http" | "https") {
-        return Err(CliError::Message(
-            "only HTTP and HTTPS URLs are supported".into(),
-        ));
-    }
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err(CliError::Message(
-            "embedded credentials are not supported in feed URLs".into(),
-        ));
-    }
-    url.set_fragment(None);
-    Ok(url)
+    FeedConfig::parse_url(input).map_err(|e| CliError::Message(e.to_string()))
 }
 
 fn choice(input: &str, urls: &[String]) -> Option<usize> {
@@ -284,14 +266,9 @@ async fn add(
     let result = candidate
         .result
         .map_err(|e| CliError::Message(format!("{}: {e}", candidate.config.url)))?;
-    let (id, created) = match result {
-        Discovery::Existing {
-            id,
-            permanent: true,
-        } => (db.remember_redirect(id, candidate.config).await?, false),
-        Discovery::Existing { id, .. } => (id, false),
-        Discovery::Fetched(feed) => db.subscribe(candidate.config, *feed).await?,
-    };
+    let (id, created) = db
+        .subscribe_discovered(candidate.config, result, None)
+        .await?;
     added(&db, id, created, json).await
 }
 

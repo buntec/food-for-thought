@@ -1,0 +1,92 @@
+# Reader API
+
+All routes below are relative to `/api`. The [listener rules](architecture.md#access) apply.
+Use JSON for requests with bodies. Timestamps are Unix seconds. Render metadata as text
+and validate link schemes before navigation. No route serves article bodies yet.
+
+The wire types live in [api.generated.ts](../frontend/src/api.generated.ts).
+After changing the Rust structs, run `just api-types` and commit the result.
+The Rust test suite checks the file byte for byte.
+
+## Subscriptions
+
+| Request | Body | Result |
+| --- | --- | --- |
+| GET /feeds | | Feed[] including unread counts and refresh status |
+| GET /folders | | Folder[] including unread counts and empty folders |
+| POST /folders | FolderName | FolderId, reusing an existing trimmed name |
+| PUT /folders/{id} | FolderName | 204 after rename |
+| DELETE /folders/{id} | | 204, moves feeds out of the folder |
+| POST /feeds | AddFeed | Subscription |
+| PUT /feeds/{id} | FeedSettings | 204, supply both custom_title and folder_id. Null clears a field |
+| DELETE /feeds/{id} | | 204, also deletes articles and their state |
+| POST /feeds/{id}/refresh | | RefreshResult |
+| POST /folders/{id}/refresh | | RefreshResult[] |
+| POST /feeds/refresh | | RefreshResult[] |
+
+Use `custom_title ?? title ?? url` for display. Publisher updates preserve custom titles.
+The CLI uses the same preference for list and entry summaries.
+A subscription URL identifies its source. Subscribe separately to change sources.
+
+Submit a feed or site URL. A missing folder returns 404 before discovery.
+Both the CLI and API default bare hosts to HTTPS and remove fragments. A single match subscribes
+immediately with the first articles. An existing subscription returns its ID with
+`created: false` and keeps its current settings. Discovery checks current and former
+subscription URLs before fetching, including on redirects. Existing subscriptions
+remain selectable and use the stored display title. For `kind: "choices"`, show the
+candidates in order, including any errors. No subscription has been created yet.
+POST the chosen URL and desired folder ID to /feeds.
+
+Refresh waits for the scheduler's manual attempt. Inspect each result's error even on
+HTTP 200. A skipped rate-limited feed includes its persisted retry_at deadline.
+Batch refreshes run up to eight jobs at once, subject to the shared four-request
+limit per host. They skip gone feeds and return results in ascending feed ID order.
+A storage failure for one feed produces an internal error for that item and the
+other attempts continue. The request stays open until the batch finishes.
+Disconnecting may cancel outstanding attempts.
+
+## Reading
+
+GET /entries takes EntryQuery parameters. Combine feed_id, folder_id, unread and
+starred by intersection. Omit either boolean to accept both states, or send true
+or false. Limit defaults to 50 and ranges from 1 to 200.
+
+Entries are sorted by descending arrival ID. Keep the first EntryPage's snapshot.
+For subsequent pages send that snapshot, the same filters and the previous
+next_before as before. Stop at null. The snapshot bounds arrivals across the
+whole library, including backdated items. State, deletions and folder membership
+remain live. Start a fresh list to include later arrivals.
+
+PATCH /entries/state takes StateChange with 1–1000 IDs and at least one of read
+or starred. Send a single ID in the array for one article. Omitted flags are
+preserved. One transaction updates the surviving entries and skips missing IDs.
+The updated count includes each distinct existing ID once, even if it already
+had the requested state. An entirely stale selection returns zero.
+
+POST /entries/mark-read takes MarkRead. Pass the original snapshot and repeat
+any feed_id, folder_id and starred constraints in the JSON body. Query parameters
+and explicit null filters are rejected. Omitting those filters marks the
+whole library through that snapshot. The result counts newly read entries.
+
+## Errors
+
+Library errors return ApiError. Choice.error and RefreshResult.error use the
+same object on failure and null on success. Branch on the stable code. Display
+message only as plain text. Its wording can change. For rate_limited, a known
+Retry-After delay appears in retry_after_seconds, rounded up to whole seconds
+and capped at seven days like the scheduler.
+For a refresh skipped because the deadline is still active, use the result's
+retry_at Unix timestamp instead. Storage diagnostics stay in the server log.
+
+Use invalid_request for input
+errors, invalid_url or not_feed to correct a subscription, not_found to reload
+stale data and conflict for duplicate names. Handle listener errors by HTTP
+status before decoding JSON, including 401 for sign-in and 403 for policy denials.
+
+## Query check
+
+Run `cargo test --release --lib reader_plans -- --ignored --nocapture` after
+building the frontend. This generates 300,000 entries in 300 feeds and 30 folders
+and prints SQLite plans and timings. Page timings average 20 SQL executions and
+exclude HTTP and JSON. Folder filters can use a temporary sort across feed IDs.
+The inner limit bounds article lookups to the requested page plus one.

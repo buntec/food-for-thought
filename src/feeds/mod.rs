@@ -1,7 +1,7 @@
 //! Feed ingestion. All dates are Unix seconds.
 pub mod opml;
 mod subscriptions;
-pub use subscriptions::{EntrySummary, FeedSummary};
+pub use subscriptions::{EntrySummary, FeedSummary, FeedUrlError};
 mod discovery;
 pub use discovery::{Candidate, Discovery, DiscoveryError, discover};
 mod builtin;
@@ -247,18 +247,43 @@ impl Storage {
         read: Option<bool>,
         starred: Option<bool>,
     ) -> Result<(), StorageError> {
-        self.write(move |db| {
-            let changed = db.execute("UPDATE entry_state SET
+        if self.set_entries_state(vec![id], read, starred).await? == 0 {
+            return Err(rusqlite::Error::QueryReturnedNoRows.into());
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn set_entries_state(
+        &self,
+        ids: Vec<i64>,
+        read: Option<bool>,
+        starred: Option<bool>,
+    ) -> Result<usize, StorageError> {
+        const UPDATE: &str = "UPDATE entry_state SET
                 read_at=CASE ?1 WHEN 1 THEN coalesce(read_at,unixepoch()) WHEN 0 THEN NULL ELSE read_at END,
                 starred_at=CASE ?2 WHEN 1 THEN coalesce(starred_at,unixepoch()) WHEN 0 THEN NULL ELSE starred_at END
-                WHERE entry_id=?3", params![read,starred,id])?;
-            if changed == 0 {return Err(rusqlite::Error::QueryReturnedNoRows);}
-            Ok(())
-        }).await
+                WHERE entry_id=?3";
+        self.write(move |db| {
+            let tx = db.transaction()?;
+            let mut updated = 0;
+            {
+                let mut stmt = tx.prepare_cached(UPDATE)?;
+                for id in &ids {
+                    updated += stmt.execute(params![read, starred, id])?;
+                }
+            }
+            tx.commit()?;
+            Ok(updated)
+        })
+        .await
     }
 
     #[cfg(test)]
-    async fn store_fetch(&self, id: i64, result: FetchResult) -> Result<usize, StorageError> {
+    pub(crate) async fn store_fetch(
+        &self,
+        id: i64,
+        result: FetchResult,
+    ) -> Result<usize, StorageError> {
         self.write(move |db| {
             let tx = db.transaction()?;
             let now = tx.query_row("SELECT unixepoch()", [], |row| row.get(0))?;

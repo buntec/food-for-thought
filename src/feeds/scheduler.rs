@@ -375,21 +375,29 @@ fn log_job_error(done: Result<Result<(), StorageError>, tokio::task::JoinError>)
     }
 }
 
+const MAX_RETRY_SECONDS: u64 = 7 * 86400;
+
+impl FetchError {
+    /// Bound publisher-supplied delays consistently for API clients and scheduling.
+    pub(crate) fn retry_after_seconds(&self) -> Option<u64> {
+        let Self::RateLimited {
+            retry_after: Some(delay),
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let seconds = delay
+            .as_secs()
+            .saturating_add(u64::from(delay.subsec_nanos() != 0));
+        Some(seconds.min(MAX_RETRY_SECONDS))
+    }
+}
+
 fn retry_after_until(now: i64, error: &FetchError) -> Option<i64> {
-    let FetchError::RateLimited {
-        retry_after: Some(delay),
-        ..
-    } = error
-    else {
-        return None;
-    };
-    // Integer timestamps truncate receipt time. Round conservatively, but
-    // never let a malformed publisher deadline suppress a feed indefinitely.
-    const WEEK: u64 = 7 * 86400;
-    let seconds = delay
-        .as_secs()
-        .saturating_add(1 + u64::from(delay.subsec_nanos() != 0));
-    Some(now.saturating_add(seconds.min(WEEK) as i64))
+    // Integer timestamps truncate receipt time. Allow one extra second.
+    let seconds = (error.retry_after_seconds()? + 1).min(MAX_RETRY_SECONDS);
+    Some(now.saturating_add(seconds as i64))
 }
 
 fn backoff(now: i64, count: i64) -> i64 {
