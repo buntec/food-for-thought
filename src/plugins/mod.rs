@@ -68,6 +68,8 @@ impl Hook {
 #[error("{}:{detail}",path.display())]
 pub struct PluginError {
     pub path: PathBuf,
+    /// Longest publisher delay observed during a failed hook, including caught errors.
+    pub rate_limit: Option<crate::http::RateLimit>,
     detail: String,
 }
 
@@ -137,6 +139,7 @@ impl Plugins {
         if !manifest::valid_name(name) {
             return Err(PluginError {
                 path: self.directory.clone(),
+                rate_limit: None,
                 detail: "1: invalid plugin name".into(),
             });
         }
@@ -151,6 +154,7 @@ impl Plugins {
     ) -> Result<(Manifest, serde_json::Value), PluginError> {
         let error = |detail| PluginError {
             path: path.clone(),
+            rate_limit: None,
             detail,
         };
         let name = path
@@ -163,8 +167,19 @@ impl Plugins {
             .await
             .map_err(|e| error(format!("1: {e}")))?
             .map_err(|e| error(format!("1: {e}")))?;
-        worker::evaluate(&self.executable, name, source.as_bytes(), hook, input)
-            .await
-            .map_err(error)
+        let mut rate_limit = None;
+        worker::evaluate(
+            &self.executable,
+            name,
+            source.as_bytes(),
+            hook,
+            input,
+            &mut rate_limit,
+        )
+        .await
+        .map_err(|detail| PluginError {
+            rate_limit,
+            ..error(detail)
+        })
     }
 }

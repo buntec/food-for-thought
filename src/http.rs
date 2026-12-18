@@ -55,6 +55,53 @@ pub struct Response {
     pub body: Vec<u8>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct RateLimit {
+    pub status: StatusCode,
+    pub retry_after: Option<Duration>,
+}
+
+impl Response {
+    pub(crate) fn rate_limit(&self) -> Option<RateLimit> {
+        let value = self
+            .headers
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok());
+        match (self.status, value) {
+            (StatusCode::TOO_MANY_REQUESTS, _) | (StatusCode::SERVICE_UNAVAILABLE, Some(_)) => {
+                Some(RateLimit {
+                    status: self.status,
+                    retry_after: value.and_then(retry_after),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn charset(&self) -> Option<&'static encoding_rs::Encoding> {
+        let mime = self
+            .headers
+            .get(reqwest::header::CONTENT_TYPE)?
+            .to_str()
+            .ok()?
+            .parse::<mime::Mime>()
+            .ok()?;
+        encoding_rs::Encoding::for_label(mime.get_param(mime::CHARSET)?.as_str().as_bytes())
+    }
+}
+
+fn retry_after(value: &str) -> Option<Duration> {
+    if let Ok(seconds) = value.parse() {
+        return Some(Duration::from_secs(seconds));
+    }
+    Some(
+        httpdate::parse_http_date(value)
+            .ok()?
+            .duration_since(std::time::SystemTime::now())
+            .unwrap_or_default(),
+    )
+}
+
 impl HttpClient {
     pub fn new() -> Result<Self, HttpError> {
         let client = Client::builder()

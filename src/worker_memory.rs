@@ -1,5 +1,5 @@
 //! Bound live Rust allocations in the plugin process, including parser
-//! internals and retained DOMs. Luau separately limits its own heap.
+//! internals, retained DOMs and the Luau heap (also capped at 16 MiB).
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 

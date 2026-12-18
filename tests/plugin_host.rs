@@ -6,7 +6,7 @@ use axum::{
 };
 use fft_core::{
     http::HttpClient,
-    plugins::{Hook, Host, Plugins},
+    plugins::{Hook, Host, PluginError, Plugins},
     storage::Storage,
 };
 use serde_json::{Value, json};
@@ -46,6 +46,10 @@ impl Fixture {
         }
     }
     async fn run(&self, name: &str, code: &str) -> Result<Value, String> {
+        self.invoke(name, code).await.map_err(|e| e.to_string())
+    }
+
+    async fn invoke(&self, name: &str, code: &str) -> Result<Value, PluginError> {
         let path = self.root.path().join(format!("plugins/{name}.lua"));
         fs::write(path,format!("local hosts={{'127.0.0.1'}}\nreturn {{api_version=1,name='{name}',hosts=hosts,fetch=function(ctx)\n{code}\nend}}")).unwrap();
         self.plugins
@@ -57,7 +61,6 @@ impl Fixture {
                 &Value::Null,
             )
             .await
-            .map_err(|e| e.to_string())
     }
 }
 
@@ -171,7 +174,8 @@ assert(ctx.date('1970-01-01T01:00:01+01:00')==1)
 assert(not pcall(ctx.date,'bad'))
 local v=ctx.json.decode('[1,null,{"a":true},[]]')
 assert(v[2]==ctx.json.null)
-local a=ctx.json.decode('[1]')
+local a=table.clone(ctx.json.decode('[1]'))
+assert(ctx.json.encode(a)=='[1]')
 a[1]=nil
 assert(ctx.json.encode(a)=='[]')
 assert(ctx.json.encode(setmetatable({},{}))=='{}')
@@ -188,26 +192,29 @@ return ctx.json.decode(ctx.json.encode(v))
 async fn limits() {
     let f = Fixture::new(
         Router::new()
+            .route("/nodes", get(|| async { "<br>".repeat(40000) }))
+            .route("/small", get(|| async { "<br>".repeat(100) }))
+            .route("/full", get(|| async { "x".repeat(8 * 1024 * 1024) }))
             .route("/large", get(|| async { "x".repeat(8 * 1024 * 1024 + 1) }))
             .route("/page", get(|| async { "x".repeat(6 * 1024 * 1024) })),
     )
     .await;
-    let error = f
-        .run(
-            "site",
-            r#"
-local p=ctx.http.get(ctx.config.url..'/page')
-local docs={}
-for i=1,30 do docs[i]=p:html() end
-"#,
-        )
-        .await
-        .unwrap_err();
-    assert!(
-        error.contains("memory limit") || error.contains("time limit"),
-        "{error}"
-    );
     for (code, expected) in [
+        // The 160 KiB source fits beside seven retained 8 MiB pages. Its
+        // 40,000 DOM nodes push the worker over the remaining 8 MiB.
+        (
+            r#"
+local pages={}
+for i=1,7 do pages[i]=ctx.http.get(ctx.config.url..'/full') end
+local page=ctx.http.get(ctx.config.url..'/nodes')
+page:html()
+"#,
+            "host memory limit",
+        ),
+        (
+            "local p=ctx.http.get(ctx.config.url..'/small') while true do p:html() end",
+            "time limit",
+        ),
         ("ctx.http.get(ctx.config.url..'/large')", "size limit"),
         (
             "local pages={} for i=1,16 do pages[i]=ctx.http.get(ctx.config.url..'/page') end",
@@ -279,4 +286,167 @@ end}"#,
         .await
         .unwrap_err();
     assert!(err.to_string().contains("input size limit"));
+}
+
+#[tokio::test]
+async fn discarded_pages_and_documents_are_collected() {
+    let f = Fixture::new(
+        Router::new()
+            .route("/page", get(|| async { "x".repeat(1024 * 1024) }))
+            // Exercise larger DOMs in optimized builds under the same VM timer.
+            .route(
+                "/article",
+                get(|| async {
+                    "<p><a href='/post'>Hello</a></p>".repeat(if cfg!(debug_assertions) {
+                        50
+                    } else {
+                        1000
+                    })
+                }),
+            ),
+    )
+    .await;
+    f.run(
+        "gc",
+        r#"
+for i=1,100 do ctx.http.get(ctx.config.url.."/page") end
+"#,
+    )
+    .await
+    .unwrap();
+    f.run(
+        "gc",
+        r#"
+local page=ctx.http.get(ctx.config.url.."/article")
+for i=1,100 do local doc=page:html() end
+"#,
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn waiting_requests_leave_execution_slots_free() {
+    use tokio::sync::Semaphore;
+    let started = Arc::new(Semaphore::new(0));
+    let signal = started.clone();
+    let f = Fixture::new(Router::new().route(
+        "/",
+        get(move || {
+            signal.add_permits(1);
+            std::future::pending::<String>()
+        }),
+    ))
+    .await;
+    f.run("quick", "return true").await.unwrap();
+    let slow = async {
+        tokio::join!(
+            f.run("one", "ctx.http.get(ctx.config.url)"),
+            f.run("two", "ctx.http.get(ctx.config.url)"),
+            f.run("three", "ctx.http.get(ctx.config.url)"),
+            f.run("four", "ctx.http.get(ctx.config.url)"),
+        )
+    };
+    let quick = async {
+        let _started = tokio::time::timeout(Duration::from_secs(5), started.acquire_many(4))
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), f.plugins.load("quick"))
+            .await
+            .unwrap()
+            .unwrap();
+    };
+    tokio::select! {
+        _ = slow => panic!("hanging requests ended early"),
+        _ = quick => {}
+    }
+}
+
+#[tokio::test]
+async fn rate_limits_and_string_errors() {
+    let f = Fixture::new(
+        Router::new()
+            .route(
+                "/",
+                get(|| async { (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "42")]) }),
+            )
+            .route(
+                "/busy",
+                get(|| async { (StatusCode::SERVICE_UNAVAILABLE, [("retry-after", "60")]) }),
+            )
+            .route("/plain", get(|| async { StatusCode::TOO_MANY_REQUESTS })),
+    )
+    .await;
+    f.run(
+        "site",
+        r#"
+local ok,e=pcall(ctx.http.get,ctx.config.url)
+assert(not ok and type(e)=="string" and e:find("429") and not e:find("\n"))
+ctx.log(e)
+ctx.log("failed: "..e)
+for _,func in {ctx.date,ctx.json.decode,ctx.kv.get} do
+    local success,msg=pcall(func,"")
+    assert(not success and type(msg)=="string")
+end
+"#,
+    )
+    .await
+    .unwrap();
+    for (code, status, seconds) in [
+        ("ctx.http.get(ctx.config.url)", 429, Some(42)),
+        ("ctx.http.get(ctx.config.url..'/plain')", 429, None),
+        (
+            "pcall(ctx.http.get,ctx.config.url..'/busy') ctx.http.get(ctx.config.url)",
+            503,
+            Some(60),
+        ),
+    ] {
+        let err = f.invoke("site", code).await.unwrap_err();
+        assert!(err.to_string().contains("site.lua:3:"), "{err}");
+        let limit = err.rate_limit.unwrap();
+        assert_eq!(limit.status.as_u16(), status);
+        assert_eq!(limit.retry_after, seconds.map(Duration::from_secs));
+    }
+}
+
+#[tokio::test]
+async fn decoded_pages() {
+    let latin = [("content-type", "text/html; charset=iso-8859-1")];
+    let f = Fixture::new(
+        Router::new()
+            .route(
+                "/latin",
+                get(move || async move { (latin, b" caf\xe9".to_vec()) }),
+            )
+            .route(
+                "/meta",
+                get(|| async { b"<meta charset=windows-1252><p>caf\xe9".to_vec() }),
+            )
+            .route(
+                "/json",
+                get(move || async move { (latin, "\u{feff}[\"café\"]") }),
+            )
+            .route(
+                "/expanded",
+                get(move || async move { (latin, vec![0xe9; 5 * 1024 * 1024]) }),
+            ),
+    )
+    .await;
+    f.run(
+        "charset",
+        r#"
+local base=ctx.config.url
+assert(ctx.http.get(base.."/latin"):text()==" café")
+local doc=ctx.http.get(base.."/meta"):html()
+assert(doc:select_one("p"):text()=="café")
+local ok,err=pcall(function() doc:select("[") end)
+assert(not ok and type(err)=="string")
+assert(ctx.json.decode(ctx.http.get(base.."/json"):text())[1]=="café")
+local ok,err=pcall(ctx.http.get,base.."/expanded")
+assert(not ok and err:find("size limit"))
+"#,
+    )
+    .await
+    .unwrap();
 }

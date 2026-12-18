@@ -1,6 +1,9 @@
 use super::{Manifest, host::Request, json, worker::Bridge};
 use ego_tree::NodeId;
-use mlua::{Error, Lua, Result, Table, UserData, UserDataMethods, Value};
+use mlua::{
+    Error, FromLuaMulti, Function, IntoLua, Lua, MultiValue, Result, Table, UserData,
+    UserDataFields, UserDataRef, Value,
+};
 use reqwest::Url;
 use scraper::{ElementRef, Html, Selector};
 use std::rc::Rc;
@@ -59,38 +62,117 @@ impl Node {
     }
 }
 
+// mlua normally raises Rust errors as userdata. Convert argument and
+// callback failures to strings at the public boundary, preserving the
+// plugin call site. Capture error before plugin code can replace it.
+pub fn install(lua: &Lua) -> Result<()> {
+    let wrap: Function = lua
+        .load(
+            r#"
+        local raise = error
+        return function(native)
+            return function(...)
+                local ok, value = native(...)
+                if not ok then raise(value, 2) end
+                return value
+            end
+        end
+    "#,
+        )
+        .set_name("=host")
+        .eval()?;
+    lua.set_named_registry_value("host.wrap", wrap)
+}
+
+fn function<A: FromLuaMulti, R: IntoLua>(
+    lua: &Lua,
+    f: impl Fn(&Lua, A) -> Result<R> + 'static,
+) -> Result<Function> {
+    let wrap: Function = lua.named_registry_value("host.wrap")?;
+    let native = lua.create_function(move |lua, args: MultiValue| {
+        let result = A::from_lua_multi(args, lua)
+            .and_then(|args| f(lua, args))
+            .and_then(|r| r.into_lua(lua));
+        match result {
+            Ok(value) => Ok((true, value)),
+            Err(e) => Ok((false, e.to_string().into_lua(lua)?)),
+        }
+    })?;
+    wrap.call(native)
+}
+
 impl UserData for Node {
-    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method("select", |lua, this, css| this.select(lua, css, false));
-        methods.add_method("select_one", |lua, this, css| {
-            this.select(lua, css, true)?.raw_get::<Value>(1)
-        });
-        methods.add_method("text", |_, this, ()| {
-            Ok(this.element().text().collect::<String>())
-        });
-        methods.add_method("attr", |_, this, key: String| {
-            Ok(this.element().attr(&key).map(str::to_owned))
-        });
-        methods.add_method("link", |_, this, key: String| {
-            Ok(this
-                .element()
-                .attr(&key)
-                .and_then(|v| this.doc.base.join(v).ok())
-                .filter(|u| matches!(u.scheme(), "http" | "https"))
-                .map(String::from))
+    fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
+        fields.add_meta_field_with("__index", |lua| {
+            let methods = lua.create_table()?;
+            methods.set(
+                "select",
+                function(lua, |lua, (this, css): (UserDataRef<Node>, String)| {
+                    this.select(lua, css, false)
+                })?,
+            )?;
+            methods.set(
+                "select_one",
+                function(lua, |lua, (this, css): (UserDataRef<Node>, String)| {
+                    this.select(lua, css, true)?.raw_get::<Value>(1)
+                })?,
+            )?;
+            methods.set(
+                "text",
+                function(lua, |_, this: UserDataRef<Node>| {
+                    Ok(this.element().text().collect::<String>())
+                })?,
+            )?;
+            methods.set(
+                "attr",
+                function(lua, |_, (this, key): (UserDataRef<Node>, String)| {
+                    Ok(this.element().attr(&key).map(str::to_owned))
+                })?,
+            )?;
+            methods.set(
+                "link",
+                function(lua, |_, (this, key): (UserDataRef<Node>, String)| {
+                    Ok(this
+                        .element()
+                        .attr(&key)
+                        .and_then(|v| this.doc.base.join(v).ok())
+                        .filter(|u| matches!(u.scheme(), "http" | "https"))
+                        .map(String::from))
+                })?,
+            )?;
+            Ok(methods)
         });
     }
 }
+
 struct Page {
     url: Url,
     body: String,
 }
+
 impl UserData for Page {
-    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method("url", |_, this, ()| Ok(this.url.to_string()));
-        methods.add_method("text", |lua, this, ()| lua.create_string(&this.body));
-        methods.add_method("html", |_, this, ()| {
-            Ok(Node::parse(&this.body, this.url.clone()))
+    fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
+        fields.add_meta_field_with("__index", |lua| {
+            let methods = lua.create_table()?;
+            methods.set(
+                "url",
+                function(lua, |_, this: UserDataRef<Page>| Ok(this.url.to_string()))?,
+            )?;
+            methods.set(
+                "text",
+                function(lua, |lua, this: UserDataRef<Page>| {
+                    lua.create_string(&this.body)
+                })?,
+            )?;
+            methods.set(
+                "html",
+                function(lua, |lua, this: UserDataRef<Page>| {
+                    // Luau sees the handles, not the retained Rust trees.
+                    lua.gc_collect()?;
+                    Ok(Node::parse(&this.body, this.url.clone()))
+                })?,
+            )?;
+            Ok(methods)
         });
     }
 }
@@ -116,10 +198,12 @@ pub fn context(
     let client = bridge.clone();
     http.set(
         "get",
-        lua.create_function(move |_, url: String| {
+        function(lua, move |lua, url: String| {
             if url.len() > 8192 {
                 return Err(Error::runtime("URL too long"));
             }
+            // Free unreachable pages before the worker receives the next body.
+            lua.gc_collect()?;
             let (url, body) = client.call(Request::Get {
                 url,
                 hosts: hosts.clone(),
@@ -135,33 +219,35 @@ pub fn context(
     let reader = bridge.clone();
     kv.set(
         "get",
-        lua.create_function(move |_, k: String| Ok(reader.call(Request::Read(key(k)?))?.1))?,
+        function(lua, move |_, k: String| {
+            Ok(reader.call(Request::Read(key(k)?))?.1)
+        })?,
     )?;
     let writer = bridge.clone();
     kv.set(
         "set",
-        lua.create_function(move |_, (k, v): (String, Option<String>)| {
+        function(lua, move |_, (k, v): (String, Option<String>)| {
             if v.as_ref().is_some_and(|s| s.len() > 65536) {
                 return Err(Error::runtime("plugin storage size limit exceeded"));
             }
             writer.call(Request::Write(key(k)?, v))?;
-            Ok(())
+            Ok(Value::Nil)
         })?,
     )?;
     ctx.set("kv", kv)?;
     ctx.set(
         "log",
-        lua.create_function(move |_, msg: String| {
+        function(lua, move |_, msg: String| {
             if msg.len() > 4096 {
                 return Err(Error::runtime("log message too long"));
             }
             bridge.call(Request::Log(msg))?;
-            Ok(())
+            Ok(Value::Nil)
         })?,
     )?;
     ctx.set(
         "date",
-        lua.create_function(|_, s: String| {
+        function(lua, |_, s: String| {
             chrono::DateTime::parse_from_rfc3339(&s)
                 .or_else(|_| chrono::DateTime::parse_from_rfc2822(&s))
                 .map(|dt| dt.timestamp())
@@ -172,7 +258,7 @@ pub fn context(
     codec.set("null", Value::NULL)?;
     codec.set(
         "decode",
-        lua.create_function(|lua, s: mlua::String| {
+        function(lua, |lua, s: mlua::String| {
             json::decode(
                 lua,
                 serde_json::from_slice(&s.as_bytes()).map_err(Error::external)?,
@@ -181,7 +267,7 @@ pub fn context(
     )?;
     codec.set(
         "encode",
-        lua.create_function(|_, v: Value| Ok(json::encode(v)?.to_string()))?,
+        function(lua, |_, v: Value| Ok(json::encode(v)?.to_string()))?,
     )?;
     ctx.set("json", codec)?;
     Ok(ctx)

@@ -20,6 +20,9 @@ use tokio::process::Command;
 use tokio::sync::Semaphore;
 
 pub(super) const MAX_WORKERS: usize = 4;
+// Bound resident memory separately from execution. An idle worker waits
+// for parent I/O on stdin and needs no execution slot until we reply.
+static PROCESSES: Semaphore = Semaphore::const_new(8);
 static SLOTS: Semaphore = Semaphore::const_new(MAX_WORKERS);
 const FRAME: usize = 2 * 1024 * 1024;
 const IO_TIME: Duration = Duration::from_secs(35);
@@ -48,8 +51,10 @@ pub(super) async fn evaluate(
     source: &[u8],
     hook: Option<Hook>,
     input: Option<Input<'_>>,
+    rate_limit: &mut Option<crate::http::RateLimit>,
 ) -> Output {
-    let _slot = SLOTS.acquire().await.unwrap();
+    let _process = PROCESSES.acquire().await.unwrap();
+    let mut slot = SLOTS.acquire().await.unwrap();
     let mut cmd = Command::new(executable);
     cmd.arg("plugin-worker")
         .arg(name)
@@ -121,9 +126,13 @@ pub(super) async fn evaluate(
                 Message::Done(output) => return Ok(output),
                 Message::Call(request, n) => {
                     line = n;
+                    drop(slot);
                     let start = tokio::time::Instant::now();
                     let result = match &input {
-                        Some(i) => tokio::time::timeout(waits, i.host.serve(name, request)).await,
+                        Some(i) => {
+                            tokio::time::timeout(waits, i.host.serve(name, request, rate_limit))
+                                .await
+                        }
                         None => Ok(Err("host unavailable".into())),
                     };
                     let elapsed = start.elapsed();
@@ -131,7 +140,8 @@ pub(super) async fn evaluate(
                         return Ok(Err(format!("{line}: plugin I/O time limit exceeded")));
                     }
                     waits -= elapsed;
-                    deadline += elapsed;
+                    slot = SLOTS.acquire().await.unwrap();
+                    deadline += start.elapsed();
                     reply = result.ok();
                 }
             }

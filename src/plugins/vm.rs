@@ -28,7 +28,17 @@ fn sandbox(line: Arc<AtomicUsize>, deadline: impl Fn() -> bool + 'static) -> mlu
     lua.sandbox(true)?;
     lua.set_memory_limit(HEAP)?;
     lua.set_interrupt(move |lua| {
-        if let Some(n) = lua.inspect_stack(0, |frame| frame.current_line()).flatten() {
+        // Only report plugin locations, never lines in the host error wrapper.
+        if let Some(n) = lua
+            .inspect_stack(0, |frame| {
+                if frame.source().source.as_deref() == Some("=host") {
+                    None
+                } else {
+                    frame.current_line()
+                }
+            })
+            .flatten()
+        {
             line.store(n, Ordering::Relaxed);
         }
         if deadline() {
@@ -56,6 +66,9 @@ pub(super) fn execute(
     let run = || -> mlua::Result<_> {
         let clock = bridge.clone();
         let lua = sandbox(line.clone(), move || clock.expired())?;
+        if hook.is_some() {
+            super::api::install(&lua)?;
+        }
         let mut output = serde_json::Value::Null;
         let value = lua
             .load(source)

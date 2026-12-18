@@ -1,5 +1,9 @@
 //! Services shared by plugin invocations in the parent process.
-use crate::{http::HttpClient, storage::Storage};
+use crate::{
+    http::{HttpClient, RateLimit, Response},
+    storage::Storage,
+};
+use encoding_rs::Encoding;
 use reqwest::{StatusCode, Url, header::*};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -37,6 +41,29 @@ pub(super) enum Request {
 // A page carries the final URL and body. KV reads use only the body.
 pub(super) type Reply = Result<(String, Option<String>), String>;
 
+fn page_text(response: &Response) -> Result<String, String> {
+    let bytes = &response.body;
+    let encoding = Encoding::for_bom(bytes)
+        .map(|(encoding, _)| encoding)
+        .or_else(|| response.charset())
+        .or_else(|| {
+            // Limit charset sniffing in the parent to the HTML declaration window.
+            let prefix = &bytes[..bytes.len().min(1024)];
+            if !prefix.trim_ascii_start().starts_with(b"<") {
+                return None;
+            }
+            let doc = scraper::Html::parse_document(&String::from_utf8_lossy(prefix));
+            doc.select(&scraper::Selector::parse("meta[charset]").unwrap())
+                .find_map(|el| Encoding::for_label(el.attr("charset")?.as_bytes()))
+        })
+        .unwrap_or(encoding_rs::UTF_8);
+    let text = encoding.decode(bytes).0;
+    if text.len() > 8 * 1024 * 1024 {
+        return Err("decoded response exceeds size limit".into());
+    }
+    Ok(text.into_owned())
+}
+
 impl Host {
     pub fn new(http: HttpClient, db: Storage) -> Self {
         Self {
@@ -46,7 +73,12 @@ impl Host {
         }
     }
 
-    async fn get(&self, request: String, hosts: Vec<String>) -> Reply {
+    async fn get(
+        &self,
+        request: String,
+        hosts: Vec<String>,
+        rate_limit: &mut Option<RateLimit>,
+    ) -> Reply {
         let cached = self
             .cache
             .lock()
@@ -69,19 +101,21 @@ impl Host {
             ControlFlow::Break(error) => return Err(error),
             ControlFlow::Continue(response) => response,
         };
-        let url = response.url;
+        if let Some(limit) = response.rate_limit()
+            && rate_limit.is_none_or(|old| old.retry_after <= limit.retry_after)
+        {
+            *rate_limit = Some(limit);
+        }
+        let url = &response.url;
         if url.as_str().len() > 8192 {
             return Err("final URL too long".into());
         }
         let revalidated = response.status == StatusCode::NOT_MODIFIED;
-        let hit = cached.filter(|c| revalidated && c.url == url);
+        let hit = cached.filter(|c| revalidated && c.url == *url);
         let (body, mut validators) = if let Some(hit) = hit {
             (hit.body.clone(), hit.validators.clone())
         } else if response.status.is_success() {
-            (
-                String::from_utf8(response.body).map_err(|_| "expected UTF-8 response")?,
-                HeaderMap::new(),
-            )
+            (page_text(&response)?, HeaderMap::new())
         } else {
             return Err(format!("HTTP {}", response.status));
         };
@@ -115,13 +149,18 @@ impl Host {
                 cache.pop_back();
             }
         }
-        Ok((url.into(), Some(body)))
+        Ok((url.to_string(), Some(body)))
     }
 
-    pub(super) async fn serve(&self, name: &str, request: Request) -> Reply {
+    pub(super) async fn serve(
+        &self,
+        name: &str,
+        request: Request,
+        rate_limit: &mut Option<RateLimit>,
+    ) -> Reply {
         let plugin = name.to_owned();
         let result = match request {
-            Request::Get { url, hosts } => return self.get(url, hosts).await,
+            Request::Get { url, hosts } => return self.get(url, hosts, rate_limit).await,
             Request::Log(message) => {
                 tracing::info!(%plugin,?message,"plugin");
                 None
@@ -205,7 +244,11 @@ mod tests {
             HttpClient::new().unwrap(),
             Storage::open(dir.path()).await.unwrap(),
         );
-        let fetch = |path: &str| host.get(format!("{base}/{path}"), vec!["127.0.0.1".into()]);
+        let fetch = |path: &str| {
+            let url = format!("{base}/{path}");
+            let host = &host;
+            async move { host.get(url, vec!["127.0.0.1".into()], &mut None).await }
+        };
         fetch("private").await.unwrap();
         assert!(host.cache.lock().unwrap().is_empty());
         for i in 0..33 {
@@ -217,7 +260,7 @@ mod tests {
         }
         assert_eq!(host.cache.lock().unwrap().len(), 2);
         let error = host
-            .get(format!("{base}/large?2"), vec![])
+            .get(format!("{base}/large?2"), vec![], &mut None)
             .await
             .unwrap_err();
         assert!(error.contains("undeclared host"));
