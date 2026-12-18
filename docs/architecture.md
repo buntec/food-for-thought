@@ -11,6 +11,7 @@ Every food-for-thought epic holds a copy of this file. Epic E26 commits it to th
 - [Astryx](https://github.com/meta/astryx) for components, layout and theming, starting from its neutral theme. No other component library, Tailwind or hand-written stylesheets. `frontend/AGENTS.md` has the working rules.
 - All `@astryxdesign/*` packages stay on the same exact version.
 - TanStack Query for server state, with [Reader API](api.md) types generated from Rust using ts-rs and checked by the test suite.
+- Keyboard shortcuts are defined once in `frontend/src/shortcuts.ts`, which also generates the `?` overlay. They use plain keys without Ctrl, Alt or Cmd, and users can turn them off. Every action is also available without them.
 - The app's own files, fonts and icons included, never load from other servers. Only feed content may, such as images in articles.
 
 ## Backend
