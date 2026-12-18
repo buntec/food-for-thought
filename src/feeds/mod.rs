@@ -1,9 +1,10 @@
 //! Feed ingestion. All dates are Unix seconds.
+mod css;
 pub mod opml;
 mod subscriptions;
 pub use subscriptions::{EntrySummary, FeedSummary, FeedUrlError};
 mod discovery;
-pub use discovery::{Candidate, Discovery, DiscoveryError, discover};
+pub use discovery::{Candidate, Discovery, DiscoveryError, discover, discover_replacement};
 mod transform;
 pub use transform::Transform;
 mod plugin;
@@ -11,7 +12,10 @@ pub use plugin::PluginSource;
 mod builtin;
 pub use builtin::{FeedSource, FetchError, TemporaryError};
 mod identity;
+mod problem;
+pub use problem::Problem;
 mod scheduler;
+pub(crate) use scheduler::store_interval;
 pub use scheduler::{Refresh, Scheduler, Skip};
 #[cfg(test)]
 mod tests;

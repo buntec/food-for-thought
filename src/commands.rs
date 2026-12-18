@@ -17,6 +17,28 @@ use std::{
 };
 use tokio::task::JoinSet;
 
+#[derive(clap::Args)]
+pub struct CssArgs {
+    /// CSS selector for repeating items on an HTML page
+    #[arg(long,requires="link",conflicts_with_all=["select","plugin"])]
+    item: Option<String>,
+    /// Select a link with href inside each item (:scope for the item itself)
+    #[arg(long, requires = "item")]
+    link: Option<String>,
+    /// Select title text inside each item (defaults to link text)
+    #[arg(long, requires = "item")]
+    title: Option<String>,
+    /// Select a datetime attribute or date text inside each item
+    #[arg(long, requires = "item")]
+    date: Option<String>,
+    /// Select an element whose inner HTML becomes the article
+    #[arg(long, requires = "item")]
+    content: Option<String>,
+    /// Show selector results without subscribing
+    #[arg(long, requires = "item")]
+    preview: bool,
+}
+
 #[derive(clap::Subcommand)]
 pub enum Command {
     /// Subscribe to a feed or discover feeds on a site
@@ -31,6 +53,8 @@ pub enum Command {
         /// JSON object of plugin options
         #[arg(long, requires = "plugin", value_name = "JSON")]
         config: Option<String>,
+        #[command(flatten)]
+        css: Box<CssArgs>,
     },
     /// Show or replace the ordered transform list for a feed or all feeds
     Transforms {
@@ -231,7 +255,11 @@ impl Command {
                 select,
                 plugin,
                 config,
+                css,
             } => {
+                if css.item.is_some() {
+                    return add_css(db, url, *css, json, plugins).await;
+                }
                 let Some(name) = plugin else {
                     return add(db, url, select, interactive, json, plugins).await;
                 };
@@ -242,7 +270,7 @@ impl Command {
                         .map_err(|e| CliError::Message(format!("invalid --config JSON: {e}")))?,
                 };
                 if let Some(id) = db.subscription_id(config.clone()).await? {
-                    return added(&db, id, false, json).await;
+                    return added(&db, id, false, json, &[]).await;
                 }
                 let source = PluginSource::new(plugins, HttpClient::new()?, db.clone());
                 let result = source
@@ -250,7 +278,7 @@ impl Command {
                     .await
                     .map_err(|e| CliError::Message(plain(&e.to_string())))?;
                 let (id, created) = db.subscribe(config, result, &source).await?;
-                added(&db, id, created, json).await
+                added(&db, id, created, json, &[]).await
             }
             Self::Remove { id, yes } => {
                 let feed = db.feed(id).await.map_err(|e| feed_error(Some(id), e))?;
@@ -296,16 +324,84 @@ fn choice(input: &str, urls: &[String]) -> Option<usize> {
     urls.iter().position(|url| url == selected.as_str())
 }
 
-async fn added(db: &Storage, id: i64, created: bool, json: bool) -> Result<()> {
+async fn add_css(
+    db: Storage,
+    url: String,
+    css: CssArgs,
+    json: bool,
+    plugins: Plugins,
+) -> Result<()> {
+    let config = FeedConfig::css(
+        parse_url(&url)?,
+        css.item.as_deref().expect("CSS mode"),
+        css.link.as_deref().expect("required by --item"),
+        css.title.as_deref(),
+        css.date.as_deref(),
+        css.content.as_deref(),
+    );
+    if !css.preview
+        && let Some(id) = db.subscription_id(config.clone()).await?
+    {
+        return added(&db, id, false, json, &[]).await;
+    }
+    let http = HttpClient::new()?;
+    let (result, warnings) = FeedSource::new(http.clone())
+        .fetch_css(&config, &Default::default())
+        .await
+        .map_err(|e| CliError::Message(plain(&e.to_string())))?;
+    if !json {
+        for warning in &warnings {
+            writeln!(io::stderr(), "Warning: {}", plain(warning))?;
+        }
+    }
+    if css.preview {
+        let mut out = io::stdout().lock();
+        if json {
+            writeln!(
+                out,
+                "{}",
+                json!({"entries":result.entries,"warnings":warnings})
+            )?;
+        } else {
+            writeln!(out, "Found {} entries", result.entries.len())?;
+            for entry in result.entries {
+                writeln!(
+                    out,
+                    "{}  {}",
+                    plain(entry.title.as_deref().unwrap_or("(untitled)")),
+                    plain(entry.url.as_deref().unwrap_or_default())
+                )?;
+                if let Some(date) = entry.published_at {
+                    writeln!(out, "  Published: {date}")?;
+                }
+                if let Some(content) = entry.content {
+                    writeln!(out, "  {}", plain(&content))?;
+                }
+            }
+        }
+        return Ok(());
+    }
+    let source = PluginSource::new(plugins, http, db.clone());
+    let (id, created) = db.subscribe(config, result, &source).await?;
+    added(&db, id, created, json, &warnings).await
+}
+
+async fn added(
+    db: &Storage,
+    id: i64,
+    created: bool,
+    json: bool,
+    warnings: &[String],
+) -> Result<()> {
     let feed = db.feed(id).await?;
     let title = feed.details.title;
     let url = feed.config.url;
     if json {
-        writeln!(
-            io::stdout(),
-            "{}",
-            json!({"id":id,"created":created,"title":title,"url":url})
-        )?
+        let mut result = json!({"id":id,"created":created,"title":title,"url":url});
+        if !warnings.is_empty() {
+            result["warnings"] = json!(warnings);
+        }
+        writeln!(io::stdout(), "{result}")?
     } else {
         let status = if created {
             format!("Added feed {id}")
@@ -380,7 +476,7 @@ async fn add(
     let (id, created) = db
         .subscribe_discovered(candidate.config, result, None, Some(&source))
         .await?;
-    added(&db, id, created, json).await
+    added(&db, id, created, json, &[]).await
 }
 
 #[derive(Serialize)]

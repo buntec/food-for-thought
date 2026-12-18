@@ -195,6 +195,24 @@ pub(super) struct Plan {
     stale_ids: Vec<(i64, String)>,
 }
 
+impl Plan {
+    pub(super) fn still_matches(
+        &self,
+        tx: &Transaction<'_>,
+        feed: i64,
+        publisher: &[Entry],
+    ) -> Result<bool> {
+        let latest = plan(tx, feed, publisher)?;
+        let target = |item: &Item| (item.index, item.existing, item.changed);
+        Ok(self.stale_ids == latest.stale_ids
+            && self
+                .items
+                .iter()
+                .map(target)
+                .eq(latest.items.iter().map(target)))
+    }
+}
+
 pub(super) struct Item {
     keys: Keys,
     existing: Option<i64>,

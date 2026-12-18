@@ -1,20 +1,33 @@
 import { useState } from 'react'
 import { useInfiniteQuery, useMutation, useMutationState, useQueryClient, type InfiniteData } from '@tanstack/react-query'
-import type { Entry, EntryDetail, EntryPage, EntryQuery, Feed, MarkRead, StateChange, Updated } from './api.generated'
+import type { ApiError, Entry, EntryDetail, EntryPage, EntryQuery, Feed, MarkRead, StateChange, Updated } from './api.generated'
 
 export class RequestError extends Error {
   readonly status: number
+  readonly detail: ApiError | null
 
-  constructor(status: number) {
+  constructor(status: number, detail: ApiError | null = null) {
     super(`Request failed (${status})`)
     this.status = status
+    this.detail = detail
   }
 }
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch('/api/' + path, init)
-  if (!response.ok) throw new RequestError(response.status)
-  return response.json()
+  if (!response.ok) {
+    // Listener policies and proxies can answer without an ApiError.
+    const detail = await response.json().catch(() => null)
+    throw new RequestError(response.status, detail?.code ? detail : null)
+  }
+  return response.status === 204 ? undefined as T : response.json()
+}
+
+export function send<T = void>(method: string, path: string, body?: unknown, signal?: AbortSignal) {
+  return api<T>(path, {
+    method, signal,
+    ...(body !== undefined && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+  })
 }
 
 export function useEntries(filter: EntryQuery) {
@@ -82,11 +95,9 @@ export function useReading() {
       const single = 'entry' in change
       const body: StateChange | MarkRead = single
         ? { ids: [change.entry.id], ...change.patch } : change.list
-      const result = await api<Updated>(single ? 'entries/state' : 'entries/mark-read', {
-        method: single ? 'PATCH' : 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      })
+      const result = await (single
+        ? send<Updated>('PATCH', 'entries/state', body)
+        : send<Updated>('POST', 'entries/mark-read', body))
       if (single && !result.updated) throw new Error('Entry no longer exists')
     },
     onSuccess(_, change) {

@@ -5,13 +5,10 @@ use mlua::{
     UserDataFields, UserDataRef, Value,
 };
 use reqwest::Url;
-use scraper::{ElementRef, Html, Selector};
+use scraper::ElementRef;
 use std::rc::Rc;
 
-struct Document {
-    html: Html,
-    base: Url,
-}
+use crate::scrape::{self, Document};
 struct Node {
     doc: Rc<Document>,
     id: Option<NodeId>,
@@ -19,15 +16,8 @@ struct Node {
 
 impl Node {
     fn parse(body: &str, base: Url) -> Self {
-        let html = Html::parse_document(body);
-        let base = html
-            .root_element()
-            .select(&Selector::parse("base[href]").unwrap())
-            .next()
-            .and_then(|e| base.join(e.attr("href")?).ok())
-            .unwrap_or(base);
         Self {
-            doc: Rc::new(Document { html, base }),
+            doc: Rc::new(Document::parse(body, base)),
             id: None,
         }
     }
@@ -37,18 +27,11 @@ impl Node {
             .unwrap_or_else(|| self.doc.html.root_element())
     }
     fn select(&self, lua: &Lua, css: String, first: bool) -> Result<Table> {
-        if css.len() > 1024 {
-            return Err(Error::runtime("selector too long"));
-        }
-        let selector = Selector::parse(&css).map_err(|_| Error::runtime("invalid CSS selector"))?;
+        let selector = scrape::selector(&css).map_err(Error::runtime)?;
         let matches: Box<dyn Iterator<Item = ElementRef<'_>> + '_> = if self.id.is_some() {
             Box::new(self.element().select(&selector))
         } else {
-            // Html::select visits nodes in allocation order. HTML repairs
-            // (e.g. foster parenting around tables) can reorder the tree.
-            let root = self.doc.html.root_element();
-            let first = std::iter::once(root).filter(|el| selector.matches(el));
-            Box::new(first.chain(root.select(&selector)))
+            Box::new(self.doc.select(&selector))
         };
         let result = json::array(lua, 0)?;
         for (i, el) in matches.enumerate() {
@@ -140,8 +123,7 @@ impl UserData for Node {
                     Ok(this
                         .element()
                         .attr(&key)
-                        .and_then(|v| this.doc.base.join(v).ok())
-                        .filter(|u| matches!(u.scheme(), "http" | "https"))
+                        .and_then(|v| this.doc.link(v))
                         .map(String::from))
                 })?,
             )?;
@@ -268,10 +250,7 @@ pub fn context(
     ctx.set(
         "date",
         function(lua, |_, s: String| {
-            chrono::DateTime::parse_from_rfc3339(&s)
-                .or_else(|_| chrono::DateTime::parse_from_rfc2822(&s))
-                .map(|dt| dt.timestamp())
-                .map_err(Error::external)
+            scrape::date(&s).map_err(Error::external)
         })?,
     )?;
     let codec = lua.create_table()?;

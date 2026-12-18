@@ -488,6 +488,70 @@ mod serve {
     }
 
     #[tokio::test]
+    async fn replacing_a_feed_address_applies_its_transforms_to_the_new_response() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut child, _logs, addr) = start(tmp.path()).await;
+        let site = super::subscriptions::serve_fixture(
+            axum::Router::new()
+                .route(
+                    "/first",
+                    axum::routing::get(|| async {
+                        r#"<rss version="2.0"><channel><title>First</title>
+                <item><guid>one</guid><title>Old</title></item></channel></rss>"#
+                    }),
+                )
+                .route(
+                    "/second",
+                    axum::routing::get(|| async {
+                        r#"<rss version="2.0"><channel><title>Second</title>
+                <item><guid>one</guid><title>New</title></item></channel></rss>"#
+                    }),
+                ),
+        )
+        .await;
+        let dir = tmp.path().join("config/plugins");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("label.lua"),
+            r#"return {api_version=1,name="label",hosts={},
+            transform=function(ctx,e) e.title=ctx.config.url.." "..e.title return e end}"#,
+        )
+        .unwrap();
+        let db = fft_core::storage::Storage::open(tmp.path().join("data"))
+            .await
+            .unwrap();
+        super::subscriptions::run(tmp.path(), &["add", &format!("{site}/first")], 0).await;
+        let key = db.entries(1).await.unwrap()[0].id;
+        db.set_entry_state(key, Some(true), Some(true))
+            .await
+            .unwrap();
+        super::subscriptions::run(
+            tmp.path(),
+            &["transforms", "1", "--set", r#"[{"name":"label"}]"#],
+            0,
+        )
+        .await;
+        let origin = format!("http://{addr}");
+        let url = format!("{site}/second");
+        reqwest::Client::new()
+            .put(format!("{origin}/api/feeds/1/url"))
+            .header("Origin", &origin)
+            .header("Content-Type", "application/json")
+            .body(serde_json::json!({"url":url}).to_string())
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let entries = db.entries(1).await.unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, key);
+        assert_eq!(entries[0].title, Some(format!("{url} New")));
+        assert!(entries[0].read_at.is_some() && entries[0].starred_at.is_some());
+        child.kill().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn server_schedules_plugin_feeds_and_serves_sanitized_entries() {
         use fft_core::{feeds::FeedConfig, storage::Storage};
         use serde_json::json;
@@ -751,7 +815,7 @@ mod subscriptions {
         time::{Duration, timeout},
     };
 
-    async fn run(root: &Path, args: &[&str], code: i32) -> Value {
+    pub(super) async fn run(root: &Path, args: &[&str], code: i32) -> Value {
         let result = timeout(
             Duration::from_secs(10),
             Command::from(super::fft(root))
@@ -1956,6 +2020,152 @@ mod subscriptions {
         assert_eq!(rows[0]["added"], 0);
         assert!(rows[1]["error"].is_string());
         assert!(requested.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn css_does_not_use_icon_title_as_feed_title() {
+        let tmp = tempfile::tempdir().unwrap();
+        const PAGE: &str =
+            r#"<svg><title>Menu icon</title></svg><article><a href="/story">Story</a></article>"#;
+        let site = serve_fixture(Router::new().route("/", get(|| async { PAGE }))).await;
+        let added = run(
+            tmp.path(),
+            &["add", &site, "--item", "article", "--link", "a"],
+            0,
+        )
+        .await;
+        assert_eq!(added["title"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn css_preview_and_refresh_preserve_entries_on_layout_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let dir = root.join("config/plugins");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("prefix.lua"),
+            r#"return {api_version=1,name="prefix",hosts={},
+            transform=function(ctx,e) e.title="Edited "..e.title return e end}"#,
+        )
+        .unwrap();
+        run(
+            root,
+            &["transforms", "--all", "--set", r#"[{"name":"prefix"}]"#],
+            0,
+        )
+        .await;
+        let changed = Arc::new(AtomicBool::new(false));
+        let flag = changed.clone();
+        let site = serve_fixture(Router::new().route(
+            "/",
+            get(move || async move {
+                if flag.load(Ordering::SeqCst) {
+                    include_str!("fixtures/listings.html")
+                } else {
+                    include_str!("fixtures/cards.html")
+                }
+            }),
+        ))
+        .await;
+        let args = [
+            "add",
+            &site,
+            "--item",
+            "article",
+            "--link",
+            "h2 a",
+            "--title",
+            "h2",
+            "--date",
+            "time",
+            "--content",
+            "section",
+        ];
+        let preview = run(root, &[&args[..], &["--preview"]].concat(), 0).await;
+        let first = &preview["entries"][0];
+        assert_eq!(first["url"], format!("{site}/archive/one"));
+        assert_eq!(first["title"], "Cats & dogs");
+        assert_eq!(first["published_at"], 1735689600);
+        assert_eq!(first["content"], "Some <b>news</b>");
+        assert_eq!(preview["warnings"].as_array().unwrap().len(), 3);
+        for (link, message) in [("[", "invalid CSS"), (".missing", "link selector")] {
+            let error = run(
+                root,
+                &["add", &site, "--item", "article", "--link", link],
+                1,
+            )
+            .await;
+            assert!(error.to_string().contains(message), "{error}");
+        }
+        assert_eq!(run(root, &["list"], 0).await, json!([]));
+        let added = run(root, &args, 0).await;
+        assert_eq!(added["created"], true);
+        assert_eq!(added["warnings"], preview["warnings"]);
+        let mut args = args;
+        args[3] = "  article ";
+        args[5] = "h2 a ";
+        args[7] = " h2";
+        assert_eq!(run(root, &args, 0).await["created"], false);
+        let original = run(root, &["entries"], 0).await;
+        assert!(
+            original
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["title"] == "Edited Cats & dogs")
+        );
+        assert_eq!(original.as_array().unwrap().len(), 2);
+        changed.store(true, Ordering::SeqCst);
+        let failure = run(root, &["refresh"], 3).await;
+        assert!(
+            failure[0]["error"]
+                .as_str()
+                .unwrap()
+                .contains("item selector")
+        );
+        assert_eq!(
+            run(root, &["list"], 0).await[0]["last_error"],
+            failure[0]["error"]
+        );
+        let table = run(
+            root,
+            &[
+                "add",
+                &site,
+                "--item",
+                "tr",
+                "--link",
+                "a",
+                "--date",
+                "td:last-child",
+                "--preview",
+            ],
+            0,
+        )
+        .await;
+        assert_eq!(table["entries"][0]["published_at"], 1797595200);
+        assert_eq!(table["entries"][1]["published_at"], 1797508800);
+        let bare = run(
+            root,
+            &[
+                "add",
+                &site,
+                "--item",
+                "td a",
+                "--link",
+                ":scope",
+                "--preview",
+            ],
+            0,
+        )
+        .await;
+        assert_eq!(bare["entries"][1]["title"], "Second");
+        assert_eq!(bare["entries"][1]["url"], format!("{site}/two"));
+        changed.store(false, Ordering::SeqCst);
+        assert_eq!(run(root, &["refresh", "1"], 0).await[0]["added"], 0);
+        assert_eq!(run(root, &["entries"], 0).await, original);
+        assert!(run(root, &["list"], 0).await[0]["last_error"].is_null());
     }
 
     pub(super) async fn serve_fixture(app: Router) -> String {
