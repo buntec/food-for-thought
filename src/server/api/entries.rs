@@ -1,5 +1,5 @@
 use super::*;
-use axum::extract::Query;
+use axum::extract::{Query, RawQuery};
 use rusqlite::params_from_iter;
 
 #[derive(Deserialize, Default)]
@@ -172,13 +172,28 @@ pub(super) async fn update(
 #[serde(deny_unknown_fields)]
 pub(super) struct MarkRead {
     snapshot: i64,
+    #[serde(default, deserialize_with = "scope_filter")]
     feed_id: Option<i64>,
+    #[serde(default, deserialize_with = "scope_filter")]
     folder_id: Option<i64>,
+    #[serde(default, deserialize_with = "scope_filter")]
     starred: Option<bool>,
 }
 
-pub(super) async fn mark_read(Extension(db): Db, Json(input): Json<MarkRead>) -> Reply<Updated> {
-    if input.snapshot < 0 {
+// Only omission clears a filter. Treating an explicit null as absent could
+// silently extend a scoped write to every subscription.
+fn scope_filter<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(input).map(Some)
+}
+
+pub(super) async fn mark_read(
+    Extension(db): Db,
+    RawQuery(query): RawQuery,
+    Json(input): Json<MarkRead>,
+) -> Reply<Updated> {
+    if input.snapshot < 0 || query.is_some_and(|q| !q.is_empty()) {
         return Err(Code::InvalidRequest);
     }
     let mut sql = String::from(

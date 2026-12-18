@@ -62,7 +62,8 @@ The updated count includes each distinct existing ID once, even if it already
 had the requested state. An entirely stale selection returns zero.
 
 POST /entries/mark-read takes MarkRead. Pass the original snapshot and repeat
-any feed_id, folder_id and starred constraints. Omitting those filters marks the
+any feed_id, folder_id and starred constraints in the JSON body. Query parameters
+and explicit null filters are rejected. Omitting those filters marks the
 whole library through that snapshot. The result counts newly read entries.
 
 ## Errors

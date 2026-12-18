@@ -403,3 +403,35 @@ async fn refresh_all_overlaps_and_isolates_failures() {
     assert!(skipped["retry_at"].is_number());
     server.abort();
 }
+
+#[tokio::test]
+async fn malformed_scope_cannot_turn_into_library_wide_mark_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Storage::open(dir.path()).await.unwrap();
+    let app = app(&db);
+    let feed = db
+        .add_feed(FeedConfig::builtin("https://example.org/".into()), None)
+        .await
+        .unwrap();
+    ingest(&db, feed, "Keep unread").await;
+    let snapshot = read(&app, "entries").await["snapshot"].clone();
+    request(
+        &app,
+        "POST",
+        "entries/mark-read?feed_id=99",
+        json!({"snapshot":snapshot}),
+        400,
+    )
+    .await;
+    for key in ["feed_id", "folder_id", "starred"] {
+        request(
+            &app,
+            "POST",
+            "entries/mark-read",
+            json!({"snapshot":snapshot,(key):null}),
+            422,
+        )
+        .await;
+    }
+    assert_eq!(read(&app, "feeds").await[0]["unread"], 1);
+}
