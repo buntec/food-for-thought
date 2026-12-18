@@ -43,11 +43,14 @@ type Positions = Map<string, { offset: number, measurements: VirtualItem[] }>
 // moved to another row since, so it only holds for the address it was set at.
 type Cursor = { at: string, id: number, takesFocus: boolean }
 
-function Rows({ entries, names, selected, cursor, request, onFocus, url, more, load, positions, status }: {
+// A step that has to wait for more of the list before its target is known.
+type Waiting = { at: string, from: number | undefined, direction: 1 | -1, opens: boolean }
+
+function Rows({ entries, names, selected, cursor, request, onFocus, url, more, load, loads, positions, status }: {
   cursor: number | undefined, request: Cursor | undefined, onFocus: (id: number) => void,
   positions: Positions, status: React.ReactNode,
   entries: Entry[], names: Map<number, string>, selected: number, url: string,
-  more: boolean, load: () => void,
+  more: boolean, load: () => void, loads: number,
 }) {
   const [saved] = useState(() => positions.get(url))
   const ref = useRef<HTMLDivElement>(null)
@@ -76,6 +79,13 @@ function Rows({ entries, names, selected, cursor, request, onFocus, url, more, l
     handled.current = request
     const row = ref.current?.querySelector(`[data-index="${cursorIndex}"]`)
     const active = document.activeElement
+    const focused = active?.closest('[data-index]')
+    // Closing the article with Back leaves focus on its row. Act on that one.
+    if (cursor === undefined && focused && ref.current?.contains(focused)) {
+      const entry = entries[Number(focused.getAttribute('data-index'))]
+      if (entry) onFocus(entry.id)
+      return
+    }
     // Back and Forward move focus too, but only if it is already in the list.
     if (!row || !(isRequested || (ref.current?.contains(active) && !row.contains(active)))) return
     row.scrollIntoView({ block: 'nearest' })
@@ -87,7 +97,7 @@ function Rows({ entries, names, selected, cursor, request, onFocus, url, more, l
   const nearEnd = last && last.index >= entries.length - 5
   useEffect(() => {
     if (nearEnd && more) load()
-  }, [nearEnd, more, load])
+  }, [nearEnd, more, load, loads])
 
   return <LayoutContent ref={ref} padding={4} isScrollable>
     <section aria-label="Entries" style={{ height: rows.getTotalSize(), position: 'relative', overflowAnchor: 'none' }}>
@@ -131,11 +141,17 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
   const names = new Map(feeds.map(feed => [feed.id, name(feed)]))
   const loaded = pages.data?.pages.flatMap(page => page.entries.map(reading.project)) ?? []
   const entries = filter === 'starred' ? loaded.filter(entry => entry.starred) : loaded
-  // Removing the final visible star can leave only the next page.
+  // A save can cancel a page load before it ever renders as fetching. Count
+  // settled loads, so that whoever still needs the page asks again.
   const { hasNextPage, isFetching, isError, fetchNextPage } = pages
+  const [loads, setLoads] = useState(0)
+  const loadMore = useCallback(() => {
+    void fetchNextPage({ cancelRefetch: false }).then(() => setLoads(count => count + 1))
+  }, [fetchNextPage])
+  // Removing the final visible star can leave only the next page.
   useEffect(() => {
-    if (!entries.length && hasNextPage && !isFetching && !isError) void fetchNextPage()
-  }, [entries.length, hasNextPage, isFetching, isError, fetchNextPage])
+    if (!entries.length && hasNextPage && !isFetching && !isError) loadMore()
+  }, [entries.length, hasNextPage, isFetching, isError, loadMore, loads])
   const title = constraints.feed_id ? names.get(scopeId) : constraints.folder_id
     ? folders.data?.find(folder => folder.id === scopeId)?.name : 'All feeds'
   function nav(key: string, label: string, count: number, children?: React.ReactNode) {
@@ -145,6 +161,10 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
   const first = pages.data?.pages[0]
   const [moved, setMoved] = useState<Cursor>()
   const cursor = moved?.at === hash ? moved.id : id ? Number(id) : undefined
+  // Forget it on leaving, or Back would silently bring an old selection back.
+  if (moved && moved.at !== hash) setMoved(undefined)
+  const [waiting, setWaiting] = useState<Waiting>()
+  if (waiting && (waiting.at !== hash || waiting.from !== cursor)) setWaiting(undefined)
   const scroller = useRef<HTMLDivElement>(null)
   const tabs = useRef<Record<string, HTMLButtonElement | null>>({})
   const client = useQueryClient()
@@ -166,13 +186,58 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
     if (opens) go(at)
   }
   // Lists run from the newest ID down. Comparing IDs also works when the
-  // current entry has left the list, such as after unstarring it.
-  function step(direction: 1 | -1, opens: boolean) {
+  // current entry isn't in the list, such as one opened from a link.
+  function neighbor(direction: 1 | -1) {
     const target = cursor === undefined ? (direction > 0 ? entries[0] : undefined)
       : direction > 0 ? entries.find(entry => entry.id < cursor) : entries.findLast(entry => entry.id > cursor)
-    if (target) select(target.id, opens)
-    else if (direction > 0 && hasNextPage && !isFetching) void fetchNextPage()
+    const last = loaded.at(-1)
+    const isKnown = direction > 0 ? target !== undefined
+      : cursor === undefined || (last !== undefined && last.id <= cursor)
+    return !isKnown && (pages.isPending || hasNextPage) ? 'unknown' : target
   }
+  function step(direction: 1 | -1, opens: boolean) {
+    const target = neighbor(direction)
+    if (target !== 'unknown') {
+      if (target) select(target.id, opens)
+      return
+    }
+    // Try again after a failed page. Otherwise the effect below loads it.
+    if (isError && !isFetching) loadMore()
+    setWaiting({ at: hash, from: cursor, direction, opens })
+  }
+  const resume = useEffectEvent(() => {
+    if (!waiting) return
+    const target = neighbor(waiting.direction)
+    if (target !== 'unknown') {
+      setWaiting(undefined)
+      if (target) select(target.id, waiting.opens)
+    } else if (isFetching) return
+    else if (isError) setWaiting(undefined)
+    else if (hasNextPage) loadMore()
+  })
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- continues once the query has loaded a page
+  useEffect(() => resume(), [waiting, pages.data, isFetching, isError, loads])
+
+  // When the current row leaves the list, such as after unstarring it, its
+  // focus goes too. An open article stays current. Otherwise move on.
+  const isListed = entries.some(entry => entry.id === cursor)
+  const before = useRef({ url, cursor, isListed })
+  const leaveRow = useEffectEvent(() => {
+    const { current } = before
+    before.current = { url, cursor, isListed }
+    if (isListed || !current.isListed || current.url !== url || current.cursor !== cursor || cursor === undefined) return
+    const lostFocus = !document.activeElement || document.activeElement === document.body
+    const tab = tabs.current[filter]
+    if (cursor === Number(id)) {
+      if (lostFocus) (scroller.current ?? tab)?.focus()
+      return
+    }
+    const next = entries.find(entry => entry.id < cursor) ?? entries.findLast(entry => entry.id > cursor)
+    setMoved(next && { at: hash, id: next.id, takesFocus: lostFocus })
+    if (!next && lostFocus) tab?.focus()
+  })
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- focus and cursor follow the removed DOM row
+  useLayoutEffect(() => leaveRow(), [url, cursor, isListed])
   function open() {
     const target = cursor ?? entries[0]?.id
     if (target !== undefined) select(target, true)
@@ -204,6 +269,12 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
     reading.mutate({ entry, patch: flag === 'read' ? { read: next } : { starred: next } })
     announce(flag === 'read' ? (next ? 'Marked read' : 'Marked unread') : next ? 'Starred' : 'Unstarred')
   }
+  // Forget the selection right away, as a quick Back can return to its
+  // address before the other list has rendered.
+  function leave(to: string) {
+    setMoved(undefined)
+    go(to)
+  }
   // Step through the sidebar as shown, leaving out feeds in collapsed folders.
   function stepList(direction: 1 | -1) {
     const links = [...document.querySelectorAll<HTMLAnchorElement>('nav a[href^="#"]')]
@@ -213,10 +284,10 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
     const link = rest.find(item => !item.closest('[aria-hidden="true"], [inert]'))
     if (!link) return
     link.focus()
-    go(link.hash)
+    leave(link.hash)
   }
   function show(next: string) {
-    go('#' + scope + '/' + next)
+    leave('#' + scope + '/' + next)
     tabs.current[next]?.focus()
   }
   // Undefined until first opened, so that the dialog costs nothing before.
@@ -235,7 +306,10 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
     markAll, refresh: refreshList,
     nextList: () => stepList(1), previousList: () => stepList(-1),
     unread: () => show('unread'), all: () => show('all'), starred: () => show('starred'),
-    help: () => setHelpOpen(true),
+    help() {
+      setWaiting(undefined)
+      setHelpOpen(true)
+    },
   }, hasShortcuts)
 
   const problems = [
@@ -293,7 +367,7 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
         ? <Rows key={url} positions={positions} status={status} entries={entries} names={names} url={url} selected={Number(id)}
           cursor={cursor} request={moved}
           onFocus={entry => { if (entry !== cursor) setMoved({ at: hash, id: entry, takesFocus: false }) }}
-          more={pages.hasNextPage && !pages.isFetching && !pages.isError} load={pages.fetchNextPage} />
+          more={pages.hasNextPage && !pages.isFetching && !pages.isError} load={loadMore} loads={loads} />
         : <LayoutContent padding={6}>{status ?? <EmptyState title={
           filter === 'unread' ? 'All caught up' : filter === 'starred' ? 'No starred entries' : 'No entries'
         } />}</LayoutContent>}

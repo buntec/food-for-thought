@@ -88,7 +88,7 @@ export function Article({ id, reading, scroller }: {
       </HStack>
     </LayoutHeader>
   }>
-    <LayoutContent ref={scroller} isScrollable padding={6}>
+    <LayoutContent ref={scroller} tabIndex={-1} isScrollable padding={6}>
       <VStack gap={4}>
         <Heading level={1} wordBreak="break-word">{entry.title || 'Untitled'}</Heading>
         <Text color="secondary" wordBreak="break-word">{[entry.author, date(entry)].filter(Boolean).join(' · ')}</Text>

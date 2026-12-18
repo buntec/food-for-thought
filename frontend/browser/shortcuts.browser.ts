@@ -42,7 +42,12 @@ test.beforeEach(async ({ page }) => {
       case '/api/feeds/refresh':
       case '/api/folders/2/refresh':
         entries.unshift({ ...entries[0], id: 81, title: 'Story 81', read: false })
-        json = [{ feed_id: 1, added: 1, error: null }, { feed_id: 3, added: 0, error: { code: 'fetch_failed' } }]
+        json = [
+          { feed_id: 1, added: 1, error: null, retry_at: null },
+          { feed_id: 3, added: 0, error: { code: 'fetch_failed' }, retry_at: null },
+          { feed_id: 4, added: 0, error: { code: 'gone' }, retry_at: null },
+          { feed_id: 5, added: 0, error: { code: 'rate_limited' }, retry_at: 1900000000 },
+        ]
         break
       default: json = {
         entry: entries.find(e => e.id === Number(pathname.split('/').pop())),
@@ -213,4 +218,170 @@ test('leaves typing, browser shortcuts and focused buttons alone', async ({ page
   await page.keyboard.press('Space')
   await expect(button(page, 'Appearance · light')).toBeVisible()
   await expect(page).not.toHaveURL(/\/80$/)
+})
+
+const saved = (page: Page) => page.waitForRequest(r => r.method() === 'PATCH')
+
+test('Back forgets a selection, so actions hit the open article', async ({ page }) => {
+  await page.keyboard.press('g')
+  await page.keyboard.press('a')
+  await row(page, 80).waitFor()
+  const read = saved(page)
+  await page.keyboard.press('j')
+  expect((await read).postDataJSON()).toEqual({ ids: [80], read: true })
+  await page.keyboard.press('n')
+  await expect(row(page, 79)).toBeFocused()
+  await page.keyboard.press('g')
+  await page.keyboard.press('s')
+  await expect(page).toHaveURL(/#library\/starred$/)
+  await page.goBack()
+  await expect(page).toHaveURL(/\/all\/80$/)
+  await expect(button(page, 'Star')).toBeVisible()
+  const star = saved(page)
+  await page.keyboard.press('s')
+  expect((await star).postDataJSON()).toEqual({ ids: [80], starred: true })
+})
+
+test('Back to the list keeps the focused row current', async ({ page }) => {
+  await page.keyboard.press('n')
+  await page.keyboard.press('n')
+  await page.keyboard.press('o')
+  await expect(button(page, 'Mark unread')).toBeVisible()
+  await page.goBack()
+  await expect(page.getByRole('heading', { name: 'Select an entry' })).toBeVisible()
+  await expect(row(page, 79)).toBeFocused()
+  const star = saved(page)
+  await page.keyboard.press('s')
+  expect((await star).postDataJSON()).toEqual({ ids: [79], starred: true })
+})
+
+for (const [key, target] of [['j', 9], ['k', 11]] as const) {
+  test(key + ' finds the neighbor of a deep-linked entry on a later page', async ({ page }) => {
+    await page.goto('/#library/all/10')
+    await page.reload()
+    await row(page, 80).waitFor()
+    await page.keyboard.press(key)
+    await expect(page).toHaveURL(new RegExp('/' + target + '$'))
+    await expect(row(page, target)).toBeFocused()
+    await expect(row(page, target)).toBeInViewport({ ratio: 1 })
+  })
+}
+
+test('a step waiting for a page ends on navigation or failure', async ({ page }) => {
+  const gates: ((status: number) => void)[] = []
+  async function answer(status: number) {
+    await expect.poll(() => gates.length).toBeGreaterThan(0)
+    gates.splice(0).forEach(gate => gate(status))
+  }
+  await page.route(url => url.searchParams.has('before'), async route => {
+    const status = await new Promise<number>(resolve => { gates.push(resolve) })
+    if (status === 200) await route.fallback()
+    else await route.fulfill({ status })
+  })
+  // Marking the article read restarts page loads, so let it finish.
+  const read = page.waitForResponse('**/api/entries/state')
+  await page.goto('/#library/all/10')
+  await read
+  await page.reload()
+  await row(page, 80).waitFor()
+  await expect(button(page, 'Mark unread')).toBeVisible()
+  await page.keyboard.press('k')
+  await answer(503)
+  const list = page.getByRole('region', { name: 'Entries' })
+  await list.evaluate(el => { el.parentElement!.scrollTop = el.scrollHeight })
+  await expect(page.getByRole('heading', { name: 'Couldn’t load entries' })).toBeVisible()
+  await expect(page).toHaveURL(/\/10$/)
+  // Pressing again retries. Opening another entry meanwhile wins.
+  await page.keyboard.press('k')
+  await expect.poll(() => gates.length).toBe(1)
+  await row(page, 35).click()
+  await expect(page).toHaveURL(/\/35$/)
+  await expect(button(page, 'Mark unread')).toBeVisible()
+  // Opening it restarts the load as well.
+  await expect.poll(() => gates.length).toBeGreaterThan(1)
+  await answer(200)
+  await expect(row(page, 30)).toBeAttached()
+  await expect(page).toHaveURL(/\/35$/)
+})
+
+test('unstarring the selected row moves on, and the last one leaves focus on the tab', async ({ page }) => {
+  for (const id of [80, 79, 78]) {
+    await page.keyboard.press('n')
+    await expect(row(page, id)).toBeFocused()
+    const response = page.waitForResponse('**/api/entries/state')
+    await page.keyboard.press('s')
+    await response
+  }
+  await page.keyboard.press('g')
+  await page.keyboard.press('s')
+  await row(page, 78).waitFor()
+  await page.keyboard.press('n')
+  await page.keyboard.press('n')
+  await expect(row(page, 79)).toBeFocused()
+  await page.keyboard.press('s')
+  await expect(row(page, 79)).toHaveCount(0)
+  await expect(row(page, 78)).toBeFocused()
+  const read = saved(page)
+  await page.keyboard.press('m')
+  expect((await read).postDataJSON()).toEqual({ ids: [78], read: true })
+  await page.keyboard.press('s')
+  await expect(row(page, 80)).toBeFocused()
+  await page.keyboard.press('s')
+  await expect(page.getByRole('heading', { name: 'No starred entries' })).toBeVisible()
+  await expect(button(page, 'Starred')).toBeFocused()
+  await page.keyboard.press('o')
+  await expect(page).toHaveURL(/#library\/starred$/)
+})
+
+test('unstarring the open article focuses it and keeps acting on it', async ({ page }) => {
+  for (const id of [80, 79]) {
+    await page.keyboard.press('n')
+    await expect(row(page, id)).toBeFocused()
+    const response = page.waitForResponse('**/api/entries/state')
+    await page.keyboard.press('s')
+    await response
+  }
+  await page.keyboard.press('g')
+  await page.keyboard.press('s')
+  await row(page, 80).waitFor()
+  await page.keyboard.press('j')
+  await expect(button(page, 'Mark unread')).toBeVisible()
+  await page.keyboard.press('s')
+  await expect(row(page, 80)).toHaveCount(0)
+  await expect(button(page, 'Star')).toBeVisible()
+  expect(await page.evaluate(() => !!document.activeElement?.querySelector('article'))).toBe(true)
+  const star = saved(page)
+  await page.keyboard.press('s')
+  expect((await star).postDataJSON()).toEqual({ ids: [80], starred: true })
+  await expect(row(page, 80)).toBeVisible()
+  await page.keyboard.press('j')
+  await expect(page).toHaveURL(/\/79$/)
+})
+
+test('a refresh replaces a first load that began before it', async ({ page }) => {
+  let release = () => {}
+  const gate = new Promise<void>(resolve => { release = resolve })
+  let loads = 0
+  await page.route('**/api/entries?*', async route => {
+    if (loads++) return route.fallback()
+    // The first answer was read before the refresh and arrives after it.
+    await gate
+    await route.fulfill({ json: { entries: [], snapshot: 80, next_before: null } }).catch(() => {})
+  })
+  await page.reload()
+  await page.getByRole('heading', { name: 'Loading entries…' }).waitFor()
+  await page.keyboard.press('r')
+  await expect(row(page, 81)).toBeVisible()
+  release()
+  await expect(row(page, 81)).toBeVisible()
+})
+
+test('refreshing one feed says why it was skipped', async ({ page }) => {
+  await page.route('**/api/feeds/1/refresh', route => route.fulfill({
+    json: { feed_id: 1, added: 0, error: { code: 'busy' }, retry_at: null },
+  }))
+  await page.getByRole('link', { name: /^Journal/ }).click()
+  await expect(page).toHaveURL(/#feed-1\/unread$/)
+  await page.keyboard.press('r')
+  await expect(page.getByRole('alert').filter({ hasText: 'This feed is already being refreshed.' })).toBeVisible()
 })
