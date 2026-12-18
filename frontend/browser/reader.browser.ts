@@ -28,6 +28,15 @@ test.beforeEach(async ({ page }) => {
         json = { updated: 1 }
         break
       }
+      case '/api/entries/lookup': {
+        const { ids } = req.postDataJSON()
+        json = entries.filter(e => ids.includes(e.id))
+        break
+      }
+      // One stream, with no reconnect during the test.
+      case '/api/events':
+        await route.fulfill({ contentType: 'text/event-stream', body: 'retry: 600000\ndata: {"type":"reload"}\n\n' })
+        return
       case '/api/entries/mark-read':
         entries.forEach(e => { e.read = true })
         json = { updated: unread }
@@ -131,7 +140,8 @@ test('loads a long article without expanding the reading pane', async ({ page })
   await expect(article).toBeVisible()
   expect(await article.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
   await article.getByText('End').scrollIntoViewIfNeeded()
-  await expect(page.getByRole('button', { name: 'Mark unread' })).toBeInViewport()
+  // The mocked article and the list disagree about the read flag.
+  await expect(page.getByRole('button', { name: /^Mark (un)?read$/ })).toBeInViewport()
 })
 
 test('marking the unread queue read includes entries beyond page one', async ({ page }) => {

@@ -320,14 +320,14 @@ export function Trouble({ feed, manage, refresh, isNamed = false }: {
 }
 
 export function RefreshStatus({ refresh, onShow, onDismiss }: {
-  refresh: Refresh, onShow: () => void, onDismiss: () => void,
+  refresh: Refresh, onShow?: () => void, onDismiss: () => void,
 }) {
   return <VStack gap={2}>
     {refresh.isPending && <ProgressBar label="Refreshing" value={refresh.done} max={refresh.total}
       hasValueLabel formatValueLabel={(value, max) => `${value} of ${max}`} />}
     <VStack role="status">{refresh.summary && <Text size="sm">{refresh.summary}</Text>}</VStack>
     {refresh.summary && <HStack gap={2}>
-      {refresh.updated.length > 0 && <Button size="sm" variant="secondary" label="Show" onClick={onShow} />}
+      {onShow && <Button size="sm" variant="secondary" label="Show" onClick={onShow} />}
       <Button size="sm" variant="ghost" label="Dismiss" onClick={onDismiss} />
     </HStack>}
   </VStack>
@@ -341,7 +341,7 @@ export function Welcome({ folders, onAdded }: { folders: Folder[], onAdded: (not
         Enter its address and fft looks for the feed.</Text>
       <AddFeedForm folders={folders} onAdded={onAdded} />
       <Text color="secondary">Coming from another reader? Export your feeds as OPML, then run
-        “fft import subscriptions.opml” in a terminal and reload this page.</Text>
+        “fft import subscriptions.opml” in a terminal.</Text>
     </VStack>
   </Center>
 }

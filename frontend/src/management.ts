@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react'
 import { useMutation, useQueryClient, type QueryClient, type QueryFilters } from '@tanstack/react-query'
 import type { ApiError, Feed, Problem, RefreshResult } from './api.generated'
+import { syncLibrary } from './live'
 import { RequestError, send } from './reading'
 
 export function name(feed: Feed) {
@@ -69,10 +70,8 @@ export function explain(error: Error): Advice {
 
 /** Reload what a change to subscriptions can affect. Resolves once the sidebar is current. */
 export async function reload(client: QueryClient, content: boolean) {
-  if (content) {
-    void refetch(client, { queryKey: ['entries'] })
-    void refetch(client, { queryKey: ['entry'] })
-  }
+  // Lists that aren't open load again when they are next shown.
+  if (content) syncLibrary(client, ['lists', 'article'])
   await Promise.all([refetch(client, { queryKey: ['feeds'] }), refetch(client, { queryKey: ['folders'] })])
 }
 
@@ -133,7 +132,9 @@ export function useRefresh() {
     },
     onMutate: () => setDone(0),
     onSettled: () => {
-      // Fill empty lists. Others offer their new articles instead of moving.
+      // Fill empty lists. Others offer their new articles instead of moving,
+      // also while there are no live updates.
+      void refetch(client, { queryKey: ['arrivals'] })
       void refetch(client, {
         queryKey: ['entries'],
         predicate: query => !(query.state.data as { pages: { entries: unknown[] }[] } | undefined)

@@ -1,7 +1,7 @@
 import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Theme } from '@astryxdesign/core/theme'
 import { defaultThemeSlug, themes } from './astryx-themes'
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { Center } from '@astryxdesign/core/Center'
 import { Text } from '@astryxdesign/core/Text'
 import { RequestError } from './reading'
@@ -36,6 +36,7 @@ export function Reader() {
 
 function Session({ mode, cycle }: { mode: string, cycle: () => void }) {
   const [status, setStatus] = useState<'checking' | 'ready' | 'login' | 'error'>('checking')
+  const expire = useCallback(() => setStatus('login'), [])
 
   const [client] = useState(() => {
     function onError(error: Error) {
@@ -63,7 +64,7 @@ function Session({ mode, cycle }: { mode: string, cycle: () => void }) {
   }, [])
 
   if (status === 'ready') return <QueryClientProvider client={client}>
-    <App mode={mode} cycle={cycle} />
+    <App mode={mode} cycle={cycle} onExpired={expire} />
   </QueryClientProvider>
   if (status === 'login') {
     return (
