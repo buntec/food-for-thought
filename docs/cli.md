@@ -1,0 +1,118 @@
+# Command line
+
+Run these commands with or without `fft serve`. They use the same local database.
+While running, `fft serve` automatically refreshes due feeds and streams
+[live updates](api.md#live-updates) for changes made through the API or CLI.
+
+```sh
+fft add https://example.org/
+fft add https://example.org/ --select https://example.org/atom.xml
+fft import subscriptions.opml
+fft list
+fft entries --limit 10
+fft refresh 1 3
+fft refresh --json
+fft remove 1
+```
+
+`fft --help` lists every command, and `fft <command> --help` its options.
+[Configuration](configuration.md) covers `serve`, `config` and `set-password`.
+
+## Add a feed
+
+`add` accepts RSS, Atom, JSON Feed or a site URL. URLs without a scheme use
+HTTPS. Use an explicit `http://` for plain HTTP. Embedded credentials are unsupported.
+Discovery checks page links, then common paths under the page directory, then
+the site root. Identical feeds at guessed paths count as one choice.
+Discovery keeps existing subscriptions in the choices without fetching
+their current or former URLs again. Other feeds at the same site remain
+selectable.
+
+If several candidates remain, choose one at the prompt or pass `--select` with
+its URL or one-based number. A temporarily unavailable advertised feed stays
+in the choices with its error so another feed is never selected by accident.
+The first articles are available immediately. The next scheduled fetch is
+due one hour later. Adding the same subscription again leaves it unchanged.
+Both outcomes show the stored URL and title.
+
+## Import OPML
+
+`fft import subscriptions.opml` reads OPML locally. A byte order mark takes
+precedence over the XML encoding declaration. UTF-8 is the default. Import
+also handles UTF-16 and declared legacy encodings such as ISO-8859-1.
+Attribute names are case-insensitive. The first repeated attribute wins.
+Bare ampersands and unknown entities stay literal.
+
+Use absolute HTTP(S) `xmlUrl` values without credentials. Legacy
+`feed://` links use HTTP. For `feed:http://` and `feed:https://`, import
+drops the `feed:` prefix. Import makes no network requests. It queues the
+first new feed immediately and each subsequent one a second later. Use
+`fft refresh` to fetch immediately without a running scheduler.
+
+Folders have one level. Nested folders become a single name such as
+`News / Local`. An outline with children and a missing or blank URL is a
+folder even if marked as RSS. Blank folder names are ignored. Only folders
+receiving new feeds are created. The first occurrence of a URL wins,
+ignoring fragments. Existing subscriptions keep their folder, title and
+schedule. A feed's initial title comes from `title`, then `text`, and may
+be absent until refresh.
+
+The report lists added and skipped URLs. Each invalid feed has a line number,
+a one-based outline number (including folders), a title when available and
+a reason. With `--json`, the object contains `added` and `skipped` URL arrays
+and an `invalid` array of objects with `line`, `outline`, nullable `title` and
+`reason`. Invalid feeds do not prevent a successful import. An unreadable
+file or broken XML structure fails the command without importing subscriptions.
+
+## Moved feeds
+
+After a permanent redirect, both `add` and `import` recognize the former URL
+until you unsubscribe. URLs discarded by older versions cannot be recovered.
+HTTP and HTTPS URLs remain distinct unless a permanent move connects them.
+
+## Refresh
+
+Use the IDs from `list` to refresh specific feeds or omit IDs for all feeds.
+Both modes bypass the normal schedule and local error backoff. They respect
+the publisher's Retry-After deadline and skip feeds already being fetched.
+HTTP 410 marks a feed gone. Name its ID to try again and restore scheduling
+on success. Refresh runs up to eight jobs at once and reports each distinct
+ID in order, even when another feed fails.
+
+Each JSON row has `id`, `added` (new article count or null) and `error`
+(message or null). Skipped rows also have `skipped`, with these possible values.
+
+- `busy` (another fetch holds the lock), `retry_at` (publisher deadline),
+  `disabled` and `gone` are normal skips when refreshing all feeds. So are
+  `missing` (removed before fetching) and `changed` (changed or removed
+  during the fetch). Both `added` and `error` are null for normal skips.
+- `unsupported` (source unavailable) and `cancelled` (scheduler shutdown)
+  count as failures. So does any skip for an explicitly named ID.
+  Failures include an `error` message and cause exit 3.
+
+For `retry_at`, text output and error messages show the deadline in UTC.
+The JSON row also includes `retry_at` in Unix seconds.
+
+## List articles
+
+`entries` shows the latest 20 by default, ordered by publication time with
+update and fetch time as fallbacks. Text output shows UTC dates, feed names
+(or URLs), read status and stars. JSON includes `feed_title`, `feed_url` and
+`date` in Unix seconds.
+
+## Remove a feed
+
+`remove` unsubscribes from a feed and deletes all its articles, including starred ones. Use `--yes` to confirm in scripts.
+
+## Output and exit codes
+
+With `--json`, commands skip prompts. Results go to stdout and errors to stderr.
+`list`, `entries` and `refresh` return arrays. `add` returns an object with `id`,
+`created`, `url` and the nullable `title`. `remove` returns the deleted ID in `removed`.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Success, including an existing subscription |
+| 1 | Operational failure or unconfirmed deletion |
+| 2 | Invalid arguments or selection needed. For ambiguous feeds, stderr includes `choices` |
+| 3 | Some or all refreshes failed. stdout still includes each ID with its new article count, skip reason or error |

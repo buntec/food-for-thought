@@ -1,0 +1,61 @@
+# Development
+
+Install stable Rust with Cargo, rustfmt and Clippy, [just](https://just.systems/) and Node.js 24 with npm.
+Optionally install [watchexec](https://watchexec.github.io/), which lets `just dev` restart the backend
+when Rust code changes.
+
+```sh
+just dev
+```
+
+This installs the frontend dependencies if needed, starts the backend and Vite, and opens the browser.
+React changes show up without a reload. Rust changes rebuild and restart the backend. Ctrl-C stops both.
+
+| Recipe | What it does |
+| --- | --- |
+| `just` | List all recipes |
+| `just dev` | Develop with hot reload |
+| `just dev-backend`, `just dev-frontend` | Run one half of `just dev`, for separate terminals |
+| `just run <args>` | Run any `fft` command, such as `just run config` |
+| `just test` | Run all tests. `just test-rust` and `just test-frontend` take a filter |
+| `just fmt` | Format the Rust code |
+| `just api-types` | Regenerate the frontend's API types after changing the Rust ones |
+| `just lint` | Check formatting, lints and types |
+| `just ci` | Run everything CI checks, including the release build. Run it before pushing |
+| `just build` | Build the standalone binary |
+| `just serve` | Build and run the standalone binary |
+| `just install` | Install `fft` into Cargo's bin directory |
+| `just reset` | Delete the development config and data |
+
+`dev`, `run` and `serve` keep their config and data in `.dev/`, apart from an installed fft. If you run
+`cargo run` yourself, set `FFT_CONFIG_DIR` and `FFT_DATA_DIR` first. Tests use temporary directories.
+Plain `cargo build` and `cargo test` need no frontend setup.
+
+## Development server
+
+Vite serves the page, normally at http://127.0.0.1:5173, and proxies `/api` to the backend. Try `/api/health`
+to check the connection. The debug backend serves only the API. `just dev` runs it on port 3100, so that an
+installed fft can keep port 3000. Use `just dev_port=4000 dev` for another port. Without just, set
+`FFT_BACKEND_PORT` to tell Vite where the backend is.
+
+## Standalone release
+
+`just build` builds the frontend and then `target/release/fft`, which embeds it. Only the binary is needed
+at runtime. It serves http://127.0.0.1:3000 with the default settings. If you run `cargo build --release`
+yourself, build the frontend first with `just build-frontend`. Cargo fails if the built page or its assets
+are missing from `frontend/dist`.
+
+## Errors and logging
+
+Return typed errors with context and their source in the library. Include the
+cause in `Display` and print only `Display` at the CLI to avoid repeating it.
+CLI commands send results to stdout and readable errors to stderr with a failing exit code.
+At server startup call `fft_core::init_server_logging` once and use `tracing`
+events with named fields. The subscriber writes JSON lines to stderr at the
+configured `log_level` (default `info`).
+
+## More
+
+- [Architecture](architecture.md) and the decisions behind it
+- [Feed ingestion](ingestion.md), [storage and migrations](storage.md) and the [reader API](api.md)
+- [Frontend rules](../frontend/AGENTS.md)
