@@ -443,3 +443,73 @@ async fn bare_link_without_id_stays_deleted() {
     assert_eq!(fetch(&db, id, vec![item("", "home")]).await, 0);
     assert!(db.entries(id).await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn mixed_missing_and_present_ids_reuse_their_own_rows() {
+    let (_dir, db, id) = setup().await;
+    let mut batch = vec![item("", "home"), item("known", "home")];
+    assert_eq!(fetch(&db, id, batch.clone()).await, 2);
+    let expected = db.entries(id).await.unwrap();
+    batch.reverse();
+    assert_eq!(fetch(&db, id, batch).await, 0);
+    assert_eq!(db.entries(id).await.unwrap(), expected);
+}
+
+#[tokio::test]
+async fn edited_body_keeps_state_when_the_other_shared_item_is_unchanged() {
+    for guid in ["", "same"] {
+        let (_dir, db, id) = setup().await;
+        let mut first = Entry {
+            title: Some("Update".into()),
+            content: Some("one".into()),
+            ..item(guid, "home")
+        };
+        let second = Entry {
+            content: Some("two".into()),
+            ..first.clone()
+        };
+        assert_eq!(fetch(&db, id, vec![first.clone(), second.clone()]).await, 2);
+        let key = db.entries(id).await.unwrap()[0].id;
+        db.set_entry_state(key, Some(true), Some(true))
+            .await
+            .unwrap();
+        let mut expected = db.entries(id).await.unwrap();
+        first.content = Some("revised".into());
+        expected[0].content = first.content.clone();
+        assert_eq!(fetch(&db, id, vec![second, first]).await, 0);
+        assert_eq!(db.entries(id).await.unwrap(), expected);
+    }
+}
+
+#[tokio::test]
+async fn retry_cannot_displace_another_publishers_match() {
+    let (_dir, db, id) = setup().await;
+    fetch(&db, id, vec![item("a", "shared"), item("z", "elsewhere")]).await;
+    fetch(&db, id, vec![item("b", "shared"), item("z", "shared")]).await;
+    let key = db.entries(id).await.unwrap()[1].id;
+    db.set_entry_state(key, Some(true), None).await.unwrap();
+    assert_eq!(
+        fetch(
+            &db,
+            id,
+            vec![item("a", "shared"), item("b", "shared"), item("z", "moved")]
+        )
+        .await,
+        1
+    );
+    let rows = db.entries(id).await.unwrap();
+    assert_eq!(rows[1].url.as_deref(), Some("moved"));
+    assert!(rows[1].read_at.is_some());
+}
+
+#[tokio::test]
+async fn stable_id_disambiguates_its_neighbor_with_changing_ids() {
+    let (_dir, db, id) = setup().await;
+    fetch(&db, id, vec![item("stable", "home"), item("one", "home")]).await;
+    for guid in ["two", "three"] {
+        assert_eq!(
+            fetch(&db, id, vec![item(guid, "home"), item("stable", "home")]).await,
+            0
+        );
+    }
+}

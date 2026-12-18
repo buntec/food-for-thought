@@ -64,12 +64,19 @@ struct Candidate {
     live: bool,
 }
 
+enum Match {
+    Found(Candidate),
+    Ambiguous,
+    Missing,
+}
+
 fn best_match(
     tx: &Transaction<'_>,
     feed: i64,
     keys: &Keys,
     repeated_id: bool,
-) -> Result<Option<Candidate>> {
+    claimed: &HashSet<i64>,
+) -> Result<Match> {
     let mut query = tx.prepare_cached(
         "SELECT k.entry_id, max(k.key=?2), max(k.key=?3),
                 i.title_date IS ?4, i.body IS ?5, e.id IS NOT NULL
@@ -106,21 +113,26 @@ fn best_match(
             .filter(|c| c.strength != Strength::Fallback)
             .count()
             > 1;
-    candidates.retain(|c| match c.strength {
-        Strength::Both => true,
-        Strength::PublisherId => !ambiguous_id,
-        Strength::Fallback => {
-            c.live
-                || (keys.title_date.is_some() && c.title_date)
-                || (keys.body.is_some() && c.body)
-                || (keys.id.is_none() && c.title_date && c.body)
-        }
+    // Count GUID collisions before excluding reserved rows. A repeated
+    // publisher ID remains ambiguous even if only one row is left.
+    candidates.retain(|c| {
+        !claimed.contains(&c.key)
+            && match c.strength {
+                Strength::Both => true,
+                Strength::PublisherId => !ambiguous_id,
+                Strength::Fallback => {
+                    c.live
+                        || (keys.title_date.is_some() && c.title_date)
+                        || (keys.body.is_some() && c.body)
+                        || (keys.id.is_none() && c.title_date && c.body)
+                }
+            }
     });
     // A previous alias can remain on two identities after they split.
     // Prefer the newer allocation on an otherwise identical double match.
     candidates.sort_by_key(|c| (c.strength, c.title_date, c.body, c.key));
     let Some(best) = candidates.pop() else {
-        return Ok(None);
+        return Ok(Match::Missing);
     };
     if best.strength == Strength::Fallback
         && keys.id.is_some()
@@ -128,9 +140,9 @@ fn best_match(
             .last()
             .is_some_and(|other| (other.title_date, other.body) == (best.title_date, best.body))
     {
-        return Ok(None);
+        return Ok(Match::Ambiguous);
     }
-    Ok(Some(best))
+    Ok(Match::Found(best))
 }
 
 fn remember(tx: &Transaction<'_>, feed: i64, key: i64, keys: &Keys) -> Result<()> {
@@ -175,36 +187,50 @@ pub(super) fn store(tx: &Transaction<'_>, feed: i64, entries: &[Entry]) -> Resul
 
     // Resolve against one snapshot. Reserve stronger matches before weaker
     // ones, with a deterministic tie break independent of response order.
+    let mut claimed = HashSet::new();
     let mut matches = Vec::new();
     for (keys, &index) in &distinct {
         let repeated_id = keys.id.as_ref().is_some_and(|id| repeated.contains(id));
-        let candidate = best_match(tx, feed, keys, repeated_id)?;
+        let candidate = best_match(tx, feed, keys, repeated_id, &claimed)?;
         matches.push((keys, index, candidate));
     }
-    matches.sort_by_key(|(keys, _, c)| {
-        (
-            std::cmp::Reverse(c.as_ref().map(|c| (c.strength, c.title_date, c.body))),
-            *keys,
-        )
+    matches.sort_by_key(|(keys, _, candidate)| {
+        let rank = match candidate {
+            Match::Found(c) => Some((c.strength, c.title_date, c.body)),
+            _ => None,
+        };
+        (std::cmp::Reverse(rank), *keys)
     });
-    let mut claimed = HashSet::new();
     let mut plan = Vec::new();
+    let mut retry = Vec::new();
     let mut stale_ids = Vec::new();
     for (keys, index, candidate) in matches {
-        let existing = match candidate {
-            Some(c) if claimed.insert(c.key) => Some(c.key),
-            Some(c) => {
-                // Former aliases are now separate articles. Leaving this ID
-                // on both would make a later link move ambiguous.
+        match candidate {
+            Match::Found(c) if claimed.insert(c.key) => plan.push((index, keys, Some(c.key))),
+            Match::Found(c) => {
+                // Split former aliases so a later link move follows the right ID.
                 if c.strength != Strength::Fallback
                     && let Some(id) = &keys.id
                     && !repeated.contains(id)
                 {
                     stale_ids.push((c.key, id));
                 }
-                None
+                retry.push((index, keys));
             }
-            None => None,
+            Match::Ambiguous => retry.push((index, keys)),
+            Match::Missing => plan.push((index, keys, None)),
+        }
+    }
+    // Reserve all first choices before considering alternatives. Re-query
+    // only collisions so a shared link doesn't require a matrix of matches.
+    for (index, keys) in retry {
+        let repeated_id = keys.id.as_ref().is_some_and(|id| repeated.contains(id));
+        let existing = match best_match(tx, feed, keys, repeated_id, &claimed)? {
+            Match::Found(c) => {
+                claimed.insert(c.key);
+                Some(c.key)
+            }
+            Match::Ambiguous | Match::Missing => None,
         };
         plan.push((index, keys, existing));
     }
