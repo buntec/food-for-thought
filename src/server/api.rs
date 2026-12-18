@@ -1,13 +1,14 @@
 use crate::{
     feeds::{
-        Discovery, DiscoveryError, FeedConfig, FetchError, Refresh, Scheduler, Skip, discover,
+        Candidate, Discovery, DiscoveryError, FeedConfig, FetchError, Problem, Refresh, Scheduler,
+        Skip, discover, discover_replacement, store_interval,
     },
     http::HttpClient,
     storage::{Storage, StorageError},
 };
 use axum::{
     Extension, Json, Router,
-    extract::Path,
+    extract::{Path, Query},
     http::StatusCode as Status,
     response::{IntoResponse, Response},
     routing::{get, patch, post, put},
@@ -15,6 +16,7 @@ use axum::{
 use futures_util::{StreamExt, stream};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
+use std::num::NonZeroU32;
 
 mod article;
 mod entries;
@@ -25,6 +27,7 @@ pub(super) fn routes() -> Router {
     Router::new()
         .route("/feeds", get(feeds).post(add))
         .route("/feeds/{id}", put(edit).delete(remove))
+        .route("/feeds/{id}/url", put(change_url))
         .route("/feeds/{id}/refresh", post(refresh))
         .route("/feeds/refresh", post(refresh_all))
         .route("/folders", get(folders).post(create))
@@ -92,6 +95,7 @@ enum Code {
 struct ApiError {
     code: Code,
     message: String,
+    problem: Option<Problem>,
     retry_after_seconds: Option<u64>,
 }
 impl From<Code> for ApiError {
@@ -99,6 +103,7 @@ impl From<Code> for ApiError {
         Self {
             code,
             message: code.to_string(),
+            problem: None,
             retry_after_seconds: None,
         }
     }
@@ -174,13 +179,28 @@ impl From<FetchError> for ApiError {
             FetchError::RateLimited { .. } => Code::RateLimited,
             FetchError::Gone(_) => Code::Gone,
         };
+        // A plugin's message has its own wording around a rate limit.
+        let problem = Some(match code {
+            Code::RateLimited => Problem::RateLimited,
+            _ => Problem::from_message(&message),
+        });
         Self {
             code,
             message,
+            problem,
             retry_after_seconds,
         }
     }
 }
+impl From<DiscoveryError> for ApiError {
+    fn from(err: DiscoveryError) -> Self {
+        match err {
+            DiscoveryError::Fetch(err) => err.into(),
+            DiscoveryError::Storage(err) => err.into(),
+        }
+    }
+}
+
 type Reply<T> = Result<Json<T>, Code>;
 type Db = Extension<Storage>;
 type Http = Extension<HttpClient>;
@@ -197,6 +217,8 @@ struct Feed {
     folder_id: Option<i64>,
     unread: i64,
     last_error: Option<String>,
+    problem: Option<Problem>,
+    fetch_interval_seconds: Option<u32>,
     last_success_at: Option<i64>,
     retry_after_until: Option<i64>,
     gone_at: Option<i64>,
@@ -204,14 +226,17 @@ struct Feed {
 
 async fn feeds(Extension(db): Db) -> Reply<Vec<Feed>> {
     const SQL: &str = "SELECT f.source,f.id,f.url,f.title,f.custom_title,f.site_url,f.folder_id,
-        f.last_error,f.last_success_at,f.retry_after_until,f.gone_at,
+        f.last_error,f.fetch_interval_seconds,f.last_success_at,f.retry_after_until,f.gone_at,
         (SELECT count(*) FROM entry_state WHERE feed_id=f.id AND read_at IS NULL) AS unread
         FROM feeds f ORDER BY id";
     let rows = db
         .read(|db| {
             db.prepare(SQL)?
                 .query_map([], |r| {
+                    let last_error: Option<String> = r.get("last_error")?;
                     Ok(Feed {
+                        problem: last_error.as_deref().map(Problem::from_message),
+                        fetch_interval_seconds: r.get("fetch_interval_seconds")?,
                         source: r.get("source")?,
                         id: r.get("id")?,
                         url: r.get("url")?,
@@ -220,7 +245,7 @@ async fn feeds(Extension(db): Db) -> Reply<Vec<Feed>> {
                         site_url: r.get("site_url")?,
                         folder_id: r.get("folder_id")?,
                         unread: r.get("unread")?,
-                        last_error: r.get("last_error")?,
+                        last_error,
                         last_success_at: r.get("last_success_at")?,
                         retry_after_until: r.get("retry_after_until")?,
                         gone_at: r.get("gone_at")?,
@@ -315,11 +340,7 @@ async fn add(
         biased;
         _ = scheduler.cancelled() => return Err(Code::Busy.into()),
         result = discover(&db, http, config) => result,
-    }
-    .map_err(|e| match e {
-        DiscoveryError::Fetch(err) => ApiError::from(err),
-        DiscoveryError::Storage(err) => ApiError::from(err),
-    })?;
+    }?;
     if candidates.is_empty() {
         return Err(Code::NotFeed.into());
     }
@@ -330,6 +351,10 @@ async fn add(
             .await?;
         return Ok(Json(Subscription::Subscribed { id, created }));
     }
+    choices(&db, candidates).await
+}
+
+async fn choices(db: &Storage, candidates: Vec<Candidate>) -> Result<Json<Subscription>, ApiError> {
     let mut choices = Vec::with_capacity(candidates.len());
     for candidate in candidates {
         let (title, error) = match candidate.result {
@@ -360,31 +385,94 @@ async fn add(
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
+struct FeedUrl {
+    url: String,
+}
+
+async fn change_url(
+    Extension(db): Db,
+    Extension(http): Http,
+    Extension(scheduler): Extension<Scheduler>,
+    Path(id): Path<i64>,
+    Json(input): Json<FeedUrl>,
+) -> Result<Json<Subscription>, ApiError> {
+    let url = FeedConfig::parse_url(&input.url).map_err(|_| Code::InvalidUrl)?;
+    let config = FeedConfig::builtin(url.into());
+    let current = db.feed(id).await?;
+    if current.config.source != config.source {
+        return Err(Code::Unsupported.into());
+    }
+    let mut candidates = tokio::select! {
+        biased;
+        _ = scheduler.cancelled() => return Err(Code::Busy.into()),
+        result = discover_replacement(&db, http, config, &current) => result?,
+    };
+    if candidates.is_empty() {
+        return Err(Code::NotFeed.into());
+    }
+    if candidates.len() > 1 {
+        return choices(&db, candidates).await;
+    }
+    let found = candidates.pop().unwrap();
+    let feed = match found.result? {
+        Discovery::Fetched(feed) => feed,
+        // Still the same address, so this is a named retry.
+        Discovery::Existing { id: owner, .. } if owner == id => {
+            let result = outcome(id, scheduler.refresh(id).await?);
+            if let Some(mut error) = result.error {
+                if let Some(at) = result.retry_at {
+                    let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
+                    error.retry_after_seconds = Some((at as u64).saturating_sub(now.as_secs()));
+                }
+                return Err(error);
+            }
+            return Ok(Json(Subscription::Subscribed { id, created: false }));
+        }
+        Discovery::Existing { .. } => return Err(Code::Conflict.into()),
+    };
+    if !db
+        .replace_url(id, found.config, *feed, scheduler.default_interval())
+        .await?
+    {
+        return Err(Code::Conflict.into());
+    }
+    Ok(Json(Subscription::Subscribed { id, created: false }))
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
 struct FeedSettings {
     #[serde(deserialize_with = "Deserialize::deserialize")]
     custom_title: Option<String>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     folder_id: Option<i64>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    #[cfg_attr(test, ts(type = "number | null"))]
+    fetch_interval_seconds: Option<NonZeroU32>,
 }
 fn changed(ok: bool) -> Result<Status, Code> {
     ok.then_some(Status::NO_CONTENT).ok_or(Code::NotFound)
 }
 async fn edit(
     Extension(db): Db,
+    Extension(scheduler): Extension<Scheduler>,
     Path(id): Path<i64>,
     Json(settings): Json<FeedSettings>,
 ) -> Result<Status, Code> {
     let title = settings.custom_title.map(clean).transpose()?;
-    changed(
-        db.write(move |db| {
-            db.execute(
-                "UPDATE feeds SET custom_title=?,folder_id=? WHERE id=?",
-                params![title, settings.folder_id, id],
-            )
-        })
-        .await?
-            > 0,
-    )
+    let default = scheduler.default_interval();
+    db.write(move |db| {
+        let tx = db.transaction()?;
+        store_interval(&tx, id, settings.fetch_interval_seconds, default)?;
+        tx.execute(
+            "UPDATE feeds SET custom_title=?,folder_id=? WHERE id=?",
+            params![title, settings.folder_id, id],
+        )?;
+        tx.commit()
+    })
+    .await?;
+    Ok(Status::NO_CONTENT)
 }
 async fn remove(Extension(db): Db, Path(id): Path<i64>) -> Result<Status, Code> {
     changed(db.remove_feed(id).await?)
@@ -471,11 +559,25 @@ fn outcome(feed_id: i64, r: Refresh) -> RefreshResult {
     };
     result
 }
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+struct RefreshQuery {
+    // Part of a client's refresh-all, which must not probe gone feeds.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
+    batch: bool,
+}
 async fn refresh(
     Extension(scheduler): Extension<Scheduler>,
     Path(id): Path<i64>,
+    Query(query): Query<RefreshQuery>,
 ) -> Reply<RefreshResult> {
-    let r = scheduler.refresh(id).await?;
+    let r = if query.batch {
+        scheduler.refresh_in_batch(id).await?
+    } else {
+        scheduler.refresh(id).await?
+    };
     if matches!(r, Refresh::Skipped(Skip::Missing)) {
         return Err(Code::NotFound);
     }

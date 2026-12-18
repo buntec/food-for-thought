@@ -74,7 +74,7 @@ pub struct PluginError {
     pub path: PathBuf,
     /// Longest publisher delay observed during a failed hook, including caught errors.
     pub rate_limit: Option<crate::http::RateLimit>,
-    detail: String,
+    pub(crate) detail: String,
 }
 
 #[derive(Debug, Clone)]

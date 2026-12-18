@@ -39,15 +39,12 @@ test.beforeEach(async ({ page }) => {
         entries.forEach(e => { e.read = true })
         json = { updated: unread }
         break
-      case '/api/feeds/refresh':
-      case '/api/folders/2/refresh':
+      case '/api/feeds/1/refresh':
         entries.unshift({ ...entries[0], id: 81, title: 'Story 81', read: false })
-        json = [
-          { feed_id: 1, added: 1, error: null, retry_at: null },
-          { feed_id: 3, added: 0, error: { code: 'fetch_failed' }, retry_at: null },
-          { feed_id: 4, added: 0, error: { code: 'gone' }, retry_at: null },
-          { feed_id: 5, added: 0, error: { code: 'rate_limited' }, retry_at: 1900000000 },
-        ]
+        json = { feed_id: 1, added: 1, error: null, retry_at: null }
+        break
+      case '/api/feeds/3/refresh':
+        json = { feed_id: 3, added: 0, error: { code: 'fetch_failed', problem: 'unreachable' }, retry_at: null }
         break
       default: json = {
         entry: entries.find(e => e.id === Number(pathname.split('/').pop())),
@@ -159,15 +156,68 @@ test('switches lists and filters, and skips collapsed feeds', async ({ page }) =
   await expect(page).toHaveURL(/#feed-3\/unread\/80$/)
 })
 
-test('r refreshes the list in scope and reports failed feeds', async ({ page }) => {
+const refreshes = (page: Page) => {
+  const paths: string[] = []
+  page.on('request', r => {
+    if (r.method() === 'POST' && r.url().includes('/refresh')) paths.push(r.url().split('/api/')[1])
+  })
+  return paths
+}
+
+test('r refreshes the feeds in this list, and . shows what is new', async ({ page }) => {
+  const paths = refreshes(page)
+  await page.keyboard.press('r')
+  await expect(page.getByText('1 new article. 1 feed couldn’t be refreshed.')).toBeVisible()
+  expect(paths.sort()).toEqual(['feeds/1/refresh?batch=true', 'feeds/3/refresh?batch=true'])
+  await expect(row(page, 81)).toHaveCount(0)
+  await page.keyboard.press('n')
+  await page.keyboard.press('.')
+  await expect(row(page, 81)).toBeVisible()
+  await expect(button(page, 'Unread')).toBeFocused()
+  await page.keyboard.press('Space')
+  await expect(page).toHaveURL(/#library\/unread\/81$/)
+})
+
+test('r in a folder or feed leaves out the others', async ({ page }) => {
+  const paths = refreshes(page)
   await page.keyboard.press('Shift+N')
   await expect(page).toHaveURL(/#folder-2\/unread$/)
-  await row(page, 80).waitFor()
-  const request = page.waitForRequest('**/api/folders/2/refresh')
   await page.keyboard.press('r')
-  expect((await request).method()).toBe('POST')
-  await expect(row(page, 81)).toBeVisible()
-  await expect(page.getByRole('alert').filter({ hasText: 'Couldn’t refresh 1 feed.' })).toBeVisible()
+  await expect(page.getByText('1 new article.', { exact: true })).toBeVisible()
+  expect(paths).toEqual(['feeds/1/refresh?batch=true'])
+  await page.getByRole('link', { name: /^Notes/ }).click()
+  await expect(page).toHaveURL(/#feed-3\/unread$/)
+  await page.keyboard.press('r')
+  await expect(page.getByText('Couldn’t refresh Notes.')).toBeVisible()
+  expect(paths).toEqual(['feeds/1/refresh?batch=true', 'feeds/3/refresh'])
+})
+
+test('entry shortcuts do nothing on a page without a list', async ({ page }) => {
+  const writes: string[] = []
+  page.on('request', r => { if (r.method() !== 'GET') writes.push(r.url()) })
+  await page.evaluate(() => { location.hash = 'problems' })
+  await expect(page.getByRole('heading', { name: 'All feeds are working' })).toBeVisible()
+  for (const key of ['n', 's', 'm', 'j', 'Space', 'Shift+A']) await page.keyboard.press(key)
+  await expect(page).toHaveURL(/#problems$/)
+  expect(writes).toEqual([])
+  await page.keyboard.press('Shift+N')
+  await expect(page).toHaveURL(/#library\/unread$/)
+  await page.keyboard.press('j')
+  await expect(row(page, 80)).toBeFocused()
+})
+
+test('shortcuts leave feed menus and dialogs alone', async ({ page }) => {
+  await page.getByRole('button', { name: /Notes/ }).click()
+  await expect(page.getByRole('menu')).toBeVisible()
+  await page.keyboard.press('j')
+  await page.keyboard.press('Escape')
+  await button(page, 'Add feed').click()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await page.keyboard.type('jr?')
+  await expect(page.getByRole('dialog').getByRole('textbox').first()).toHaveValue('jr?')
+  await page.keyboard.press('Escape')
+  await expect(page).not.toHaveURL(/\/\d+$/)
+  await expect(help(page)).toBeHidden()
 })
 
 test('Shift+A marks all read, plain a does not', async ({ page }) => {
@@ -361,29 +411,21 @@ test('unstarring the open article focuses it and keeps acting on it', async ({ p
 test('a refresh replaces a first load that began before it', async ({ page }) => {
   let release = () => {}
   const gate = new Promise<void>(resolve => { release = resolve })
-  let loads = 0
+  let isRefreshed = false
+  page.on('request', r => { isRefreshed ||= r.method() === 'POST' })
   await page.route('**/api/entries?*', async route => {
-    if (loads++) return route.fallback()
-    // The first answer was read before the refresh and arrives after it.
+    if (isRefreshed) return route.fallback()
+    // This answer was read before the refresh and arrives after it.
     await gate
     await route.fulfill({ json: { entries: [], snapshot: 80, next_before: null } }).catch(() => {})
   })
   await page.reload()
   await page.getByRole('heading', { name: 'Loading entries…' }).waitFor()
+  await page.getByRole('link', { name: /^Journal/ }).waitFor()
   await page.keyboard.press('r')
   await expect(row(page, 81)).toBeVisible()
   release()
   await expect(row(page, 81)).toBeVisible()
-})
-
-test('refreshing one feed says why it was skipped', async ({ page }) => {
-  await page.route('**/api/feeds/1/refresh', route => route.fulfill({
-    json: { feed_id: 1, added: 0, error: { code: 'busy' }, retry_at: null },
-  }))
-  await page.getByRole('link', { name: /^Journal/ }).click()
-  await expect(page).toHaveURL(/#feed-1\/unread$/)
-  await page.keyboard.press('r')
-  await expect(page.getByRole('alert').filter({ hasText: 'This feed is already being refreshed.' })).toBeVisible()
 })
 
 test('Tab reaches an article without links, so that arrow keys can scroll it', async ({ page }) => {

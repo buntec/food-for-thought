@@ -4,17 +4,21 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { defaultRangeExtractor, useVirtualizer, type Range, type VirtualItem } from '@tanstack/react-virtual'
 import { AppShell } from '@astryxdesign/core/AppShell'
 import { SideNav, SideNavItem } from '@astryxdesign/core/SideNav'
+import { useAnnounce } from '@astryxdesign/core/hooks'
 import { HStack, Layout, LayoutContent, LayoutHeader, LayoutPanel, VStack } from '@astryxdesign/core/Layout'
 import { Badge } from '@astryxdesign/core/Badge'
 import { Button } from '@astryxdesign/core/Button'
+import { Banner } from '@astryxdesign/core/Banner'
 import { EmptyState } from '@astryxdesign/core/EmptyState'
+import { Icon } from '@astryxdesign/core/Icon'
 import { List, ListItem } from '@astryxdesign/core/List'
 import { TabList, Tab } from '@astryxdesign/core/TabList'
 import { Heading, Text } from '@astryxdesign/core/Text'
-import { useAnnounce } from '@astryxdesign/core/hooks'
 import type { Entry, EntryDetail, Feed, Folder } from './api.generated'
 import { Article, date, originalUrl } from './Article'
-import { api, RequestError, useEntries, useReading, useRefresh } from './reading'
+import { FeedMenu, ManageDialogs, RefreshStatus, Trouble, Welcome, type Managing } from './ManageFeeds'
+import { name, trouble, useRefresh } from './management'
+import { api, RequestError, useEntries, useReading } from './reading'
 import { ShortcutHelp } from './ShortcutHelp'
 import { useShortcuts, useShortcutSetting } from './shortcuts'
 
@@ -27,10 +31,6 @@ function subscribe(update: () => void) {
 
 function go(hash: string) {
   location.hash = hash
-}
-
-function name(feed: Feed) {
-  return feed.custom_title || feed.title || feed.url
 }
 
 function total(feeds: Feed[]) {
@@ -46,13 +46,13 @@ type Cursor = { at: string, id: number, takesFocus: boolean }
 // A step that has to wait for more of the list before its target is known.
 type Waiting = { at: string, from: number | undefined, direction: 1 | -1, opens: boolean }
 
-function Rows({ entries, names, selected, cursor, request, onFocus, url, more, load, loads, positions, status }: {
+function Rows({ entries, names, selected, cursor, request, onFocus, url, place, more, load, loads, positions, status }: {
   cursor: number | undefined, request: Cursor | undefined, onFocus: (id: number) => void,
   positions: Positions, status: React.ReactNode,
-  entries: Entry[], names: Map<number, string>, selected: number, url: string,
+  entries: Entry[], names: Map<number, string>, selected: number, url: string, place: string,
   more: boolean, load: () => void, loads: number,
 }) {
-  const [saved] = useState(() => positions.get(url))
+  const [saved] = useState(() => positions.get(place))
   const ref = useRef<HTMLDivElement>(null)
   const getItemKey = useCallback((index: number) => entries[index].id, [entries])
   const cursorIndex = entries.findIndex(entry => entry.id === cursor)
@@ -70,9 +70,9 @@ function Rows({ entries, names, selected, cursor, request, onFocus, url, more, l
   })
   useLayoutEffect(() => {
     return () => {
-      positions.set(url, { offset: rows.scrollOffset ?? 0, measurements: rows.takeSnapshot() })
+      positions.set(place, { offset: rows.scrollOffset ?? 0, measurements: rows.takeSnapshot() })
     }
-  }, [positions, rows, url])
+  }, [positions, rows, place])
   const handled = useRef(request)
   const followCursor = useEffectEvent(() => {
     const isRequested = request !== handled.current && request?.takesFocus
@@ -126,6 +126,7 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
   const [positions] = useState<Positions>(() => new Map())
   const hash = useSyncExternalStore(subscribe, () => location.hash)
   const [, scope = 'library', filter = 'unread', id] = route.exec(hash) ?? []
+  const problems = hash === '#problems'
   const url = '#' + scope + '/' + filter
   const scopeId = Number(scope.split('-')[1])
   const constraints = {
@@ -137,6 +138,15 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
   const subscriptions = useQuery({ queryKey: ['feeds'], queryFn: ({ signal }) => api<Feed[]>('feeds', { signal }) })
   const folders = useQuery({ queryKey: ['folders'], queryFn: () => api<Folder[]>('folders') })
   const reading = useReading()
+  const client = useQueryClient()
+  const refresh = useRefresh()
+  const [managing, setManaging] = useState<Managing | null>(null)
+  const [notice, setNotice] = useState<string>()
+  const announce = useAnnounce()
+  const refreshAll = useRef<HTMLButtonElement>(null)
+  // Scroll positions belong to one snapshot of the lists.
+  const [generation, setGeneration] = useState(0)
+  const place = generation + url
   const feeds = reading.feeds(subscriptions.data ?? [])
   const names = new Map(feeds.map(feed => [feed.id, name(feed)]))
   const loaded = pages.data?.pages.flatMap(page => page.entries.map(reading.project)) ?? []
@@ -154,9 +164,42 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
   }, [entries.length, hasNextPage, isFetching, isError, loadMore, loads])
   const title = constraints.feed_id ? names.get(scopeId) : constraints.folder_id
     ? folders.data?.find(folder => folder.id === scopeId)?.name : 'All feeds'
-  function nav(key: string, label: string, count: number, children?: React.ReactNode) {
+  function nav(key: string, label: string, count: number, children?: React.ReactNode, feed?: Feed) {
     return <SideNavItem key={key} label={label} href={'#' + key + '/' + filter}
-      isSelected={scope === key} endContent={<Badge label={count} />}>{children}</SideNavItem>
+      isSelected={!problems && scope === key}
+      endContent={<>
+        {feed && trouble(feed) && <Icon icon="warning" color="warning" size="sm" label="Has a problem" />}
+        <Badge label={count} />
+      </>}
+      actions={feed && <FeedMenu feed={feed} manage={setManaging} refresh={refresh.one}
+        isBusy={refresh.isPending} isRefreshing={refresh.has(feed)} />}>{children}</SideNavItem>
+  }
+  const feedItem = (feed: Feed) => nav('feed-' + feed.id, name(feed), feed.unread, undefined, feed)
+  const failing = feeds.filter(trouble)
+  const current = feeds.find(feed => feed.id === constraints.feed_id)
+  const isEmpty = !!subscriptions.data && !feeds.length
+  function inform(message?: string) {
+    setNotice(message)
+    if (message) announce(message)
+  }
+  // The buttons disappear, so keep the keyboard focus beside them.
+  function dismissRefresh() {
+    refreshAll.current?.focus()
+    refresh.dismiss()
+  }
+  function showNew() {
+    const updated = refresh.updated.filter(id => feeds.some(feed => feed.id === id))
+    dismissRefresh()
+    setGeneration(generation + 1)
+    void client.resetQueries({ queryKey: ['entries'] })
+    // Stay if the current list has all the new articles.
+    const inScope = updated.every(id => feeds.some(feed => feed.id === id
+      && (!constraints.feed_id || feed.id === scopeId) && (!constraints.folder_id || feed.folder_id === scopeId)))
+    const leaves = problems || filter === 'starred' || !inScope
+    if (leaves) {
+      location.assign('#' + (updated.length === 1 ? 'feed-' + updated[0] : 'library') + '/unread')
+    }
+    return leaves
   }
   const first = pages.data?.pages[0]
   const [moved, setMoved] = useState<Cursor>()
@@ -167,12 +210,11 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
   if (waiting && (waiting.at !== hash || waiting.from !== cursor)) setWaiting(undefined)
   const scroller = useRef<HTMLDivElement>(null)
   const tabs = useRef<Record<string, HTMLButtonElement | null>>({})
-  const client = useQueryClient()
-  const announce = useAnnounce()
-  const { refresh, isPending: isRefreshing, ...refreshing } = useRefresh(added =>
-    announce(added ? `${added} new ${added === 1 ? 'entry' : 'entries'}` : 'No new entries'))
-  const refreshList = () => {
-    if (!isRefreshing) refresh((scope === 'library' ? 'feeds' : scope.replace('-', 's/')) + '/refresh')
+  function refreshList() {
+    if (current) return refresh.one(current)
+    const shown = problems ? failing
+      : feeds.filter(feed => !constraints.folder_id || feed.folder_id === scopeId)
+    if (shown.length) refresh.all(shown)
   }
   const canMarkAll = first && !reading.marking && subscriptions.data
     && (pages.hasNextPage || entries.some(entry => !entry.read))
@@ -225,9 +267,9 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
   const isListed = entries.some(entry => entry.id === cursor)
   const before = useRef({ url, cursor, isListed })
   const leaveRow = useEffectEvent(() => {
-    const { current } = before
+    const previous = before.current
     before.current = { url, cursor, isListed }
-    if (isListed || !current.isListed || current.url !== url || current.cursor !== cursor || cursor === undefined) return
+    if (isListed || !previous.isListed || previous.url !== url || previous.cursor !== cursor || cursor === undefined) return
     const lostFocus = !document.activeElement || document.activeElement === document.body
     const tab = tabs.current[filter]
     if (cursor === Number(id)) {
@@ -258,7 +300,7 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
     // Holding Space stops at the end instead of racing through the queue.
     if (!event.repeat) step(direction, true)
   }
-  function current() {
+  function currentEntry() {
     const opened = cursor === Number(id) ? client.getQueryState<EntryDetail>(['entry', cursor]) : undefined
     if (opened?.error instanceof RequestError && opened.error.status === 404) return
     const entry = opened?.data?.entry ?? entries.find(item => item.id === cursor)
@@ -267,7 +309,7 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
   function toggle(flag: 'read' | 'starred') {
     // Opening an article marks it read once it has loaded, undoing this.
     const isOpening = cursor === Number(id) && client.getQueryState(['entry', cursor])?.status === 'pending'
-    const entry = current()
+    const entry = currentEntry()
     if (!entry || (flag === 'read' && isOpening)) return
     const next = !entry[flag]
     reading.mutate({ entry, patch: flag === 'read' ? { read: next } : { starred: next } })
@@ -302,44 +344,66 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
   }
   const [hasShortcuts, setHasShortcuts] = useShortcutSetting()
   useShortcuts({
-    next: () => step(1, true), previous: () => step(-1, true),
-    selectNext: () => step(1, false), selectPrevious: () => step(-1, false),
-    open, pageDown: event => page(1, event), pageUp: event => page(-1, event),
-    read: () => toggle('read'), star: () => toggle('starred'),
-    original() {
-      const entry = current()
-      const original = entry && originalUrl(entry)
-      if (original) window.open(original, '_blank', 'noopener,noreferrer')
-    },
-    markAll, refresh: refreshList,
+    // Without a visible list these would act on entries the user can't see.
+    ...(!problems && !isEmpty && {
+      next: () => step(1, true), previous: () => step(-1, true),
+      selectNext: () => step(1, false), selectPrevious: () => step(-1, false),
+      open, pageDown: event => page(1, event), pageUp: event => page(-1, event),
+      read: () => toggle('read'), star: () => toggle('starred'),
+      original() {
+        const entry = currentEntry()
+        const original = entry && originalUrl(entry)
+        if (original) window.open(original, '_blank', 'noopener,noreferrer')
+      },
+      markAll,
+    }),
+    ...(!isEmpty && {
+      unread: () => show('unread'), all: () => show('all'), starred: () => show('starred'),
+    }),
+    ...(refresh.updated.length > 0 && {
+      showNew() {
+        setMoved(undefined)
+        setWaiting(undefined)
+        // A tab leaves Space free for reading, unlike the Refresh button.
+        const tab = showNew() ? 'unread' : filter
+        tabs.current[tab]?.focus()
+      },
+    }),
+    refresh: refreshList,
     nextList: () => stepList(1), previousList: () => stepList(-1),
-    unread: () => show('unread'), all: () => show('all'), starred: () => show('starred'),
     help: openHelp,
   }, hasShortcuts)
 
-  const problems = [
-    reading.error && { message: 'Couldn’t save the change.', dismiss: reading.dismiss },
-    refreshing.error && { message: refreshing.error, dismiss: refreshing.dismiss },
-  ].filter(problem => !!problem)
-  const feedItem = (feed: Feed) => nav('feed-' + feed.id, name(feed), feed.unread)
   const status = pages.isError
     ? <EmptyState title="Couldn’t load entries" actions={
       <Button label="Retry" onClick={() => pages.isFetchNextPageError ? pages.fetchNextPage() : pages.refetch()} />
     } />
     : pages.isFetching ? <EmptyState isCompact title="Loading entries…" /> : null
   return <><AppShell contentPadding={0} mobileNav={false}
-    banner={problems.length > 0 && <VStack gap={0}>
-      {problems.map(({ message, dismiss }) => <HStack key={message} padding={2} vAlign="center" gap={3}>
-        <strong role="alert">{message}</strong>
-        <Button variant="ghost" label="Dismiss" onClick={dismiss} />
-      </HStack>)}
-    </VStack>}
+    banner={(reading.error || notice) && <>
+      {reading.error && <HStack padding={2} vAlign="center" gap={3}>
+        <strong role="alert">Couldn’t save the change.</strong>
+        <Button variant="ghost" label="Dismiss" onClick={reading.dismiss} />
+      </HStack>}
+      {notice && <Banner key={notice} status="info" container="section" title={notice}
+        isDismissable onDismiss={() => setNotice(undefined)} />}
+    </>}
     sideNav={<SideNav header={<Heading level={3}>food-for-thought</Heading>}
+      topContent={!isEmpty && <VStack gap={2}>
+        <HStack gap={2} wrap="wrap">
+          <Button size="sm" variant="primary" label="Add feed" onClick={() => setManaging({ action: 'add' })} />
+          <Button size="sm" variant="secondary" label="Refresh all" ref={refreshAll} isDisabled={!subscriptions.data || refresh.isPending}
+            onClick={() => refresh.all(feeds)} />
+        </HStack>
+        <RefreshStatus refresh={refresh} onShow={showNew} onDismiss={dismissRefresh} />
+      </VStack>}
       footer={<VStack gap={2}>
         <Button variant="secondary" label="Keyboard shortcuts" onClick={openHelp} />
         <Button variant="secondary" label={'Appearance · ' + mode} onClick={cycle} />
       </VStack>}>
       {nav('library', 'All feeds', total(feeds))}
+      {failing.length > 0 && <SideNavItem label="Feeds with problems" href="#problems" isSelected={problems}
+        icon="warning" endContent={<Badge label={failing.length} />} />}
       {subscriptions.isPending || folders.isPending ? <Text>Loading feeds…</Text>
         : subscriptions.isError || folders.isError
           ? <Button label="Retry loading feeds" onClick={() => { void subscriptions.refetch(); void folders.refetch() }} />
@@ -349,17 +413,25 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
               return nav('folder-' + folder.id, folder.name, total(group), group.map(feedItem))
             })}
             {feeds.filter(feed => feed.folder_id === null).map(feedItem)}
-            {!feeds.length && <Text>No subscriptions yet.</Text>}
           </>}
     </SideNav>}>
-    <Layout height="fill" header={<LayoutHeader padding={0} hasDivider>
+    <ManageDialogs managing={managing} folders={folders.data ?? []} onClose={() => setManaging(null)} onAdded={inform}
+      onFixed={() => { if (!refresh.isPending && !refresh.updated.length) refresh.dismiss() }}
+      onRemoved={feed => { if (constraints.feed_id === feed.id) location.hash = 'library/unread' }} />
+    {isEmpty ? <Welcome folders={folders.data ?? []} onAdded={inform} />
+      : problems ? <Layout height="fill"
+        header={<LayoutHeader padding={4} hasDivider><Heading level={2}>Feeds with problems</Heading></LayoutHeader>}
+        content={<LayoutContent padding={4} isScrollable>
+          {failing.length ? <VStack gap={4}>
+            {failing.map(feed => <Trouble key={feed.id} feed={feed} manage={setManaging} refresh={refresh} isNamed />)}
+          </VStack> : <EmptyState title={subscriptions.data ? 'All feeds are working' : 'Loading feeds…'} />}
+        </LayoutContent>} />
+    : <Layout height="fill" header={<LayoutHeader padding={0} hasDivider>
       <VStack gap={0}>
+        {current && <Trouble feed={current} manage={setManaging} refresh={refresh} />}
         <HStack gap={3} vAlign="center" hAlign="between" wrap="wrap" padding={4}>
           <Heading level={2} maxLines={1}>{title ?? 'Entries'}</Heading>
-          <HStack gap={2}>
-            <Button size="sm" variant="secondary" label="Refresh" isLoading={isRefreshing} onClick={refreshList} />
-            <Button size="sm" variant="secondary" label="Mark all read" isDisabled={!canMarkAll} onClick={markAll} />
-          </HStack>
+          <Button size="sm" variant="secondary" label="Mark all read" isDisabled={!canMarkAll} onClick={markAll} />
         </HStack>
         <TabList value={filter} onChange={value => { location.hash = scope + '/' + value }}>
           <Tab value="unread" label="Unread" ref={tab => { tabs.current.unread = tab }} />
@@ -369,7 +441,7 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
       </VStack>
     </LayoutHeader>}
       content={entries.length
-        ? <Rows key={url} positions={positions} status={status} entries={entries} names={names} url={url} selected={Number(id)}
+        ? <Rows key={place} place={place} positions={positions} status={status} entries={entries} names={names} url={url} selected={Number(id)}
           cursor={cursor} request={moved}
           onFocus={entry => { if (entry !== cursor) setMoved({ at: hash, id: entry, takesFocus: false }) }}
           more={pages.hasNextPage && !pages.isFetching && !pages.isError} load={loadMore} loads={loads} />
@@ -379,7 +451,7 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
       end={<LayoutPanel width="58%" padding={0} hasDivider label="Reading pane">
         {id ? <Article key={id} id={Number(id)} reading={reading} scroller={scroller} />
           : <VStack padding={6}><EmptyState title="Select an entry" description="Choose an article from the list to read it here." /></VStack>}
-      </LayoutPanel>} />
+      </LayoutPanel>} />}
   </AppShell>
   {isHelpOpen !== undefined && <ShortcutHelp isOpen={isHelpOpen} onOpenChange={setHelpOpen}
     isEnabled={hasShortcuts} onEnabledChange={setHasShortcuts} />}

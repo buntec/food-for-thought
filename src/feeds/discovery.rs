@@ -1,5 +1,5 @@
 use super::builtin::Document;
-use super::{FeedConfig, FeedSource, FetchError, FetchResult, TemporaryError};
+use super::{Feed, FeedConfig, FeedSource, FetchError, FetchResult, TemporaryError};
 use crate::{
     http::HttpClient,
     storage::{Storage, StorageError},
@@ -130,14 +130,22 @@ async fn probe(
     http: &HttpClient,
     url: &str,
     guessed: bool,
+    replacing: Option<&(i64, String)>,
 ) -> Result<ControlFlow<Discovery, crate::http::Response>, DiscoveryError> {
     let response = http
         .get_until(url, None, |target, permanent| {
             let config = FeedConfig::builtin(target.to_string());
+            // IDs are positive.
+            let ignored = replacing
+                .filter(|(_, current)| *current != config.url)
+                .map_or(0, |(id, _)| *id);
             async move {
                 db.subscription_id(config)
                     .await
-                    .map(|id| id.map(|id| Discovery::Existing { id, permanent }))
+                    .map(|id| {
+                        id.filter(|&id| id != ignored)
+                            .map(|id| Discovery::Existing { id, permanent })
+                    })
                     .transpose()
             }
         })
@@ -157,6 +165,7 @@ async fn verified(
     http: &HttpClient,
     urls: &[Url],
     guessed: bool,
+    replacing: Option<&(i64, String)>,
 ) -> Result<Vec<Candidate>, DiscoveryError> {
     let mut candidates = Vec::new();
     for chunk in urls.chunks(4) {
@@ -166,8 +175,9 @@ async fn verified(
             let config = FeedConfig::builtin(url.to_string());
             let db = db.clone();
             let http = http.clone();
+            let replacing = replacing.cloned();
             jobs.spawn(async move {
-                let result = probe(&db, &http, &config.url, guessed).await;
+                let result = probe(&db, &http, &config.url, guessed, replacing.as_ref()).await;
                 (index, config, result)
             });
         }
@@ -251,7 +261,29 @@ pub async fn discover(
     http: HttpClient,
     config: FeedConfig,
 ) -> Result<Vec<Candidate>, DiscoveryError> {
-    let page = match probe(db, &http, &config.url, false).await? {
+    search(db, http, config, None).await
+}
+
+/// Look for a new address for a subscription. Its former URLs count as new and are
+/// fetched. Its current URL is reported as `Existing` without a request, so that the
+/// caller can leave fetching it to the scheduler, with its lock and deadlines.
+pub async fn discover_replacement(
+    db: &Storage,
+    http: HttpClient,
+    config: FeedConfig,
+    feed: &Feed,
+) -> Result<Vec<Candidate>, DiscoveryError> {
+    let replacing = (feed.id, feed.config.url.clone());
+    search(db, http, config, Some(&replacing)).await
+}
+
+async fn search(
+    db: &Storage,
+    http: HttpClient,
+    config: FeedConfig,
+    replacing: Option<&(i64, String)>,
+) -> Result<Vec<Candidate>, DiscoveryError> {
+    let page = match probe(db, &http, &config.url, false, replacing).await? {
         Break(found) => {
             return Ok(vec![Candidate {
                 config,
@@ -265,7 +297,7 @@ pub async fn discover(
         return Err(FetchError::NotFeed.into());
     }
     let advertised = links(&page.url, &body);
-    let found = verified(db, &http, &advertised, false).await?;
+    let found = verified(db, &http, &advertised, false, replacing).await?;
     if !found.is_empty() {
         return Ok(found);
     }
@@ -285,7 +317,7 @@ pub async fn discover(
             .filter_map(|path| base.join(&path[1..]).ok())
             .filter(|url| url != &page.url && !advertised.contains(url))
             .collect();
-        let found = verified(db, &http, &guesses, true).await?;
+        let found = verified(db, &http, &guesses, true, replacing).await?;
         if !found.is_empty() || base.path() == "/" {
             return Ok(found);
         }

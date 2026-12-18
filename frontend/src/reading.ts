@@ -1,20 +1,33 @@
 import { useState } from 'react'
 import { useInfiniteQuery, useMutation, useMutationState, useQueryClient, type InfiniteData } from '@tanstack/react-query'
-import type { Entry, EntryDetail, EntryPage, EntryQuery, Feed, MarkRead, RefreshResult, StateChange, Updated } from './api.generated'
+import type { ApiError, Entry, EntryDetail, EntryPage, EntryQuery, Feed, MarkRead, StateChange, Updated } from './api.generated'
 
 export class RequestError extends Error {
   readonly status: number
+  readonly detail: ApiError | null
 
-  constructor(status: number) {
+  constructor(status: number, detail: ApiError | null = null) {
     super(`Request failed (${status})`)
     this.status = status
+    this.detail = detail
   }
 }
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch('/api/' + path, init)
-  if (!response.ok) throw new RequestError(response.status)
-  return response.json()
+  if (!response.ok) {
+    // Listener policies and proxies can answer without an ApiError.
+    const detail = await response.json().catch(() => null)
+    throw new RequestError(response.status, detail?.code ? detail : null)
+  }
+  return response.status === 204 ? undefined as T : response.json()
+}
+
+export function send<T = void>(method: string, path: string, body?: unknown, signal?: AbortSignal) {
+  return api<T>(path, {
+    method, signal,
+    ...(body !== undefined && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+  })
 }
 
 export function useEntries(filter: EntryQuery) {
@@ -82,11 +95,9 @@ export function useReading() {
       const single = 'entry' in change
       const body: StateChange | MarkRead = single
         ? { ids: [change.entry.id], ...change.patch } : change.list
-      const result = await api<Updated>(single ? 'entries/state' : 'entries/mark-read', {
-        method: single ? 'PATCH' : 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      })
+      const result = await (single
+        ? send<Updated>('PATCH', 'entries/state', body)
+        : send<Updated>('POST', 'entries/mark-read', body))
       if (single && !result.updated) throw new Error('Entry no longer exists')
     },
     onSuccess(_, change) {
@@ -141,56 +152,5 @@ export function useReading() {
     mutate, marking: pending.some(change => 'list' in change), error, dismiss: () => setError(false),
     project: (entry: Entry) => pending.reduce(apply, entry),
     feeds: (feeds: Feed[]) => pending.reduce(counts, feeds),
-  }
-}
-
-// Nothing went wrong with feeds skipped for these reasons, as in `fft refresh`.
-const skips = ['busy', 'changed', 'disabled', 'gone', 'not_found']
-
-/** What to tell the user after a refresh, apart from the number of new entries. */
-export function refreshProblem(results: RefreshResult[], isSingle: boolean): string | null {
-  const failed = results.filter(({ error, retry_at }) =>
-    error && retry_at === null && !skips.includes(error.code)).length
-  if (!isSingle) return failed ? `Couldn’t refresh ${failed} ${failed === 1 ? 'feed' : 'feeds'}.` : null
-  const [{ error, retry_at }] = results
-  if (!error) return null
-  if (retry_at !== null) {
-    const time = new Date(retry_at * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
-    return `The site asked fft to wait until ${time}.`
-  }
-  switch (error.code) {
-    case 'busy': return 'This feed is already being refreshed.'
-    case 'changed': return 'This feed changed during the refresh. Try again.'
-    case 'disabled': return 'This feed is turned off.'
-    case 'gone': return 'The publisher says this feed is gone for good.'
-    default: return 'Couldn’t refresh this feed.'
-  }
-}
-
-export function useRefresh(onRefreshed: (added: number) => void) {
-  const client = useQueryClient()
-  const { mutate, isPending, data, isError, reset } = useMutation({
-    mutationKey: ['refresh'],
-    mutationFn: async (path: string) => {
-      const result = await api<RefreshResult | RefreshResult[]>(path, { method: 'POST' })
-      const isSingle = !Array.isArray(result)
-      const results = isSingle ? [result] : result
-      return { results, problem: refreshProblem(results, isSingle) }
-    },
-    onSuccess({ results, problem }) {
-      // Asking for a refresh also asks for a fresh queue. Invalidating alone
-      // would reuse a first load that began before the refresh finished.
-      for (const key of ['feeds', 'folders', 'entries']) {
-        void client.cancelQueries({ queryKey: [key] })
-          .then(() => client.invalidateQueries({ queryKey: [key] }))
-      }
-      const added = results.reduce((sum, result) => sum + result.added, 0)
-      // The banner announces problems itself.
-      if (added || !problem) onRefreshed(added)
-    },
-  })
-  return {
-    refresh: mutate, isPending, dismiss: reset,
-    error: isError ? 'Couldn’t refresh.' : data?.problem ?? null,
   }
 }

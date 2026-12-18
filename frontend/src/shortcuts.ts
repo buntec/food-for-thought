@@ -23,6 +23,7 @@ export const shortcuts = [
   { action: 'original', group: 'Entry', label: 'Open original in a new tab', keys: ['v'] },
   { action: 'markAll', group: 'Lists', label: 'Mark all read', keys: ['shift+a'] },
   { action: 'refresh', group: 'Lists', label: 'Refresh feeds in this list', keys: ['r'] },
+  { action: 'showNew', group: 'Lists', label: 'Show new articles after a refresh', keys: ['.'] },
   { action: 'nextList', group: 'Lists', label: 'Next feed or folder', keys: ['shift+n'], repeats: true },
   { action: 'previousList', group: 'Lists', label: 'Previous feed or folder', keys: ['shift+p'], repeats: true },
   { action: 'unread', group: 'Lists', label: 'Show unread', keys: ['g u'] },
@@ -32,7 +33,8 @@ export const shortcuts = [
 ] as const satisfies readonly Shortcut[]
 
 type Action = typeof shortcuts[number]['action']
-export type Handlers = Record<Action, (event: KeyboardEvent) => void>
+// Leave out actions that aren't available. Their keys then do what they normally do.
+export type Handlers = Partial<Record<Action, (event: KeyboardEvent) => void>>
 
 const sequenceTimeout = 1500
 
@@ -48,8 +50,10 @@ function isTaken(event: KeyboardEvent, key: string) {
   const { target } = event
   if (!(target instanceof Element)) return false
   if (target instanceof HTMLElement && target.isContentEditable) return true
+  // A menu button keeps the focus for a moment while its menu opens.
   if (target.closest('input, textarea, select, [role="textbox"], [role="combobox"], [role="listbox"], '
-    + '[role="menu"], [role="dialog"], [role="alertdialog"]')) return true
+    + '[role="menu"], [role="dialog"], [role="alertdialog"], '
+    + '[aria-haspopup][aria-expanded="true"]')) return true
   const control = 'summary, audio, video, [role="button"], '
   // The current tab has nothing to activate, so Space can still scroll.
   if (key.endsWith('space')) return !!target.closest(control + 'button:not([aria-current])')
@@ -76,12 +80,13 @@ export function useShortcuts(handlers: Handlers, isEnabled: boolean) {
       const keys = start + key
       const shortcut = shortcuts.find((item: Shortcut) => item.keys.includes(keys))
       if (shortcut) {
-        event.preventDefault()
-        if (event.repeat && !('repeats' in shortcut)) return
         // The address changes before its event arrives. Render it first, so that
         // a quick second key acts on the new list.
         flushSync(() => window.dispatchEvent(new HashChangeEvent('hashchange')))
-        latest.current[shortcut.action](event)
+        const handler = latest.current[shortcut.action]
+        if (!handler) return
+        event.preventDefault()
+        if (!event.repeat || 'repeats' in shortcut) handler(event)
       } else if (shortcuts.some(item => item.keys.some(other => other.startsWith(keys + ' ')))) {
         event.preventDefault()
         prefix = { keys: keys + ' ', expires: event.timeStamp + sequenceTimeout }
