@@ -1,9 +1,9 @@
 //! Services shared by plugin invocations in the parent process.
+use crate::scrape::page_text;
 use crate::{
-    http::{HttpClient, RateLimit, Response},
+    http::{HttpClient, RateLimit},
     storage::Storage,
 };
-use encoding_rs::Encoding;
 use reqwest::{StatusCode, Url, header::*};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -40,29 +40,6 @@ pub(super) enum Request {
 
 // A page carries the final URL and body. KV reads use only the body.
 pub(super) type Reply = Result<(String, Option<String>), String>;
-
-fn page_text(response: &Response) -> Result<String, String> {
-    let bytes = &response.body;
-    let encoding = Encoding::for_bom(bytes)
-        .map(|(encoding, _)| encoding)
-        .or_else(|| response.charset())
-        .or_else(|| {
-            // Limit charset sniffing in the parent to the HTML declaration window.
-            let prefix = &bytes[..bytes.len().min(1024)];
-            if !prefix.trim_ascii_start().starts_with(b"<") {
-                return None;
-            }
-            let doc = scraper::Html::parse_document(&String::from_utf8_lossy(prefix));
-            doc.select(&scraper::Selector::parse("meta[charset]").unwrap())
-                .find_map(|el| Encoding::for_label(el.attr("charset")?.as_bytes()))
-        })
-        .unwrap_or(encoding_rs::UTF_8);
-    let text = encoding.decode(bytes).0;
-    if text.len() > 8 * 1024 * 1024 {
-        return Err("decoded response exceeds size limit".into());
-    }
-    Ok(text.into_owned())
-}
 
 impl Host {
     pub fn new(http: HttpClient, db: Storage) -> Self {

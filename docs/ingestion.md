@@ -23,7 +23,7 @@ Direct `Source::fetch` does not take the lock. Reserve direct calls for discover
 
 `fft refresh` shares one scheduler across up to eight concurrent jobs. It reports each distinct ID once. Busy, RetryAt, Gone, Disabled, Missing and Changed are normal skips in refresh-all. A subscription can change or disappear after enumeration. Every other skip, including any skip for a named ID, counts as a failure. See the [CLI guide](cli.md#refresh) for JSON fields and exit codes.
 
-`fft serve` runs `scheduler.run(shutdown_future)` once after binding all listeners. The server reports active fetches for the lifetime of the claimed feed lock once a fetch begins. Migration 009 counts committed results via updates of error_count, including a reset to zero on every success. Preserve that write even on 304. Shutdown cancels pending scheduled and manual HTTP requests, skips queued batch attempts and drains writes. Standalone CLI refreshes run independently. Job failures are logged and polling continues. A storage failure or panic during a scheduled attempt gives that feed a one-minute in-memory cooldown. Each instance polls SQLite every second, paging past locked or deferred feeds in deadline and ID order. Each tick can start one fetch, even if the result is discarded or its write fails. Up to 16 jobs can be active. Missed ticks do not accumulate. The server schedules both built-in feeds and sources prefixed with `plugin:`. Both use the same scheduler, HTTP client, progress events and shutdown handling. All processes must share the data directory. Keep fetch-ID.lock files in place even after removal. The OS releases locks on exit. No writer transaction spans the network request.
+`fft serve` runs `scheduler.run(shutdown_future)` once after binding all listeners. The server reports active fetches for the lifetime of the claimed feed lock once a fetch begins. Migration 009 counts committed results via updates of error_count, including a reset to zero on every success. Preserve that write even on 304. Shutdown cancels pending scheduled and manual HTTP requests, skips queued batch attempts and drains writes. Standalone CLI refreshes run independently. Job failures are logged and polling continues. A storage failure or panic during a scheduled attempt gives that feed a one-minute in-memory cooldown. Each instance polls SQLite every second, paging past locked or deferred feeds in deadline and ID order. Each tick can start one fetch, even if the result is discarded or its write fails. Up to 16 jobs can be active. Missed ticks do not accumulate. The server schedules `feed`, `css` and sources prefixed with `plugin:`. All use the same scheduler, HTTP client, progress events and shutdown handling. All processes must share the data directory. Keep fetch-ID.lock files in place even after removal. The OS releases locks on exit. No writer transaction spans the network request.
 
 The default success interval is one hour. Use `with_interval(NonZeroU32)` for a different default in seconds across callers. `set_interval(id, Option<NonZeroU32>)` persists an override or clears it and recomputes healthy deadlines from the last success. Errors use exponential backoff with uniform jitter in the upper half of a window starting at two minutes and capped at a day. Retry-After is a minimum even beyond that cap, rounded conservatively for integer timestamps and limited to seven days to avoid indefinite lockouts. Success or an error without a valid Retry-After clears retry_after_until. HTTP 410 sets gone_at, retains the subscription and entries and clears next_fetch_at to NULL. Only explicit refresh can probe a gone feed. Failure keeps it gone. Success including 304 revives it, resets errors and schedules the next fetch.
 
@@ -45,6 +45,34 @@ The scheduler matches `feeds::FetchError` directly.
 - `RateLimited { status, retry_after }` covers 429 and 503 with Retry-After. The optional Duration is relative to receipt for either seconds or HTTP dates. Use backoff when missing or invalid. Use checked arithmetic when scheduling as the delay comes from the publisher.
 - `Gone(status)` requires HTTP 410. A missing page can recover.
 - `NotFeed` covers malformed or unrecognized documents. XML with no entries, title, links or feed ID is treated as unrecognized so unrelated RDF will not replace stored metadata. A fetch error never supplies new validators.
+
+## CSS selector subscriptions (task 211)
+
+[CLI setup](cli.md#follow-an-html-page-with-css-selectors) stores source `css`
+and a JSON object containing item, link, title, date and content selector strings.
+Use `FeedConfig::css` with a normalized URL. It trims selectors before duplicate
+checks and stores null for omitted fields. Preview is a command flag only.
+Call `FeedSource::fetch_css` with default state for setup to obtain a fetch result
+and warnings. Preview discards the result after display. Subscribe with the usual
+duplicate check and atomic initial insert. Scheduled fetches go through `Source`.
+
+The built-in HTTP path handles validators, redirects and status codes. The shared
+`scrape` module supplies page decoding, document order, HTML base resolution,
+selectors (1024 bytes each) and the Luau date parser. After BOM and HTTP charset,
+check the first 1024 bytes for meta charset and http-equiv Content-Type.
+CSS parsing checks for excessive nesting every 512 bytes (256 active parser
+handles including open elements and formatting). Parsing and extraction share
+a five-second cooperative deadline checked between chunks and items.
+
+Use link text when no title selector was supplied. Try the datetime attribute,
+then element text if missing, blank or invalid. Serialize content after selection,
+resolving href, src, poster, srcset, data-src and data-srcset against the listing's
+final URL and HTML base. Preserve empty placeholders for lazy loading. The reader
+still sanitizes this HTML. Limit combined extracted
+URL, title and content bytes to 16 MiB because nested items can repeat subtrees.
+Leave source IDs unset so resolved links drive standard entry matching.
+`TemporaryError::Selector` triggers normal retry and preserves the previous
+validators when the page yields no usable entries.
 
 ## Plugin sources (task 209)
 
@@ -75,7 +103,10 @@ Each successful fetch replaces the feed metadata. Each entry can have these fiel
   and collapses runs of whitespace to a single space. The source adapter leaves `id`
   and the original HTML in `content` unchanged.
 - `published_at` and `updated_at` are integer Unix seconds in SQLite's displayable
-  range (−210866760000 through 253402300799). Use `ctx.date` to parse dates.
+  range (−210866760000 through 253402300799). `ctx.date(string)` accepts RFC 3339,
+  RFC 2822 and HTML dates or datetimes. Dates alone mean midnight. Missing
+  offsets mean UTC. Seconds are optional for HTML datetimes and numeric offsets
+  can use either `+01:00` or `+0100`. Invalid input raises an error.
 
 Include at least one of url, title or content. Omit absent fields or use JSON null.
 Blank strings, unknown fields and invalid values fail the whole fetch. Diagnostics
