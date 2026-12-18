@@ -10,6 +10,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, patch, post, put},
 };
+use futures_util::{StreamExt, stream};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
@@ -43,34 +44,42 @@ async fn normalize(response: Response) -> Response {
             .get("content-type")
             .is_none_or(|v| v != "application/json")
     {
-        return (
-            status,
-            Json(ApiError {
-                code: Code::InvalidRequest,
-            }),
-        )
-            .into_response();
+        return (status, Json(ApiError::from(Code::InvalidRequest))).into_response();
     }
     response
 }
 
-#[derive(Serialize, Clone, Copy, Debug)]
+#[derive(Serialize, Clone, Copy, Debug, thiserror::Error)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 enum Code {
+    #[error("Invalid request")]
     InvalidRequest,
+    #[error("Invalid feed URL")]
     InvalidUrl,
+    #[error("Item not found")]
     NotFound,
+    #[error("Method not allowed")]
     MethodNotAllowed,
+    #[error("Name already in use")]
     Conflict,
+    #[error("Response is not a valid feed")]
     NotFeed,
+    #[error("Feed fetch failed")]
     FetchFailed,
+    #[error("Feed is rate limited")]
     RateLimited,
+    #[error("Feed is gone")]
     Gone,
+    #[error("Feed refresh is busy")]
     Busy,
+    #[error("Feed changed during refresh")]
     Changed,
+    #[error("Feed is disabled")]
     Disabled,
+    #[error("Unsupported feed source")]
     Unsupported,
+    #[error("Internal server error")]
     Internal,
 }
 
@@ -78,22 +87,38 @@ enum Code {
 #[cfg_attr(test, derive(ts_rs::TS))]
 struct ApiError {
     code: Code,
+    message: String,
+    retry_after_seconds: Option<u64>,
 }
-
+impl From<Code> for ApiError {
+    fn from(code: Code) -> Self {
+        Self {
+            code,
+            message: code.to_string(),
+            retry_after_seconds: None,
+        }
+    }
+}
 impl IntoResponse for Code {
     fn into_response(self) -> Response {
-        let status = match self {
-            Self::InvalidRequest | Self::InvalidUrl => Status::BAD_REQUEST,
-            Self::NotFound => Status::NOT_FOUND,
-            Self::MethodNotAllowed => Status::METHOD_NOT_ALLOWED,
-            Self::Conflict | Self::Busy | Self::Changed | Self::Disabled => Status::CONFLICT,
-            Self::NotFeed | Self::Unsupported => Status::UNPROCESSABLE_ENTITY,
-            Self::Gone => Status::GONE,
-            Self::RateLimited => Status::TOO_MANY_REQUESTS,
-            Self::FetchFailed => Status::BAD_GATEWAY,
-            Self::Internal => Status::INTERNAL_SERVER_ERROR,
+        ApiError::from(self).into_response()
+    }
+}
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        use Code::*;
+        let status = match self.code {
+            InvalidRequest | InvalidUrl => Status::BAD_REQUEST,
+            NotFound => Status::NOT_FOUND,
+            MethodNotAllowed => Status::METHOD_NOT_ALLOWED,
+            Conflict | Busy | Changed | Disabled => Status::CONFLICT,
+            NotFeed | Unsupported => Status::UNPROCESSABLE_ENTITY,
+            Gone => Status::GONE,
+            RateLimited => Status::TOO_MANY_REQUESTS,
+            FetchFailed => Status::BAD_GATEWAY,
+            Internal => Status::INTERNAL_SERVER_ERROR,
         };
-        (status, Json(ApiError { code: self })).into_response()
+        (status, Json(self)).into_response()
     }
 }
 impl From<StorageError> for Code {
@@ -112,13 +137,46 @@ impl From<StorageError> for Code {
         Self::Internal
     }
 }
-impl From<FetchError> for Code {
+impl From<StorageError> for ApiError {
+    fn from(err: StorageError) -> Self {
+        Code::from(err).into()
+    }
+}
+
+impl From<FetchError> for ApiError {
     fn from(err: FetchError) -> Self {
-        match err {
-            FetchError::NotFeed => Self::NotFeed,
-            FetchError::Temporary(_) => Self::FetchFailed,
-            FetchError::RateLimited { .. } => Self::RateLimited,
-            FetchError::Gone(_) => Self::Gone,
+        use std::error::Error;
+        let mut message = err.to_string();
+        // reqwest omits connection diagnostics from Display.
+        if let FetchError::Temporary(crate::feeds::TemporaryError::Transport(
+            crate::http::HttpError::Request(request),
+        )) = &err
+            && request.is_connect()
+        {
+            let mut cause = request.source();
+            while let Some(e) = cause {
+                if let Some(io) = e.downcast_ref::<std::io::Error>() {
+                    message.push_str(&format!(" ({io})"));
+                    break;
+                }
+                cause = e.source();
+            }
+        }
+        let mut retry_after_seconds = None;
+        let code = match err {
+            FetchError::NotFeed => Code::NotFeed,
+            FetchError::Temporary(_) => Code::FetchFailed,
+            FetchError::RateLimited { retry_after, .. } => {
+                retry_after_seconds = retry_after
+                    .map(|d| d.as_secs().saturating_add(u64::from(d.subsec_nanos() != 0)));
+                Code::RateLimited
+            }
+            FetchError::Gone(_) => Code::Gone,
+        };
+        Self {
+            code,
+            message,
+            retry_after_seconds,
         }
     }
 }
@@ -213,7 +271,7 @@ struct AddFeed {
 struct Choice {
     url: String,
     title: Option<String>,
-    error: Option<Code>,
+    error: Option<ApiError>,
 }
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -223,32 +281,38 @@ enum Subscription {
     Choices { choices: Vec<Choice> },
 }
 
+async fn check_folder(db: &Storage, folder: Option<i64>) -> Result<(), Code> {
+    if let Some(id) = folder {
+        let exists: bool = db
+            .read(move |db| {
+                db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM folders WHERE id=?)",
+                    [id],
+                    |r| r.get(0),
+                )
+            })
+            .await?;
+        if !exists {
+            return Err(Code::NotFound);
+        }
+    }
+    Ok(())
+}
+
 async fn add(
     Extension(db): Db,
     Extension(http): Http,
     Json(input): Json<AddFeed>,
-) -> Reply<Subscription> {
-    let input_url = input.url.trim();
-    let mut url = if input_url.contains("://") {
-        reqwest::Url::parse(input_url)
-    } else {
-        reqwest::Url::parse(&format!("https://{input_url}"))
-    }
-    .map_err(|_| Code::InvalidUrl)?;
-    if !matches!(url.scheme(), "http" | "https")
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
-        return Err(Code::InvalidUrl);
-    }
-    url.set_fragment(None);
+) -> Result<Json<Subscription>, ApiError> {
+    let url = FeedConfig::parse_url(&input.url).map_err(|_| Code::InvalidUrl)?;
+    check_folder(&db, input.folder_id).await?;
     let config = FeedConfig::builtin(url.into());
     if let Some(id) = db.subscription_id(config.clone()).await? {
         return Ok(Json(Subscription::Subscribed { id, created: false }));
     }
     let mut candidates = discover(http, config).await?;
     if candidates.is_empty() {
-        return Err(Code::NotFeed);
+        return Err(Code::NotFeed.into());
     }
     if candidates.len() == 1 {
         let c = candidates.pop().unwrap();
@@ -266,7 +330,7 @@ async fn add(
                 .as_ref()
                 .ok()
                 .and_then(|f| f.details.as_ref()?.title.clone()),
-            error: c.result.err().map(Code::from),
+            error: c.result.err().map(ApiError::from),
         })
         .collect();
     Ok(Json(Subscription::Choices { choices }))
@@ -352,7 +416,7 @@ async fn delete_folder(Extension(db): Db, Path(id): Path<i64>) -> Result<Status,
 struct RefreshResult {
     feed_id: i64,
     added: usize,
-    error: Option<Code>,
+    error: Option<ApiError>,
     retry_at: Option<i64>,
 }
 fn outcome(feed_id: i64, r: Refresh) -> RefreshResult {
@@ -368,18 +432,21 @@ fn outcome(feed_id: i64, r: Refresh) -> RefreshResult {
             None
         }
         Refresh::Failed(e) => Some(e.into()),
-        Refresh::Skipped(reason) => Some(match reason {
-            Skip::Busy | Skip::Cancelled => Code::Busy,
-            Skip::Missing => Code::NotFound,
-            Skip::Gone => Code::Gone,
-            Skip::Disabled => Code::Disabled,
-            Skip::RetryAt(t) => {
-                result.retry_at = Some(t);
-                Code::RateLimited
+        Refresh::Skipped(reason) => Some(
+            match reason {
+                Skip::Busy | Skip::Cancelled => Code::Busy,
+                Skip::Missing => Code::NotFound,
+                Skip::Gone => Code::Gone,
+                Skip::Disabled => Code::Disabled,
+                Skip::RetryAt(t) => {
+                    result.retry_at = Some(t);
+                    Code::RateLimited
+                }
+                Skip::Changed => Code::Changed,
+                Skip::Unsupported => Code::Unsupported,
             }
-            Skip::Changed => Code::Changed,
-            Skip::Unsupported => Code::Unsupported,
-        }),
+            .into(),
+        ),
     };
     result
 }
@@ -407,18 +474,35 @@ async fn refresh_folder(
     batch(db, http, Some(id)).await
 }
 async fn batch(db: Storage, http: HttpClient, folder: Option<i64>) -> Reply<Vec<RefreshResult>> {
-    if let Some(id) = folder
-        && !db.folders().await?.iter().any(|f| f.id == id)
-    {
-        return Err(Code::NotFound);
-    }
-    let feeds = db.feeds().await?;
+    check_folder(&db, folder).await?;
+    let ids = db
+        .read(move |db| {
+            db.prepare("SELECT id FROM feeds WHERE ?1 IS NULL OR folder_id=?1")?
+                .query_map([folder], |r| r.get::<_, i64>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .await?;
     let scheduler = Scheduler::new(db, FeedSource::new(http));
-    let mut results = Vec::new();
-    for f in feeds {
-        if folder.is_none() || folder == f.folder_id {
-            results.push(outcome(f.id, scheduler.refresh_in_batch(f.id).await?))
-        }
-    }
+    // Refill slots as soon as any feed finishes, even if the first is slow.
+    let scheduler = &scheduler;
+    let mut results = stream::iter(ids)
+        .map(|feed_id| async move {
+            match scheduler.refresh_in_batch(feed_id).await {
+                Ok(r) => outcome(feed_id, r),
+                Err(err) => {
+                    tracing::error!(feed_id,%err,"batch refresh failed");
+                    RefreshResult {
+                        feed_id,
+                        added: 0,
+                        error: Some(Code::Internal.into()),
+                        retry_at: None,
+                    }
+                }
+            }
+        })
+        .buffer_unordered(8)
+        .collect::<Vec<_>>()
+        .await;
+    results.sort_unstable_by_key(|r| r.feed_id);
     Ok(Json(results))
 }

@@ -177,25 +177,7 @@ fn confirmed(answer: &str) -> bool {
 }
 
 fn parse_url(input: &str) -> Result<Url> {
-    let input = input.trim();
-    let mut url = if input.contains("://") {
-        Url::parse(input)
-    } else {
-        Url::parse(&format!("https://{input}"))
-    }
-    .map_err(|_| CliError::Message("expected a valid HTTP or HTTPS URL".into()))?;
-    if !matches!(url.scheme(), "http" | "https") {
-        return Err(CliError::Message(
-            "only HTTP and HTTPS URLs are supported".into(),
-        ));
-    }
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err(CliError::Message(
-            "embedded credentials are not supported in feed URLs".into(),
-        ));
-    }
-    url.set_fragment(None);
-    Ok(url)
+    FeedConfig::parse_url(input).map_err(|e| CliError::Message(e.to_string()))
 }
 
 fn choice(input: &str, urls: &[String]) -> Option<usize> {

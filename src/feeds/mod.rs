@@ -1,7 +1,7 @@
 //! Feed ingestion. All dates are Unix seconds.
 pub mod opml;
 mod subscriptions;
-pub use subscriptions::{EntrySummary, FeedSummary};
+pub use subscriptions::{EntrySummary, FeedSummary, FeedUrlError};
 mod discovery;
 pub use discovery::{Candidate, discover};
 mod builtin;
@@ -237,9 +237,10 @@ impl Storage {
         read: Option<bool>,
         starred: Option<bool>,
     ) -> Result<(), StorageError> {
-        self.set_entries_state(vec![id], read, starred)
-            .await
-            .map(|_| ())
+        if self.set_entries_state(vec![id], read, starred).await? == 0 {
+            return Err(rusqlite::Error::QueryReturnedNoRows.into());
+        }
+        Ok(())
     }
 
     pub(crate) async fn set_entries_state(
@@ -254,16 +255,15 @@ impl Storage {
                 WHERE entry_id=?3";
         self.write(move |db| {
             let tx = db.transaction()?;
+            let mut updated = 0;
             {
                 let mut stmt = tx.prepare_cached(UPDATE)?;
                 for id in &ids {
-                    if stmt.execute(params![read, starred, id])? == 0 {
-                        return Err(rusqlite::Error::QueryReturnedNoRows);
-                    }
+                    updated += stmt.execute(params![read, starred, id])?;
                 }
             }
             tx.commit()?;
-            Ok(ids.len())
+            Ok(updated)
         })
         .await
     }

@@ -1,5 +1,6 @@
 use super::{FeedConfig, FetchResult, identity};
 use crate::storage::{Storage, StorageError};
+use reqwest::Url;
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
@@ -27,7 +28,36 @@ pub struct EntrySummary {
     pub starred: bool,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum FeedUrlError {
+    #[error("expected a valid HTTP or HTTPS URL")]
+    Invalid,
+    #[error("only HTTP and HTTPS URLs are supported")]
+    Scheme,
+    #[error("embedded credentials are not supported in feed URLs")]
+    Credentials,
+}
+
 impl FeedConfig {
+    /// Normalize a user-entered subscription or discovery selection.
+    pub fn parse_url(input: &str) -> Result<Url, FeedUrlError> {
+        let input = input.trim();
+        let mut url = if input.contains("://") {
+            Url::parse(input)
+        } else {
+            Url::parse(&format!("https://{input}"))
+        }
+        .map_err(|_| FeedUrlError::Invalid)?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err(FeedUrlError::Scheme);
+        }
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(FeedUrlError::Credentials);
+        }
+        url.set_fragment(None);
+        Ok(url)
+    }
+
     pub fn builtin(url: String) -> Self {
         Self {
             url,
@@ -75,7 +105,7 @@ impl Storage {
     pub async fn feed_summaries(&self) -> Result<Vec<FeedSummary>, StorageError> {
         self.read(|db| {
             db.prepare(
-                "SELECT f.id,f.url,f.title,f.last_error,
+                "SELECT f.id,f.url,coalesce(f.custom_title,f.title),f.last_error,
             (SELECT count(*) FROM entries e JOIN entry_state s ON s.entry_id=e.id
              WHERE e.feed_id=f.id AND s.read_at IS NULL) FROM feeds f ORDER BY f.id",
             )?
@@ -99,7 +129,7 @@ impl Storage {
                 "SELECT e.id,e.feed_id,e.title,e.url,
             coalesce(e.published_at,e.updated_at,e.fetched_at) AS date,
             s.read_at IS NOT NULL,s.starred_at IS NOT NULL,
-            f.title,f.url,datetime(coalesce(e.published_at,e.updated_at,e.fetched_at),'unixepoch')
+            coalesce(f.custom_title,f.title),f.url,datetime(coalesce(e.published_at,e.updated_at,e.fetched_at),'unixepoch')
             FROM entries e JOIN entry_state s ON s.entry_id=e.id JOIN feeds f ON f.id=e.feed_id
             ORDER BY date DESC,e.id DESC LIMIT ?",
             )?

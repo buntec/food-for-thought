@@ -72,7 +72,8 @@ async fn request(app: &Router, method: &str, path: &str, input: Value, status: u
     }
     let value: Value = serde_json::from_slice(&bytes).unwrap();
     if status >= 400 {
-        assert!(value["code"].is_string())
+        assert!(value["code"].is_string());
+        assert!(value["message"].is_string());
     }
     value
 }
@@ -134,14 +135,23 @@ async fn pages_and_bulk_state_survive_concurrent_ingestion() {
         200,
     )
     .await;
-    request(
+    let result = request(
         &app,
         "PATCH",
         "entries/state",
-        json!({"ids":[1,999],"read":true}),
-        404,
+        json!({"ids":[2,2,999],"read":true}),
+        200,
     )
     .await;
+    assert_eq!(result["updated"], 1);
+    assert_eq!(
+        read(&app, "entries?feed_id=2").await["entries"][0]["read"],
+        true
+    );
+    assert!(matches!(
+        db.set_entry_state(999, Some(true), None).await,
+        Err(StorageError::Sql(rusqlite::Error::QueryReturnedNoRows))
+    ));
     let filtered = read(
         &app,
         "entries?starred=true&unread=true&folder_id=1&feed_id=1",
@@ -238,9 +248,34 @@ async fn discovery_subscription_and_management() {
     let dir = tempfile::tempdir().unwrap();
     let db = Storage::open(dir.path()).await.unwrap();
     let app = app(&db);
+    let stale = request(
+        &app,
+        "POST",
+        "feeds",
+        json!({"url":origin,"folder_id":999}),
+        404,
+    )
+    .await;
+    assert_eq!(stale["code"], "not_found");
+    let missing = request(
+        &app,
+        "POST",
+        "feeds",
+        json!({"url":format!("{origin}/missing")}),
+        502,
+    )
+    .await;
+    assert_eq!(missing["code"], "fetch_failed");
+    assert!(missing["message"].as_str().unwrap().contains("404"));
     let choices = request(&app, "POST", "feeds", json!({"url":origin}), 200).await;
     assert_eq!(choices["choices"][0]["title"], "Sample");
-    assert_eq!(choices["choices"][1]["error"], "fetch_failed");
+    assert_eq!(choices["choices"][1]["error"]["code"], "fetch_failed");
+    assert!(
+        choices["choices"][1]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("500")
+    );
     assert_eq!(read(&app, "feeds").await, json!([]));
     request(&app, "POST", "folders", json!({"name":" News "}), 200).await;
     let input = json!({"url":choices["choices"][0]["url"],"folder_id":1});
@@ -281,9 +316,90 @@ async fn discovery_subscription_and_management() {
         Value::Null
     );
     assert_eq!(read(&app, "feeds").await[0]["custom_title"], "Mine");
+    assert_eq!(
+        db.feed_summaries().await.unwrap()[0].title.as_deref(),
+        Some("Mine")
+    );
+    assert_eq!(
+        db.recent_entries(1).await.unwrap()[0].feed_title.as_deref(),
+        Some("Mine")
+    );
     request(&app, "DELETE", "folders/1", Value::Null, 204).await;
     assert!(read(&app, "feeds").await[0]["folder_id"].is_null());
     request(&app, "DELETE", "feeds/1", Value::Null, 204).await;
     assert_eq!(read(&app, "entries").await["entries"], json!([]));
+    server.abort();
+}
+
+#[tokio::test]
+async fn refresh_all_overlaps_and_isolates_failures() {
+    use std::{sync::Arc, time::Duration};
+    use tokio::sync::Barrier;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let barrier = Arc::new(Barrier::new(2));
+    const RSS: &str = r#"<rss version="2.0"><channel><title>Sample</title><item><title>Item</title></item></channel></rss>"#;
+    let site = Router::new()
+        .route(
+            "/ok/{id}",
+            get(move || {
+                let barrier = barrier.clone();
+                async move {
+                    barrier.wait().await;
+                    RSS
+                }
+            }),
+        )
+        .route("/write-error", get(|| async { RSS }))
+        .route(
+            "/limited",
+            get(|| async { (Status::TOO_MANY_REQUESTS, [("retry-after", "120")]) }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, site).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let db = Storage::open(dir.path()).await.unwrap();
+    let app = app(&db);
+    let limited = request(
+        &app,
+        "POST",
+        "feeds",
+        json!({"url":format!("{origin}/limited")}),
+        429,
+    )
+    .await;
+    assert_eq!(limited["code"], "rate_limited");
+    assert_eq!(limited["retry_after_seconds"], 120);
+    for path in ["ok/1", "write-error", "limited", "ok/2"] {
+        db.add_feed(FeedConfig::builtin(format!("{origin}/{path}")), None)
+            .await
+            .unwrap();
+    }
+    db.write(|db| {
+        db.execute_batch(
+            "CREATE TRIGGER fail_one BEFORE UPDATE ON feeds WHEN OLD.id=2
+         BEGIN SELECT RAISE(ABORT,'private storage diagnostic'); END;",
+        )
+    })
+    .await
+    .unwrap();
+    let results = tokio::time::timeout(
+        Duration::from_secs(5),
+        request(&app, "POST", "feeds/refresh", Value::Null, 200),
+    )
+    .await
+    .expect("the two good feeds must overlap");
+    assert_eq!(results.as_array().unwrap().len(), 4);
+    for i in 0..4 {
+        assert_eq!(results[i]["feed_id"], i + 1);
+    }
+    assert_eq!(results[0]["added"], 1);
+    assert_eq!(results[1]["error"]["code"], "internal");
+    assert!(!results.to_string().contains("private storage diagnostic"));
+    assert_eq!(results[2]["error"], limited);
+    assert_eq!(results[3]["added"], 1);
+    let skipped = request(&app, "POST", "feeds/3/refresh", Value::Null, 200).await;
+    assert_eq!(skipped["error"]["code"], "rate_limited");
+    assert!(skipped["retry_at"].is_number());
     server.abort();
 }
