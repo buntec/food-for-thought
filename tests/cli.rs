@@ -393,6 +393,48 @@ mod serve {
         )
         .unwrap();
         assert_eq!(call(Method::POST, "/refresh").await[0]["added"], 1);
+
+        // The worker succeeds after catching the 429. A subsequent schema
+        // error in the parent must still honor the publisher's deadline.
+        let site = super::subscriptions::serve_fixture(axum::Router::new().route(
+            "/",
+            axum::routing::get(|| async {
+                (
+                    axum::http::StatusCode::TOO_MANY_REQUESTS,
+                    [("retry-after", "600")],
+                )
+            }),
+        ))
+        .await;
+        let caught = r#"return {api_version=1,name="example",hosts={"127.0.0.1"},
+            fetch=function(ctx)
+                pcall(ctx.http.get, "SITE")
+                return {entries={{title="valid"}}}
+            end}"#
+            .replace("SITE", &site);
+        std::fs::write(&plugin, &caught).unwrap();
+        assert_eq!(call(Method::POST, "/1/refresh").await["added"], 1);
+        let feeds = call(Method::GET, "").await;
+        assert!(feeds[0]["retry_after_until"].is_null());
+
+        std::fs::write(&plugin, caught.replace(r#"title="valid""#, "title=false")).unwrap();
+        let error = &call(Method::POST, "/1/refresh").await["error"];
+        assert_eq!(error["code"], "rate_limited");
+        assert_eq!(error["retry_after_seconds"], 600);
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains("entries[1]: title")
+        );
+        let feeds = call(Method::GET, "").await;
+        assert_eq!(feeds[0]["last_error"], error["message"]);
+        assert_eq!(feeds[0]["unread"], 3);
+        assert!(feeds[0]["retry_after_until"].is_number());
+        assert_eq!(
+            call(Method::POST, "/1/refresh").await["retry_at"],
+            feeds[0]["retry_after_until"]
+        );
         child.kill().await.unwrap();
     }
 
@@ -1215,7 +1257,7 @@ mod subscriptions {
         assert!(requested.load(Ordering::SeqCst));
     }
 
-    async fn serve_fixture(app: Router) -> String {
+    pub(super) async fn serve_fixture(app: Router) -> String {
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let site = format!("http://{}", socket.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
