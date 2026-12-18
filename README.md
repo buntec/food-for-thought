@@ -21,11 +21,10 @@ fft remove 1
 `add` accepts RSS, Atom, JSON Feed or a site URL. URLs without a scheme use
 HTTPS. Use an explicit `http://` for plain HTTP. Embedded credentials are unsupported.
 Discovery checks page links, then common paths under the page directory, then
-the site root. At each location, known subscriptions at common paths take
-priority over speculative requests. Identical feeds at guessed paths count
-as one choice.
+the site root. Identical feeds at guessed paths count as one choice.
 Discovery keeps existing subscriptions in the choices without fetching
-their current or former URLs again.
+their current or former URLs again. Other feeds at the same site remain
+selectable.
 
 If several candidates remain, choose one at the prompt or pass `--select` with
 its URL or one-based number. A temporarily unavailable advertised feed stays

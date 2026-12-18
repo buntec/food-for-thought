@@ -417,6 +417,79 @@ mod subscriptions {
     }
 
     #[tokio::test]
+    async fn equivalent_guesses_follow_updates_and_conditional_refreshes() {
+        use axum::response::IntoResponse;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let updated = Arc::new(AtomicBool::new(false));
+        let version = updated.clone();
+        let switch = updated.clone();
+        let conditional = Arc::new(AtomicBool::new(false));
+        let observed = conditional.clone();
+        let site = serve_fixture(
+            Router::new()
+                .route("/", get(|| async { "<html>No links</html>" }))
+                .route(
+                    "/feed",
+                    get(move |headers: axum::http::HeaderMap| async move {
+                        if headers.contains_key("if-none-match") {
+                            observed.store(true, Ordering::SeqCst);
+                            StatusCode::NOT_MODIFIED.into_response()
+                        } else if version.load(Ordering::SeqCst) {
+                            ([("etag", r#""new""#)], JSON).into_response()
+                        } else {
+                            RSS.into_response()
+                        }
+                    }),
+                )
+                .route(
+                    "/rss",
+                    get(move || async move {
+                        if updated.load(Ordering::SeqCst) {
+                            JSON
+                        } else {
+                            RSS
+                        }
+                    }),
+                ),
+        )
+        .await;
+        assert_eq!(run(root, &["add", &site], 0).await["title"], "News");
+        // Switch both paths together. A stale digest would produce two choices.
+        switch.store(true, Ordering::SeqCst);
+        for added in [1, 0] {
+            assert_eq!(run(root, &["refresh"], 0).await[0]["added"], added);
+            let existing = run(root, &["add", &site], 0).await;
+            assert_eq!(existing["created"], false);
+            assert_eq!(existing["title"], "Notes");
+        }
+        assert!(conditional.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn subscribing_to_one_guess_keeps_the_others_selectable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let site = serve_fixture(
+            Router::new()
+                .route("/", get(|| async { "<html>No links</html>" }))
+                .route("/feed", get(|| async { RSS }))
+                .route("/rss", get(|| async { JSON })),
+        )
+        .await;
+        let first = format!("{site}/feed");
+        let second = format!("{site}/rss");
+        let choices = json!([first, second]);
+        assert_eq!(run(root, &["add", &site], 2).await["choices"], choices);
+        run(root, &["add", &site, "--select", &first], 0).await;
+        assert_eq!(run(root, &["add", &site], 2).await["choices"], choices);
+        assert_eq!(
+            run(root, &["add", &site, "--select", &second], 0).await["id"],
+            2
+        );
+    }
+
+    #[tokio::test]
     async fn discovery_reuses_current_and_former_urls_without_probing_them() {
         use std::sync::atomic::AtomicUsize;
         let tmp = tempfile::tempdir().unwrap();

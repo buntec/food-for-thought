@@ -6,6 +6,7 @@ use crate::{
 };
 use quick_xml::{Reader, events::Event};
 use reqwest::{StatusCode, Url};
+use rusqlite::OptionalExtension;
 use scraper::{Html, Selector};
 use std::ops::ControlFlow::{self, Break, Continue};
 use tokio::task::JoinSet;
@@ -128,6 +129,7 @@ async fn probe(
     db: &Storage,
     http: &HttpClient,
     url: &str,
+    guessed: bool,
 ) -> Result<ControlFlow<Discovery, crate::http::Response>, DiscoveryError> {
     let response = http
         .get_until(url, None, |target, permanent| {
@@ -143,7 +145,7 @@ async fn probe(
         .map_err(|e| FetchError::from(TemporaryError::from(e)))?;
     match response {
         Break(existing) => Ok(Break(existing?)),
-        Continue(response) => match FeedSource::document(response, None).await? {
+        Continue(response) => match FeedSource::document(response, None, guessed).await? {
             Document::Feed(feed) => Ok(Break(Discovery::Fetched(Box::new(feed)))),
             Document::Other(page) => Ok(Continue(page)),
         },
@@ -157,30 +159,6 @@ async fn verified(
     guessed: bool,
 ) -> Result<Vec<Candidate>, DiscoveryError> {
     let mut candidates = Vec::new();
-    // Existing conventional paths are stronger evidence than speculative probes.
-    if guessed {
-        for url in urls {
-            let config = FeedConfig::builtin(url.to_string());
-            if let Some(id) = db.subscription_id(config.clone()).await? {
-                let candidate = Candidate {
-                    config,
-                    result: Ok(Discovery::Existing {
-                        id,
-                        permanent: false,
-                    }),
-                };
-                if !candidates
-                    .iter()
-                    .any(|other| candidate.duplicates(other, true))
-                {
-                    candidates.push(candidate);
-                }
-            }
-        }
-        if !candidates.is_empty() {
-            return Ok(candidates);
-        }
-    }
     for chunk in urls.chunks(4) {
         let mut jobs = JoinSet::new();
         let mut results = Vec::new();
@@ -189,7 +167,7 @@ async fn verified(
             let db = db.clone();
             let http = http.clone();
             jobs.spawn(async move {
-                let result = probe(&db, &http, &config.url).await;
+                let result = probe(&db, &http, &config.url, guessed).await;
                 (index, config, result)
             });
         }
@@ -223,6 +201,29 @@ async fn verified(
             }
         }
     }
+    if guessed {
+        let mut known = std::collections::HashSet::new();
+        for candidate in &candidates {
+            if let Ok(Discovery::Existing { id, .. }) = &candidate.result {
+                let id = *id;
+                let digest = db.read(move |db| {
+                    db.query_row(
+                        "SELECT json_extract(source_state, '$.discovery_digest') FROM feeds WHERE id=?",
+                        [id], |row| row.get::<_, Option<String>>(0),
+                    ).optional()
+                }).await?;
+                if let Some(Some(digest)) = digest {
+                    known.insert(digest);
+                }
+            }
+        }
+        candidates.retain(|candidate| match &candidate.result {
+            Ok(Discovery::Fetched(feed)) => feed.state.source_state["discovery_digest"]
+                .as_str()
+                .is_none_or(|digest| !known.contains(digest)),
+            _ => true,
+        });
+    }
     Ok(candidates)
 }
 
@@ -250,7 +251,7 @@ pub async fn discover(
     http: HttpClient,
     config: FeedConfig,
 ) -> Result<Vec<Candidate>, DiscoveryError> {
-    let page = match probe(db, &http, &config.url).await? {
+    let page = match probe(db, &http, &config.url, false).await? {
         Break(found) => {
             return Ok(vec![Candidate {
                 config,

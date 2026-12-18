@@ -90,12 +90,14 @@ impl FeedSource {
             .map_err(TemporaryError::from)?;
         let unchanged =
             response.status == StatusCode::NOT_MODIFIED && conditional && response.url == target;
-        Self::document(response, unchanged.then_some(old)).await
+        let fingerprint = old.source_state["discovery_digest"].is_string();
+        Self::document(response, unchanged.then_some(old), fingerprint).await
     }
 
     pub(super) async fn document(
         response: Response,
         previous: Option<&FetchState>,
+        fingerprint: bool,
     ) -> Result<Document, FetchError> {
         let status = response.status;
         let unchanged = previous.is_some();
@@ -120,7 +122,11 @@ impl FeedSource {
             state.last_modified = Some(value.into());
         }
         if state.etag.is_some() || state.last_modified.is_some() {
-            state.source_state = serde_json::json!({"validator_url":response.url.as_str()});
+            let mut metadata = serde_json::json!({"validator_url":response.url.as_str()});
+            if unchanged && fingerprint {
+                metadata["discovery_digest"] = state.source_state["discovery_digest"].take();
+            }
+            state.source_state = metadata;
         }
         let mut result = FetchResult {
             state,
@@ -132,6 +138,14 @@ impl FeedSource {
         }
         tokio::task::spawn_blocking(move || match parse(&response) {
             Ok((details, entries)) => {
+                // A guessed subscription may have equivalent paths. Compare the
+                // latest document without probing it again or reading old entries.
+                if fingerprint {
+                    let data = serde_json::to_vec(&(&details, &entries))
+                        .expect("feed details and entries serialize to JSON");
+                    result.state.source_state["discovery_digest"] =
+                        super::identity::digest_hex(data).into();
+                }
                 result.details = Some(details);
                 result.entries = entries;
                 Ok(Document::Feed(result))

@@ -31,7 +31,7 @@ pub struct FetchState {
     pub source_state: Value,
 }
 
-#[derive(Debug, Default, Clone, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq, serde::Serialize)]
 pub struct FeedDetails {
     pub title: Option<String>,
     pub site_url: Option<String>,
@@ -53,7 +53,7 @@ pub struct Feed {
     pub last_error: Option<String>,
 }
 
-#[derive(Debug, Default, Clone, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq, serde::Serialize)]
 pub struct Entry {
     /// Only an explicit publisher ID. Leave missing IDs to the host.
     pub source_id: Option<String>,
