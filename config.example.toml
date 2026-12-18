@@ -6,3 +6,22 @@ log_level = "info"
 
 # HTTP port on 127.0.0.1. Override with fft serve --port.
 port = 3000
+
+# Explicit listeners replace the default listener and ignore port above.
+# Uncomment the ones you need. Only password may bind outside loopback.
+# [[listeners]]
+# bind = "127.0.0.1:3000"
+# auth = "local"
+
+# Run fft set-password first. This example expects an HTTPS reverse proxy.
+# [[listeners]]
+# bind = "127.0.0.1:3001"
+# auth = "password"
+# origin = "https://reader.example.org"
+
+# Dedicated loopback port for a trusted proxy that sets Tailscale-User-Login.
+# [[listeners]]
+# bind = "127.0.0.1:3002"
+# auth = "proxy"
+# origin = "https://reader.example.ts.net"
+# identity = "reader@example.org"

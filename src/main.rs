@@ -36,7 +36,9 @@ enum Command {
     Feeds(commands::Command),
     /// Check the configuration and show effective paths and settings
     Config,
-    /// Run the local HTTP server
+    /// Set or rotate the server password (one line from piped stdin)
+    SetPassword,
+    /// Run the HTTP server
     Serve {
         /// Override the configured port (0 selects an available port)
         #[arg(long)]
@@ -92,26 +94,53 @@ fn run(cli: Cli) -> Result<(), CliError> {
         }
         Command::Serve { port } => {
             fft_core::init_server_logging(&config).map_err(CliError::Logging)?;
+            let mut listeners = config.listeners;
+            if listeners.is_empty() {
+                listeners.push(fft_core::server::Listener::local(
+                    port.unwrap_or(config.port),
+                ));
+            } else if port.is_some() {
+                return Err(fft_core::server::ServerError::Invalid(
+                    "--port cannot override [[listeners]]",
+                )
+                .into());
+            }
             let runtime = tokio::runtime::Runtime::new().map_err(CliError::Runtime)?;
             return runtime.block_on(async {
                 let storage = fft_core::storage::Storage::open(&paths.data_dir).await?;
-                fft_core::server::serve(port.unwrap_or(config.port), storage).await?;
+                fft_core::server::serve(listeners, storage).await?;
                 Ok(())
             });
+        }
+        Command::SetPassword => {
+            fft_core::server::set_password(&paths.data_dir)?;
         }
         Command::Config => {
             let mut out = io::stdout().lock();
             if cli.json {
-                writeln!(
-                    out,
-                    "{}",
-                    serde_json::json!({"config_file":file.to_string_lossy(),"data_dir":paths.data_dir.to_string_lossy(),"port":config.port,"log_level":config.log_level.to_string()})
-                )?;
+                let mut settings = serde_json::json!({
+                    "config_file": file.to_string_lossy(),
+                    "data_dir": paths.data_dir.to_string_lossy(),
+                    "log_level": config.log_level.to_string(),
+                });
+                if config.listeners.is_empty() {
+                    settings["port"] = config.port.into();
+                } else {
+                    settings["listeners"] = config.listeners.iter().map(|listener| {
+                        serde_json::json!({"bind": listener.bind, "auth": listener.auth})
+                    }).collect();
+                }
+                writeln!(out, "{settings}")?;
                 return Ok(());
             }
             writeln!(out, "Config file: {}", file.display())?;
             writeln!(out, "Data directory: {}", paths.data_dir.display())?;
-            writeln!(out, "Port: {}", config.port)?;
+            if config.listeners.is_empty() {
+                writeln!(out, "Port: {}", config.port)?;
+            }
+            for listener in config.listeners {
+                writeln!(out, "Listener: {} ({:?})", listener.bind, listener.auth)?;
+            }
             writeln!(out, "Log level: {}", config.log_level)?;
         }
     }

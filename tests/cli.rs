@@ -19,6 +19,41 @@ fn success(cmd: &mut Command) -> String {
 }
 
 #[test]
+fn json_config_reports_the_effective_listener_settings() {
+    let tmp = tempdir().unwrap();
+    let config = || -> serde_json::Value {
+        serde_json::from_str(&success(fft(tmp.path()).args(["config", "--json"]))).unwrap()
+    };
+    let default = config();
+    assert_eq!(default["port"], 3000);
+    assert!(default.get("listeners").is_none());
+
+    fs::create_dir(tmp.path().join("config")).unwrap();
+    fs::write(
+        tmp.path().join("config/config.toml"),
+        r#"
+        port = 4321
+        [[listeners]]
+        bind = "127.0.0.1:8000"
+        auth = "local"
+        [[listeners]]
+        bind = "127.0.0.1:8001"
+        auth = "password"
+    "#,
+    )
+    .unwrap();
+    let explicit = config();
+    assert!(explicit.get("port").is_none());
+    assert_eq!(
+        explicit["listeners"],
+        serde_json::json!([
+            {"bind": "127.0.0.1:8000", "auth": "local"},
+            {"bind": "127.0.0.1:8001", "auth": "password"}
+        ])
+    );
+}
+
+#[test]
 fn help_and_version_skip_configuration() {
     let tmp = tempdir().unwrap();
     fs::create_dir(tmp.path().join("config")).unwrap();
@@ -222,7 +257,10 @@ mod serve {
     async fn health(addr: SocketAddr) {
         let mut stream = TcpStream::connect(addr).await.unwrap();
         stream
-            .write_all(b"GET /api/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .write_all(
+                format!("GET /api/health HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n")
+                    .as_bytes(),
+            )
             .await
             .unwrap();
         let mut response = String::new();

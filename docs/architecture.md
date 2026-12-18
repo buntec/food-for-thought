@@ -47,6 +47,9 @@ Every food-for-thought epic holds a copy of this file. Epic E26 commits it to th
 ## Access
 - The server listens on localhost only by default, where no password is needed. Listening on any other address requires a password.
 - Tailscale traffic arrives through `tailscale serve`, which proxies from localhost, so it would look local. It gets its own local listener, where a Tailscale identity is always required.
+- Each configured listener owns its policy. Check Host and Origin before routing, including for embedded files. Require Origin on all methods except GET and HEAD. Allow top-level links to the shell from other sites. Keep private endpoints under `/api`, including live events, where cross-site navigations are denied.
+- Limit failed and pending password checks independently per listener and socket peer IP. Ignore forwarded addresses. Proxied clients share the proxy's limit.
+- `fft set-password` atomically replaces a salted Argon2id hash in the data directory. In-memory sessions belong to one listener and password hash. Check the current hash on every authenticated request. TLS terminates at an external proxy, with the public origin configured explicitly.
 
 ## Not in v1
 Multi-user support, a Google Reader-compatible API, JavaScript-rendered pages, an embedded Tailscale node, and alternative databases.
