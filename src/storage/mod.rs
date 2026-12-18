@@ -5,8 +5,10 @@ use std::io;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use thiserror::Error;
 use tokio::sync::{Mutex, OwnedMutexGuard};
@@ -98,6 +100,7 @@ impl Storage {
         let first = reader()?;
         if current < migrations.len() {
             migrate(&mut writer, &first, dir, migrations)?;
+            writer.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)?;
         }
         writer.pragma_update(None, "foreign_keys", true)?;
         Ok(Self {
@@ -179,6 +182,19 @@ fn migrate(
     dir: &Path,
     migrations: &[&str],
 ) -> Result<()> {
+    // Install the hook before the transaction borrows the writer. Only the
+    // runner may end the transaction, even if a migration contains COMMIT.
+    let running_sql = Arc::new(AtomicBool::new(false));
+    let in_migration = running_sql.clone();
+    writer.authorizer(Some(move |ctx: AuthContext<'_>| {
+        if matches!(ctx.action, AuthAction::Transaction { .. })
+            && in_migration.load(Ordering::Relaxed)
+        {
+            Authorization::Deny
+        } else {
+            Authorization::Allow
+        }
+    }))?;
     let tx = writer.transaction()?;
     // Recheck after acquiring the SQLite writer lock.
     let current = schema_version(&tx, migrations.len())?;
@@ -189,7 +205,10 @@ fn migrate(
     // through a separate reader because the source cannot be in a write txn.
     let existing = current != 0 || tx.prepare("SELECT 1 FROM sqlite_schema")?.exists([])?;
     let snapshot = existing.then(|| backup(reader, dir)).transpose()?;
-    let result = apply_migrations(tx, current, migrations);
+    running_sql.store(true, Ordering::Relaxed);
+    let result = apply_migrations(&tx, current, migrations);
+    running_sql.store(false, Ordering::Relaxed);
+    let result = result.and_then(|()| Ok(tx.commit()?));
     if let Some(snapshot) = snapshot {
         if result.is_ok() {
             for path in snapshot.obsolete {
@@ -203,7 +222,7 @@ fn migrate(
 }
 
 fn apply_migrations(
-    tx: rusqlite::Transaction<'_>,
+    tx: &rusqlite::Transaction<'_>,
     current: usize,
     migrations: &[&str],
 ) -> Result<()> {
@@ -223,7 +242,6 @@ fn apply_migrations(
         });
     }
     tx.pragma_update(None, "user_version", migrations.len() as i64)?;
-    tx.commit()?;
     Ok(())
 }
 

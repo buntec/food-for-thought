@@ -328,3 +328,15 @@ fn rejecting_newer_database_preserves_journal_mode() {
         .unwrap();
     assert_eq!(mode, "delete");
 }
+
+#[test]
+fn migration_sql_cannot_commit_partial_changes() {
+    let dir = tempdir().unwrap();
+    let live = seed(dir.path());
+    let result = Storage::initialize(
+        dir.path(),
+        &["DELETE FROM items; COMMIT; DROP TABLE missing"],
+    );
+    assert!(matches!(result, Err(StorageError::Migration { .. })));
+    assert_eq!(values(&live).unwrap(), (0, 42));
+}
