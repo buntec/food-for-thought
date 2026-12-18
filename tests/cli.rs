@@ -885,7 +885,7 @@ fn import_reports_the_line_and_cause_of_structural_errors() {
     let file = tmp.path().join("mismatch.opml");
     fs::write(
         &file,
-        "<opml>\n<body>\n<outline xmlUrl='https://ok.example/'/>\n</wrong>\n</opml>",
+        "<opml>\r<body>\r\n<outline xmlUrl='https://ok.example/'/>\n</wrong>\n</opml>",
     )
     .unwrap();
     let result = fft(tmp.path()).arg("import").arg(file).output().unwrap();

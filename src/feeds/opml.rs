@@ -180,6 +180,15 @@ pub enum ImportError {
     Storage(#[from] StorageError),
 }
 
+// XML counts CR, LF and CRLF as one line break each.
+fn line_breaks(bytes: &[u8]) -> usize {
+    bytes
+        .iter()
+        .enumerate()
+        .filter(|&(i, &byte)| byte == b'\n' || (byte == b'\r' && bytes.get(i + 1) != Some(&b'\n')))
+        .count()
+}
+
 fn parse(xml: &str) -> Result<Plan, ImportError> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().expand_empty_elements = true;
@@ -195,10 +204,7 @@ fn parse(xml: &str) -> Result<Plan, ImportError> {
     let mut offset = 0;
     loop {
         let pos = reader.buffer_position() as usize;
-        line += xml.as_bytes()[offset..pos]
-            .iter()
-            .filter(|&&b| b == b'\n')
-            .count();
+        line += line_breaks(&xml.as_bytes()[offset..pos]);
         offset = pos;
         let error = |reason: &str| ImportError::Structure {
             line,
@@ -207,10 +213,7 @@ fn parse(xml: &str) -> Result<Plan, ImportError> {
         let event = reader
             .read_event()
             .map_err(|cause| ImportError::Structure {
-                line: 1 + xml.as_bytes()[..reader.error_position() as usize]
-                    .iter()
-                    .filter(|&&b| b == b'\n')
-                    .count(),
+                line: 1 + line_breaks(&xml.as_bytes()[..reader.error_position() as usize]),
                 // Mismatched element names come directly from the input.
                 reason: cause.to_string().escape_debug().to_string(),
             })?;
