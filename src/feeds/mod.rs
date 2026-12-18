@@ -2,6 +2,8 @@
 mod builtin;
 pub use builtin::{FeedSource, FetchError, TemporaryError};
 mod identity;
+mod scheduler;
+pub use scheduler::{Refresh, Scheduler};
 #[cfg(test)]
 mod tests;
 
@@ -37,6 +39,8 @@ pub struct Feed {
     pub folder_id: Option<i64>,
     pub details: FeedDetails,
     pub state: FetchState,
+    pub fetch_interval_seconds: Option<u32>,
+    pub gone_at: Option<i64>,
     pub next_fetch_at: Option<i64>,
     pub last_success_at: Option<i64>,
     pub error_count: i64,
@@ -103,6 +107,8 @@ fn feed(row: &Row<'_>) -> rusqlite::Result<Feed> {
             last_modified: row.get("last_modified")?,
             source_state: json(row, "source_state")?,
         },
+        fetch_interval_seconds: row.get("fetch_interval_seconds")?,
+        gone_at: row.get("gone_at")?,
         next_fetch_at: row.get("next_fetch_at")?,
         last_success_at: row.get("last_success_at")?,
         error_count: row.get("error_count")?,
@@ -237,39 +243,53 @@ impl Storage {
     pub async fn store_fetch(&self, id: i64, result: FetchResult) -> Result<usize, StorageError> {
         self.write(move |db| {
             let tx = db.transaction()?;
-            let state = result.state;
-            let n = tx.execute(
-                "UPDATE feeds SET etag=?, last_modified=?, source_state=?,
-                last_success_at=unixepoch(), error_count=0, last_error=NULL WHERE id=?",
-                params![
-                    state.etag,
-                    state.last_modified,
-                    state.source_state.to_string(),
-                    id
-                ],
-            )?;
-            if n == 0 {
-                return Err(rusqlite::Error::QueryReturnedNoRows);
-            }
-            if let Some(url) = result.permanent_url {
-                // Keep both subscriptions when the redirect target is already taken.
-                tx.execute(
-                    "UPDATE feeds SET url=?1 WHERE id=?2 AND NOT EXISTS (
-                    SELECT 1 FROM feeds other WHERE other.url=?1 AND other.source=feeds.source
-                    AND other.config=feeds.config)",
-                    (url, id),
-                )?;
-            }
-            if let Some(details) = result.details {
-                tx.execute(
-                    "UPDATE feeds SET title=?,site_url=? WHERE id=?",
-                    params![details.title, details.site_url, id],
-                )?;
-            }
-            let added = identity::store(&tx, id, &result.entries)?;
+            let now = tx.query_row("SELECT unixepoch()", [], |row| row.get(0))?;
+            let added = store_success(&tx, id, result, now, scheduler::DEFAULT_INTERVAL)?;
             tx.commit()?;
             Ok(added)
         })
         .await
     }
+}
+
+fn store_success(
+    tx: &rusqlite::Transaction<'_>,
+    id: i64,
+    result: FetchResult,
+    now: i64,
+    default_interval: u32,
+) -> rusqlite::Result<usize> {
+    let state = result.state;
+    let n = tx.execute(
+        "UPDATE feeds SET etag=?, last_modified=?, source_state=?,
+                last_success_at=?4, error_count=0, last_error=NULL, gone_at=NULL,
+                next_fetch_at=?4 + coalesce(fetch_interval_seconds, ?5) WHERE id=?6",
+        params![
+            state.etag,
+            state.last_modified,
+            state.source_state.to_string(),
+            now,
+            default_interval,
+            id
+        ],
+    )?;
+    if n == 0 {
+        return Err(rusqlite::Error::QueryReturnedNoRows);
+    }
+    if let Some(url) = result.permanent_url {
+        // Keep both subscriptions when the redirect target is already taken.
+        tx.execute(
+            "UPDATE feeds SET url=?1 WHERE id=?2 AND NOT EXISTS (
+                    SELECT 1 FROM feeds other WHERE other.url=?1 AND other.source=feeds.source
+                    AND other.config=feeds.config)",
+            (url, id),
+        )?;
+    }
+    if let Some(details) = result.details {
+        tx.execute(
+            "UPDATE feeds SET title=?,site_url=? WHERE id=?",
+            params![details.title, details.site_url, id],
+        )?;
+    }
+    identity::store(tx, id, &result.entries)
 }

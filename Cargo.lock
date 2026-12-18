@@ -608,6 +608,7 @@ dependencies = [
  "dirs",
  "ego-tree",
  "encoding_rs",
+ "fastrand",
  "feed-rs",
  "flate2",
  "httpdate",
