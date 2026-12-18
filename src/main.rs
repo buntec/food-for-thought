@@ -57,7 +57,8 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("fft: {error}");
+            // Preserve the original failure even when the diagnostic pipe is closed.
+            let _ = writeln!(io::stderr().lock(), "fft: {error}");
             ExitCode::FAILURE
         }
     }

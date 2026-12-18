@@ -89,6 +89,22 @@ fn closed_stdout_exits_quietly() {
 }
 
 #[test]
+fn closed_stderr_preserves_config_failure_status() {
+    let tmp = tempdir().unwrap();
+    fs::create_dir(tmp.path().join("config")).unwrap();
+    fs::write(tmp.path().join("config/config.toml"), "invalid").unwrap();
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = fft(tmp.path())
+        .arg("config")
+        .stderr(writer)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
 fn example_matches_defaults() {
     let example: fft_core::Config = toml::from_str(include_str!("../config.example.toml")).unwrap();
     assert_eq!(example.log_level, fft_core::Config::default().log_level);
