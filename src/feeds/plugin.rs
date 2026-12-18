@@ -17,7 +17,27 @@ pub struct PluginSource {
 impl PluginSource {
     /// Preserve literal JSON keys, including serde_json's private number marker.
     pub fn parse_config(text: &str) -> serde_json::Result<Value> {
-        serde_json::from_str::<crate::plugins::json::Data>(text).map(|data| data.0)
+        let crate::plugins::json::Data(mut config) = serde_json::from_str(text)?;
+        // The subscription key uses serialized options. Match the precision of
+        // ctx.config so equivalent spellings share one subscription.
+        if let Some(fields) = config.as_object_mut() {
+            for (key, value) in fields {
+                if let Value::Number(number) = value {
+                    let n = number.as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
+                        <serde_json::Error as serde::de::Error>::custom(format!(
+                            "config.{} must be a finite number",
+                            key[..key.floor_char_boundary(80)].escape_debug()
+                        ))
+                    })?;
+                    *number = if n == 0.0 {
+                        0.into()
+                    } else {
+                        n.to_string().parse()?
+                    };
+                }
+            }
+        }
+        Ok(config)
     }
 
     pub fn new(plugins: Plugins, http: HttpClient, db: Storage) -> Self {
@@ -54,6 +74,10 @@ fn string(fields: &mut Fields, key: &str) -> Result<Option<String>, String> {
         Some(Value::String(s)) if !s.trim().is_empty() => Ok(Some(s)),
         _ => Err(format!("{key} must be a nonblank string")),
     }
+}
+
+fn display_text(fields: &mut Fields, key: &str) -> Result<Option<String>, String> {
+    Ok(string(fields, key)?.map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ")))
 }
 
 fn link(fields: &mut Fields, key: &str) -> Result<Option<String>, String> {
@@ -99,8 +123,8 @@ fn entry(value: Value) -> Result<Entry, String> {
     let item = Entry {
         source_id: string(&mut fields, "id")?,
         url: link(&mut fields, "url")?,
-        title: string(&mut fields, "title")?,
-        author: string(&mut fields, "author")?,
+        title: display_text(&mut fields, "title")?,
+        author: display_text(&mut fields, "author")?,
         published_at: date(&mut fields, "published_at")?,
         updated_at: date(&mut fields, "updated_at")?,
         content: string(&mut fields, "content")?,
@@ -122,7 +146,7 @@ fn result(value: Value) -> Result<FetchResult, String> {
         _ => return Err("fetch.entries must be a dense array".into()),
     };
     let details = FeedDetails {
-        title: string(&mut fields, "title")?,
+        title: display_text(&mut fields, "title")?,
         site_url: link(&mut fields, "site_url")?,
     };
     check_keys(fields)?;

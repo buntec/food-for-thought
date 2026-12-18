@@ -948,7 +948,10 @@ mod subscriptions {
         let plugin = dir.join("news.lua");
         let site = serve_fixture(
             Router::new()
-                .route("/", get(|| async { "<a href='/story'>First</a>" }))
+                .route(
+                    "/",
+                    get(|| async { "<a href='/story'>\n        First   post\n      </a>" }),
+                )
                 .route(
                     "/limited",
                     get(|| async { (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "600")]) }),
@@ -958,9 +961,9 @@ mod subscriptions {
         let source = r#"return {api_version=1, name="news", hosts={"127.0.0.1"},
             fetch=function(ctx)
                 local a = ctx.http.get(ctx.config.url):html():select_one("a")
-                return {title="News", site_url=ctx.config.url, entries={{
-                    id="story", title=a:text(), url=a:link("href"), author="Test",
-                    content="<b>body</b>", published_at=ctx.date("2024-01-01T00:00:00Z")
+                return {title=a:text(), site_url=ctx.config.url, entries={{
+                    id="story", title=a:text(), url=a:link("href"), author="  Test\n   Author ",
+                    content="  <b>body</b>\n", published_at=ctx.date("2024-01-01T00:00:00Z")
                 }}}
             end}"#;
         fs::write(&plugin, source).unwrap();
@@ -973,7 +976,13 @@ mod subscriptions {
         let first = db.entries(1).await.unwrap().pop().unwrap();
         assert_eq!(first.url, Some(format!("{site}/story")));
         assert_eq!(first.published_at, Some(1704067200));
-        assert_eq!(first.content.as_deref(), Some("<b>body</b>"));
+        assert_eq!(
+            db.feed(1).await.unwrap().details.title.as_deref(),
+            Some("First post")
+        );
+        assert_eq!(first.title.as_deref(), Some("First post"));
+        assert_eq!(first.author.as_deref(), Some("Test Author"));
+        assert_eq!(first.content.as_deref(), Some("  <b>body</b>\n"));
         db.set_entry_state(first.id, Some(true), Some(true))
             .await
             .unwrap();
@@ -1134,6 +1143,7 @@ mod subscriptions {
                 r#"{"topic":"arts","limit":{"$serde_json::private::Number":"3"}}"#,
                 "config.limit",
             ),
+            (r#"{"topic":"arts","limit":1e999}"#, "finite number"),
             ("{", "JSON"),
             ("[]", "object"),
             ("{}", "missing required config.topic"),
@@ -1174,6 +1184,10 @@ mod subscriptions {
             add(r#"{"limit":3,"topic":"arts","enabled":false}"#, 0).await["created"],
             false
         );
+        for number in ["3.0", "30e-1", "3.00000000000000001"] {
+            let config = format!(r#"{{"topic":"arts","limit":{number},"enabled":false}}"#);
+            assert_eq!(add(&config, 0).await["created"], false);
+        }
         assert!(!requested.load(Ordering::SeqCst));
         assert_eq!(add(r#"{"topic":"tech"}"#, 0).await["created"], true);
         requested.store(false, Ordering::SeqCst);

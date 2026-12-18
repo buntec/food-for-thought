@@ -199,6 +199,51 @@ return ctx.json.decode(ctx.json.encode(v))
 }
 
 #[tokio::test]
+async fn hook_result_conversion_names_the_invalid_field() {
+    let f = Fixture::new(Router::new().route("/", get(|| async { "<a>Story</a>" }))).await;
+    for (item, path, reason) in [
+        ("{title=a}", "[2].title", "userdata"),
+        ("{title=a.text}", "[2].title", "function"),
+        ("{published_at=0/0}", "[2].published_at", "finite number"),
+        (r#"{title="\255abc"}"#, "[2].title", "invalid UTF-8"),
+        ("{title='x',5}", "[2]", "mix"),
+        ("nil,{title='third'}", "[2]", "missing"),
+        ("{content=string.rep('\\n',600000)}", "[2].content", "1 MiB"),
+    ] {
+        let code = format!(
+            r#"
+            local a = ctx.http.get(ctx.config.url):html():select_one("a")
+            return {{entries={{{{title="ok"}},{item}}}}}
+        "#
+        );
+        let err = f.run("site", &code).await.unwrap_err();
+        assert!(
+            err.contains(&format!("fetch.entries{path}:")) && err.contains(reason),
+            "{err}"
+        );
+    }
+    let err = f
+        .run(
+            "site",
+            "return {entries=table.create(40,{content=string.rep('x',30000)})}",
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("fetch.entries[35].content:") && err.contains("1 MiB"),
+        "{err}"
+    );
+    let err = f
+        .run("site", "return ctx.json.encode({a={true,function() end}})")
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("ctx.json.encode.a[2]:") && err.contains("function"),
+        "{err}"
+    );
+}
+
+#[tokio::test]
 async fn limits() {
     let f = Fixture::new(
         Router::new()

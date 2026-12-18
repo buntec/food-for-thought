@@ -98,7 +98,7 @@ pub(super) fn execute(
                 Hook::Fetch | Hook::Source => function.call(ctx)?,
                 Hook::Transform => function.call((ctx, super::json::decode(&lua, entry)?))?,
             };
-            output = super::json::encode(value)?;
+            output = super::json::encode(value, key)?;
         }
         Ok((manifest, Data(output)))
     };

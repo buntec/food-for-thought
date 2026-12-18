@@ -57,7 +57,9 @@ feeds. A failed initial fetch creates no subscription.
 Declare options in the plugin table, for example
 `config = { topic = "string", limit = "number?", enabled = "boolean?" }`.
 Fields are required unless the type ends in `?`. Optional fields can be omitted.
-Use JSON strings, finite numbers and booleans. Null, unknown options and overrides
+Use JSON strings, finite numbers and booleans. The CLI normalizes numeric options
+to Luau precision before checking for duplicates, so `3`, `3.0` and `3e0` identify
+the same subscription. Use strings for exact identifiers. Null, unknown options and overrides
 of `url` are errors. Declare up to 128 keys using the plugin name syntax.
 Omitting the declaration accepts only the implicit URL. Each subscription fetch
 checks the options against the executing file before calling the hook.
@@ -68,12 +70,16 @@ Each successful fetch replaces the feed metadata. Each entry can have these fiel
 
 - `id` is the explicit publisher ID as a string. It becomes `Entry.source_id`.
 - `url` and the feed's `site_url` are absolute HTTP(S) links without credentials.
-- `title` and `author` are plain text. `content` is original HTML.
+- `title` and `author` are plain text. fft trims feed titles, entry titles and author names
+  and collapses runs of whitespace to a single space. The source adapter leaves `id`
+  and the original HTML in `content` unchanged.
 - `published_at` and `updated_at` are integer Unix seconds. Use `ctx.date` to parse dates.
 
 Include at least one of url, title or content. Omit absent fields or use JSON null.
 Blank strings, unknown fields and invalid values fail the whole fetch. Diagnostics
-for invalid entries include the fetch function's definition line and one-based index.
+for invalid fields include the one-based entry index. Schema errors point to the
+fetch function's definition. JSON conversion errors include the value path, for
+example `fetch.entries[2].title`, and the last observed Luau line.
 A missing, broken or incompatible plugin records a retryable error. Existing metadata,
 articles and reader state survive. Restore the plugin and refresh to recover.
 

@@ -289,7 +289,9 @@ pub fn context(
     )?;
     codec.set(
         "encode",
-        function(lua, |_, v: Value| Ok(json::encode(v)?.to_string()))?,
+        function(lua, |_, v: Value| {
+            Ok(json::encode(v, "ctx.json.encode")?.to_string())
+        })?,
     )?;
     ctx.set("json", codec)?;
     Ok(ctx)
