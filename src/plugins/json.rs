@@ -44,15 +44,29 @@ pub fn decode(lua: &Lua, value: Json) -> Result<Value> {
     })
 }
 
+const MAX_BYTES: usize = 1024 * 1024;
+
 pub fn encode(value: Value) -> Result<Json> {
-    let result = convert(value, 0, &mut 65536)?;
-    if serde_json::to_vec(&result).map_err(Error::external)?.len() > 1024 * 1024 {
+    let mut bytes = MAX_BYTES;
+    let result = convert(value, 0, &mut 65536, &mut bytes)?;
+    // Include escaping, numbers and punctuation in the exact wire size.
+    if serde_json::to_vec(&result).map_err(Error::external)?.len() > MAX_BYTES {
         return Err(Error::runtime("JSON size limit exceeded"));
     }
     Ok(result)
 }
 
-fn convert(value: Value, depth: usize, left: &mut usize) -> Result<Json> {
+// A table can refer to a single large string or subtree many times.
+// Charge keys and values before copying each occurrence into Rust.
+fn copy_string(s: mlua::String, bytes: &mut usize) -> Result<String> {
+    let text = s.to_str()?;
+    *bytes = bytes
+        .checked_sub(text.len())
+        .ok_or_else(|| Error::runtime("JSON size limit exceeded"))?;
+    Ok(text.to_owned())
+}
+
+fn convert(value: Value, depth: usize, left: &mut usize, bytes: &mut usize) -> Result<Json> {
     if depth > 64 || *left == 0 {
         return Err(Error::runtime("JSON depth or item limit exceeded"));
     }
@@ -63,7 +77,7 @@ fn convert(value: Value, depth: usize, left: &mut usize) -> Result<Json> {
         Value::Boolean(b) => Json::Bool(b),
         Value::Integer(i) => i.into(),
         Value::Number(n) if n.is_finite() => n.into(),
-        Value::String(s) => Json::String(s.to_str()?.to_owned()),
+        Value::String(s) => Json::String(copy_string(s, bytes)?),
         Value::Table(t) => {
             let len = t.raw_len();
             let mut array = Vec::new();
@@ -73,7 +87,7 @@ fn convert(value: Value, depth: usize, left: &mut usize) -> Result<Json> {
                 match key {
                     Value::Integer(i) if i > 0 && i as usize <= len => (),
                     Value::String(s) if len == 0 => {
-                        object.insert(s.to_str()?.to_owned(), convert(v, depth + 1, left)?);
+                        object.insert(copy_string(s, bytes)?, convert(v, depth + 1, left, bytes)?);
                     }
                     _ => return Err(Error::runtime("expected JSON object or dense array")),
                 }
@@ -88,7 +102,7 @@ fn convert(value: Value, depth: usize, left: &mut usize) -> Result<Json> {
                     if v.is_nil() {
                         return Err(Error::runtime("expected dense array"));
                     }
-                    array.push(convert(v, depth + 1, left)?);
+                    array.push(convert(v, depth + 1, left, bytes)?);
                 }
                 Json::Array(array)
             } else {

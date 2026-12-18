@@ -181,6 +181,11 @@ a[1]=nil
 assert(ctx.json.encode(a)=='[]')
 assert(ctx.json.encode(setmetatable({},{}))=='{}')
 assert(not pcall(ctx.json.decode,'{'))
+local huge=string.rep("x",900000)
+for _,v in {table.create(90,huge),table.create(90,{[huge]=true})} do
+    local ok,err=pcall(ctx.json.encode,v)
+    assert(not ok and err:find("JSON size limit"))
+end
 return ctx.json.decode(ctx.json.encode(v))
 "#,
         )
