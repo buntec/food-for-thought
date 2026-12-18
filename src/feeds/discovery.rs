@@ -1,9 +1,14 @@
 use super::builtin::Document;
-use super::{FeedConfig, FeedSource, FetchError, FetchResult, Source, TemporaryError};
-use crate::http::HttpClient;
+use super::{FeedConfig, FeedSource, FetchError, FetchResult, TemporaryError};
+use crate::{
+    http::HttpClient,
+    storage::{Storage, StorageError},
+};
 use quick_xml::{Reader, events::Event};
 use reqwest::{StatusCode, Url};
+use rusqlite::OptionalExtension;
 use scraper::{Html, Selector};
+use std::ops::ControlFlow::{self, Break, Continue};
 use tokio::task::JoinSet;
 
 const PATHS: &[&str] = &[
@@ -86,15 +91,32 @@ fn links(page: &Url, body: &str) -> Vec<Url> {
     urls
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum DiscoveryError {
+    #[error(transparent)]
+    Storage(#[from] StorageError),
+    #[error(transparent)]
+    Fetch(#[from] FetchError),
+}
+
+pub enum Discovery {
+    Existing { id: i64, permanent: bool },
+    Fetched(Box<FetchResult>),
+}
+
 pub struct Candidate {
     pub config: FeedConfig,
-    pub result: Result<FetchResult, FetchError>,
+    pub result: Result<Discovery, FetchError>,
 }
 
 impl Candidate {
     fn duplicates(&self, other: &Self, guessed: bool) -> bool {
-        let (Ok(a), Ok(b)) = (&self.result, &other.result) else {
-            return false;
+        let (a, b) = match (&self.result, &other.result) {
+            (Ok(Discovery::Existing { id: a, .. }), Ok(Discovery::Existing { id: b, .. })) => {
+                return a == b;
+            }
+            (Ok(Discovery::Fetched(a)), Ok(Discovery::Fetched(b))) => (a, b),
+            _ => return false,
         };
         a.permanent_url.as_ref().unwrap_or(&self.config.url)
             == b.permanent_url.as_ref().unwrap_or(&other.config.url)
@@ -102,25 +124,63 @@ impl Candidate {
     }
 }
 
+// A redirect can lead to an existing subscription even when the link is new.
+async fn probe(
+    db: &Storage,
+    http: &HttpClient,
+    url: &str,
+    guessed: bool,
+) -> Result<ControlFlow<Discovery, crate::http::Response>, DiscoveryError> {
+    let response = http
+        .get_until(url, None, |target, permanent| {
+            let config = FeedConfig::builtin(target.to_string());
+            async move {
+                db.subscription_id(config)
+                    .await
+                    .map(|id| id.map(|id| Discovery::Existing { id, permanent }))
+                    .transpose()
+            }
+        })
+        .await
+        .map_err(|e| FetchError::from(TemporaryError::from(e)))?;
+    match response {
+        Break(existing) => Ok(Break(existing?)),
+        Continue(response) => match FeedSource::document(response, None, guessed).await? {
+            Document::Feed(feed) => Ok(Break(Discovery::Fetched(Box::new(feed)))),
+            Document::Other(page) => Ok(Continue(page)),
+        },
+    }
+}
+
 async fn verified(
-    source: &FeedSource,
+    db: &Storage,
+    http: &HttpClient,
     urls: &[Url],
     guessed: bool,
-) -> Result<Vec<Candidate>, FetchError> {
+) -> Result<Vec<Candidate>, DiscoveryError> {
     let mut candidates = Vec::new();
     for chunk in urls.chunks(4) {
         let mut jobs = JoinSet::new();
+        let mut results = Vec::new();
         for (index, url) in chunk.iter().enumerate() {
-            let source = source.clone();
             let config = FeedConfig::builtin(url.to_string());
+            let db = db.clone();
+            let http = http.clone();
             jobs.spawn(async move {
-                let result = source.fetch(&config, &Default::default()).await;
+                let result = probe(&db, &http, &config.url, guessed).await;
                 (index, config, result)
             });
         }
-        let mut results = Vec::new();
         while let Some(job) = jobs.join_next().await {
-            let (index, config, result) = job.map_err(TemporaryError::from)?;
+            let (index, config, result) = job
+                .map_err(TemporaryError::from)
+                .map_err(FetchError::from)?;
+            let result = match result {
+                Ok(Break(found)) => Ok(found),
+                Ok(Continue(_)) => continue,
+                Err(DiscoveryError::Fetch(error)) => Err(error),
+                Err(error) => return Err(error),
+            };
             match &result {
                 Err(
                     FetchError::NotFeed
@@ -140,6 +200,29 @@ async fn verified(
                 candidates.push(candidate);
             }
         }
+    }
+    if guessed {
+        let mut known = std::collections::HashSet::new();
+        for candidate in &candidates {
+            if let Ok(Discovery::Existing { id, .. }) = &candidate.result {
+                let id = *id;
+                let digest = db.read(move |db| {
+                    db.query_row(
+                        "SELECT json_extract(source_state, '$.discovery_digest') FROM feeds WHERE id=?",
+                        [id], |row| row.get::<_, Option<String>>(0),
+                    ).optional()
+                }).await?;
+                if let Some(Some(digest)) = digest {
+                    known.insert(digest);
+                }
+            }
+        }
+        candidates.retain(|candidate| match &candidate.result {
+            Ok(Discovery::Fetched(feed)) => feed.state.source_state["discovery_digest"]
+                .as_str()
+                .is_none_or(|digest| !known.contains(digest)),
+            _ => true,
+        });
     }
     Ok(candidates)
 }
@@ -163,23 +246,26 @@ fn feed_document(body: &str) -> bool {
 }
 
 /// Try a feed first, then advertised links in document order, then conventional paths.
-pub async fn discover(http: HttpClient, config: FeedConfig) -> Result<Vec<Candidate>, FetchError> {
-    let source = FeedSource::new(http);
-    let page = match source.load(&config.url, &Default::default()).await? {
-        Document::Feed(result) => {
+pub async fn discover(
+    db: &Storage,
+    http: HttpClient,
+    config: FeedConfig,
+) -> Result<Vec<Candidate>, DiscoveryError> {
+    let page = match probe(db, &http, &config.url, false).await? {
+        Break(found) => {
             return Ok(vec![Candidate {
                 config,
-                result: Ok(result),
+                result: Ok(found),
             }]);
         }
-        Document::Other(page) => page,
+        Continue(page) => page,
     };
     let body = super::builtin::decode(&page);
     if feed_document(&body) {
-        return Err(FetchError::NotFeed);
+        return Err(FetchError::NotFeed.into());
     }
     let advertised = links(&page.url, &body);
-    let found = verified(&source, &advertised, false).await?;
+    let found = verified(db, &http, &advertised, false).await?;
     if !found.is_empty() {
         return Ok(found);
     }
@@ -199,7 +285,7 @@ pub async fn discover(http: HttpClient, config: FeedConfig) -> Result<Vec<Candid
             .filter_map(|path| base.join(&path[1..]).ok())
             .filter(|url| url != &page.url && !advertised.contains(url))
             .collect();
-        let found = verified(&source, &guesses, true).await?;
+        let found = verified(db, &http, &guesses, true).await?;
         if !found.is_empty() || base.path() == "/" {
             return Ok(found);
         }

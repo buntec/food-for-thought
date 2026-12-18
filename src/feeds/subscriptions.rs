@@ -72,6 +72,24 @@ impl Storage {
         self.read(move |db| existing(db, &config, None)).await
     }
 
+    /// A concurrent import may have subscribed to the original URL during discovery.
+    pub async fn remember_redirect(
+        &self,
+        id: i64,
+        config: FeedConfig,
+    ) -> Result<i64, StorageError> {
+        self.write(move |db| {
+            let tx = db.transaction()?;
+            if let Some(owner) = existing(&tx, &config, None)? {
+                return Ok(owner);
+            }
+            remember_requested_url(&tx, id, &config.url)?;
+            tx.commit()?;
+            Ok(id)
+        })
+        .await
+    }
+
     pub async fn feed_summaries(&self) -> Result<Vec<FeedSummary>, StorageError> {
         self.read(|db| {
             db.prepare(
@@ -141,8 +159,8 @@ impl Storage {
             let state = result.state;
             let id = tx.query_row(
                 "INSERT INTO feeds(url,source,config,title,site_url,etag,last_modified,
-                    source_state,last_success_at)
-                 VALUES(?,?,?,?,?,?,?,?,unixepoch()) RETURNING id",
+                    source_state,last_success_at,next_fetch_at)
+                 VALUES(?,?,?,?,?,?,?,?,unixepoch(),unixepoch()+?) RETURNING id",
                 params![
                     result.permanent_url.as_deref().unwrap_or(&config.url),
                     config.source,
@@ -152,6 +170,7 @@ impl Storage {
                     state.etag,
                     state.last_modified,
                     state.source_state.to_string(),
+                    super::scheduler::DEFAULT_INTERVAL,
                 ],
                 |row| row.get(0),
             )?;
@@ -161,17 +180,6 @@ impl Storage {
             identity::store(&tx, id, &result.entries)?;
             tx.commit()?;
             Ok((id, true))
-        })
-        .await
-    }
-
-    pub async fn record_fetch_error(&self, id: i64, message: String) -> Result<(), StorageError> {
-        self.write(move |db| {
-            db.execute(
-                "UPDATE feeds SET error_count=error_count+1,last_error=? WHERE id=?",
-                (message, id),
-            )?;
-            Ok(())
         })
         .await
     }
