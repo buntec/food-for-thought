@@ -117,10 +117,13 @@ impl Outline {
                 value.trim().to_owned()
             });
         }
+        // SQLite length() stops at NUL. A damaged folder label must not
+        // violate the nonempty name constraint and roll back every feed.
         outline.title = outline
             .title
-            .filter(|s| !s.is_empty())
-            .or_else(|| text.filter(|s| !s.is_empty()));
+            .into_iter()
+            .chain(text)
+            .find(|s| !s.is_empty() && !s.contains('\0'));
         outline.expects_url = malformed
             || kind.is_some_and(|value| {
                 matches!(
@@ -146,10 +149,15 @@ fn feed_url(raw: &str) -> Result<String, &'static str> {
     } else {
         raw
     };
-    // URL parsers can repair "https:///path" by treating the path as a host.
+    // Don't request a different resource after lossy decoding or URL
+    // parser repairs. Check the scheme separator before any nested URL.
+    if raw.contains(char::is_control) || raw.contains(char::REPLACEMENT_CHARACTER) {
+        return Err("invalid characters in xmlUrl");
+    }
     if !raw
-        .split_once("://")
-        .is_some_and(|(_, rest)| !rest.starts_with(['/', '\\']))
+        .split_once(':')
+        .and_then(|(_, rest)| rest.strip_prefix("//"))
+        .is_some_and(|rest| !rest.starts_with(['/', '\\']))
     {
         return Err("expected an absolute xmlUrl");
     }

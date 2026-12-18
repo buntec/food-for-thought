@@ -920,3 +920,32 @@ fn import_diagnostics_do_not_echo_credentials_or_terminal_escapes() {
     assert_eq!(result.status.code(), Some(1));
     assert!(!result.stderr.contains(&0x1b));
 }
+
+#[test]
+fn import_keeps_bad_attribute_data_local_and_does_not_repair_damaged_urls() {
+    let tmp = tempdir().unwrap();
+    let file = tmp.path().join("damaged.opml");
+    fs::write(
+        &file,
+        b"<opml><body>
+        <outline text='\x00'>
+          <outline xmlUrl='https://valid.example/feed'/>
+        </outline>
+        <outline xmlUrl='http:broken.example/?next=https://other.example'/>
+        <outline xmlUrl='https://broken.example/caf\xe9'/>
+        <outline xmlUrl='https://broken.example/&#10;feed'/>
+        <outline xmlUrl='https://valid.example/?next=https://other.example'/>
+    </body></opml>",
+    )
+    .unwrap();
+    let output = success(fft(tmp.path()).args(["import", "--json"]).arg(&file));
+    let report: serde_json::Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(report["invalid"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        report["added"],
+        serde_json::json!([
+            "https://valid.example/feed",
+            "https://valid.example/?next=https://other.example"
+        ])
+    );
+}
