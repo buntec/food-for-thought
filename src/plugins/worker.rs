@@ -151,8 +151,11 @@ pub(super) async fn evaluate(
                     let start = tokio::time::Instant::now();
                     let result = match &input {
                         Some(i) => {
-                            tokio::time::timeout(waits, i.host.serve(name, request, rate_limit))
-                                .await
+                            tokio::time::timeout(
+                                waits,
+                                i.host.serve(name, request, line, rate_limit),
+                            )
+                            .await
                         }
                         None => Ok(Err("host unavailable".into())),
                     };

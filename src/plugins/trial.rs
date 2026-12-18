@@ -5,7 +5,7 @@ use std::{
     collections::HashMap,
     fs::File,
     io::{BufRead, BufReader, BufWriter, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 #[derive(Serialize, Deserialize)]
@@ -18,19 +18,23 @@ struct Exchange {
 pub struct Trial {
     values: HashMap<String, String>,
     pub logs: Vec<String>,
-    pub failure: Option<String>,
-    record: Option<BufWriter<File>>,
-    replay: Option<BufReader<File>>,
+    pub failure: Option<(usize, String)>,
+    record: Option<(PathBuf, BufWriter<File>)>,
+    replay: Option<Replay>,
 }
 
 impl Trial {
     pub fn save(&mut self, path: &Path) -> std::io::Result<()> {
-        self.record = Some(BufWriter::new(File::create_new(path)?));
+        self.record = Some((path.into(), BufWriter::new(File::create_new(path)?)));
         Ok(())
     }
 
     pub fn offline(&mut self, path: &Path) -> std::io::Result<()> {
-        self.replay = Some(BufReader::new(File::open(path)?));
+        self.replay = Some(Replay {
+            path: path.into(),
+            reader: BufReader::new(File::open(path)?),
+            line: 0,
+        });
         Ok(())
     }
 
@@ -58,16 +62,16 @@ impl Trial {
         Ok((String::new(), None))
     }
 
-    pub(super) fn record(&mut self, request: String, response: Reply) -> Reply {
-        if let Some(file) = &mut self.record {
+    pub(super) fn record(&mut self, request: String, response: Reply, line: usize) -> Reply {
+        if let Some((path, file)) = &mut self.record {
             let exchange = Exchange { request, response };
             if let Err(e) = serde_json::to_writer(&mut *file, &exchange)
                 .map_err(std::io::Error::other)
                 .and_then(|_| file.write_all(b"\n"))
                 .and_then(|_| file.flush())
             {
-                let message = format!("cannot save response: {e}");
-                self.failure = Some(message.clone());
+                let message = format!("cannot save response to {}: {e}", path.display());
+                self.failure.get_or_insert((line, message.clone()));
                 return Err(message);
             }
             return exchange.response;
@@ -75,45 +79,88 @@ impl Trial {
         response
     }
 
-    pub(super) fn replay(&mut self, request: &str, hosts: &[String]) -> Option<Reply> {
-        let reader = self.replay.as_mut()?;
-        let mut read = || -> Result<Exchange, String> {
-            let mut line = String::new();
-            // Allow for JSON escaping of an 8 MiB response.
-            reader
-                .take(64 * 1024 * 1024)
-                .read_line(&mut line)
-                .map_err(|e| e.to_string())?;
-            if line.is_empty() {
-                return Err(format!(
-                    "no saved response for {request}; record again with --save"
-                ));
-            }
-            let exchange: Exchange = serde_json::from_str(&line)
-                .map_err(|e| format!("invalid response for {request}: {e}"))?;
-            if exchange.request != request {
-                return Err(format!(
-                    "expected saved request {}, got {request}; record again with --save",
-                    exchange.request
-                ));
-            }
-            if let Ok((url, _)) = &exchange.response {
-                for target in [request, url] {
-                    let url = reqwest::Url::parse(target).map_err(|e| e.to_string())?;
-                    let host = url.host_str().unwrap_or_default();
-                    if !hosts.iter().any(|h| h == host) {
-                        return Err(format!("undeclared host: {host}"));
-                    }
-                }
-            }
-            Ok(exchange)
-        };
-        Some(match read() {
+    pub(super) fn replay(&mut self, request: &str, hosts: &[String], line: usize) -> Option<Reply> {
+        let replay = self.replay.as_mut()?;
+        Some(match replay.next(request, hosts) {
             Ok(exchange) => exchange.response,
-            Err(message) => {
-                self.failure = Some(message.clone());
+            Err(error) => {
+                let message = replay.diagnostic(&error);
+                self.failure.get_or_insert((line, message.clone()));
                 Err(message)
             }
         })
+    }
+
+    pub fn finish(&mut self) -> Result<(), String> {
+        if let Some(replay) = &mut self.replay {
+            replay.line += 1;
+            match replay.reader.fill_buf() {
+                Ok([]) => (),
+                Ok(_) => {
+                    return Err(replay.diagnostic(
+                        "unused response. Check the plugin's requests or record again with --save",
+                    ));
+                }
+                Err(e) => return Err(replay.diagnostic(&e.to_string())),
+            }
+        }
+        Ok(())
+    }
+}
+
+struct Replay {
+    path: PathBuf,
+    reader: BufReader<File>,
+    line: usize,
+}
+
+impl Replay {
+    fn diagnostic(&self, error: &str) -> String {
+        format!("{}:{}: {error}", self.path.display(), self.line)
+    }
+
+    fn next(&mut self, request: &str, hosts: &[String]) -> Result<Exchange, String> {
+        self.line += 1;
+        let mut line = String::new();
+        // Allow for JSON escaping of an 8 MiB response.
+        (&mut self.reader)
+            .take(64 * 1024 * 1024)
+            .read_line(&mut line)
+            .map_err(|e| e.to_string())?;
+        if line.is_empty() {
+            return Err(format!(
+                "no saved response for {request}. Record again with --save"
+            ));
+        }
+        if line.trim().is_empty() {
+            return Err("blank record. Remove the blank line or record again with --save".into());
+        }
+        let exchange: Exchange = serde_json::from_str(&line).map_err(|e| {
+            // The decoder sees just one line. Report the physical JSONL position instead.
+            let message = e.to_string();
+            let reason = message
+                .strip_suffix(&format!(" at line {} column {}", e.line(), e.column()))
+                .unwrap_or(&message);
+            format!(
+                "invalid response for {request} at column {}: {reason}",
+                e.column()
+            )
+        })?;
+        if exchange.request != request {
+            return Err(format!(
+                "expected saved request {}, got {request}. Record again with --save",
+                exchange.request
+            ));
+        }
+        if let Ok((url, _)) = &exchange.response {
+            for target in [request, url] {
+                let url = reqwest::Url::parse(target).map_err(|e| e.to_string())?;
+                let host = url.host_str().unwrap_or_default();
+                if !hosts.iter().any(|h| h == host) {
+                    return Err(super::host::undeclared_host(host));
+                }
+            }
+        }
+        Ok(exchange)
     }
 }

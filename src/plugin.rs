@@ -4,6 +4,7 @@ use fft_core::{
     feeds::{Entry, FeedConfig, FetchState, PluginSource, Source, preview},
     http::HttpClient,
     plugins::{Manifest, Plugins, Trial, valid_name},
+    storage::StorageError,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -59,6 +60,14 @@ fn file_error(path: &Path, error: impl std::fmt::Display) -> CliError {
     CliError::Message(format!("{}: {error}", path.display()))
 }
 
+fn creation_error(path: &Path, error: io::Error, hint: &str) -> CliError {
+    if error.kind() == io::ErrorKind::AlreadyExists {
+        file_error(path, format!("already exists. {hint}"))
+    } else {
+        file_error(path, error)
+    }
+}
+
 impl Command {
     pub async fn run(self, paths: &Paths, plugins: Plugins, json: bool) -> Result<()> {
         let dir = paths.config_dir.join("plugins");
@@ -79,7 +88,9 @@ impl Command {
                 fs::create_dir_all(&dir).map_err(|e| file_error(&dir, e))?;
                 fs::File::create_new(&path)
                     .and_then(|mut f| f.write_all(template.replace("NAME", &name).as_bytes()))
-                    .map_err(|e| file_error(&path, e))?;
+                    .map_err(|e| {
+                        creation_error(&path, e, "Choose another name or edit the existing plugin")
+                    })?;
                 if json {
                     writeln!(io::stdout().lock(), "{}", json!({"file":path,"name":name}))?;
                 } else {
@@ -142,7 +153,11 @@ async fn list(paths: &Paths, plugins: Plugins, dir: &Path, json: bool) -> Result
         }
         rows.insert(row.name.clone(), row);
     }
-    let inventory = preview::inventory(&paths.data_dir)?;
+    // File discovery is still useful if assignment data is unavailable.
+    let (inventory, status) = match preview::inventory(&paths.data_dir) {
+        Ok(inventory) => (inventory, Ok(())),
+        Err(error) => (preview::Inventory::default(), Err(CliError::Storage(error))),
+    };
     for a in inventory.assignments {
         let file = dir.join(format!("{}.lua", a.name));
         let row = rows.entry(a.name.clone()).or_insert_with(|| Listing {
@@ -181,7 +196,8 @@ async fn list(paths: &Paths, plugins: Plugins, dir: &Path, json: bool) -> Result
             && let Some(name) = Path::new(path).file_name().and_then(|s| s.to_str())
             && let Some(row) = rows.get_mut(name)
         {
-            row.problems.push(format!("feed {id}: {error}"));
+            row.problems
+                .push(format!("feed {id}, last refresh: {error}"));
         }
     }
     let rows: Vec<_> = rows.into_values().collect();
@@ -216,7 +232,7 @@ async fn list(paths: &Paths, plugins: Plugins, dir: &Path, json: bool) -> Result
             }
         }
     }
-    Ok(())
+    status
 }
 
 impl Test {
@@ -225,7 +241,7 @@ impl Test {
             .for_file(&self.file)
             .await
             .map_err(|e| CliError::Message(e.to_string()))?;
-        let invalid = |s: String| file_error(&self.file, format!("1: {s}"));
+        let invalid = |s: String| CliError::Message(format!("{}:1: {s}", self.file.display()));
         let transform = self.transform || self.feed.is_some() || !m.fetch;
         if transform && !m.transform {
             return Err(invalid(
@@ -242,8 +258,11 @@ impl Test {
         m.check_config(&options)
             .map_err(|e| invalid(e.to_string()))?;
         let (url, entries) = if let Some(id) = self.feed {
-            let sample = preview::sample(&paths.data_dir, id).map_err(|e| {
-                CliError::Message(format!("cannot sample feed {id}: {e}; check fft list"))
+            let sample = preview::sample(&paths.data_dir, id).map_err(|e| match e {
+                StorageError::Sql(rusqlite::Error::QueryReturnedNoRows) => {
+                    CliError::Message(format!("feed {id} not found. See `fft list`"))
+                }
+                other => CliError::Storage(other),
             })?;
             if sample.1.is_empty() {
                 return Err(CliError::Message(format!(
@@ -266,7 +285,13 @@ impl Test {
         };
         let mut state = Trial::default();
         if let Some(path) = self.save {
-            state.save(&path).map_err(|e| file_error(&path, e))?;
+            state.save(&path).map_err(|e| {
+                creation_error(
+                    &path,
+                    e,
+                    "Choose another path, remove the old recording or use --replay",
+                )
+            })?;
         }
         if let Some(path) = self.replay {
             state.offline(&path).map_err(|e| file_error(&path, e))?;
@@ -310,7 +335,7 @@ impl Test {
                 Err(e) => failure = Some(e.to_string()),
             }
         }
-        let state = state.lock().unwrap();
+        let mut state = state.lock().unwrap();
         let mut out = io::stdout().lock();
         if json {
             let report =
@@ -328,12 +353,15 @@ impl Test {
                 writeln!(out, "  {}. {entry}", index + 1)?;
             }
         }
+        if let Some((line, error)) = &state.failure {
+            return Err(CliError::Message(format!(
+                "{}:{line}: {error}",
+                self.file.display()
+            )));
+        }
         if let Some(error) = failure {
             return Err(CliError::Message(error));
         }
-        if let Some(error) = &state.failure {
-            return Err(invalid(error.clone()));
-        }
-        Ok(())
+        state.finish().map_err(CliError::Message)
     }
 }

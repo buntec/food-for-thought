@@ -127,13 +127,23 @@ A failing transform stops the test at the first error.
 `--save` creates a new JSON Lines file with each requested URL and either
 the final URL and decoded body or the HTTP service error. Check for sensitive
 URLs and content before sharing. `--replay` makes no network requests.
-Use the same URLs in the same order. Missing and mismatched responses fail
-the command even if the plugin catches the error.
+Use the same URLs in the same order and consume every record. Missing,
+mismatched, malformed and unused records fail the command, even when the
+plugin catches an HTTP call error. Diagnostics include the recording path
+and record number. A failed live run can leave a partial recording. Choose
+a new path to record again.
 
 With `--json`, `new` prints `name` and `file`. `list` returns an array with
 `name`, `api_version`, `hooks`, `hosts`, `feeds` and `problems`. Global transforms
 have `global: true` and a null feed ID. Broken files and missing assignments
-appear alongside healthy files and the listing still succeeds.
+appear alongside healthy files and the listing still succeeds. Problems
+marked “last refresh” come from the library. A successful refresh without
+plugin errors clears them. Editing the file or running a test leaves them
+in place.
+
+If the library cannot be read, `plugin list` still prints discovered files
+but exits 1 because assignment information is unavailable. For an older
+library, run `fft list` to upgrade it. A newer library requires a newer fft.
 
 For CI, check the exit status of `test --json`. A run prints `details`,
 `entries`, a `dropped` count and `logs` on stdout. Look for `source_id` for the

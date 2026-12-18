@@ -3,7 +3,7 @@ use super::{Entry, PluginSource, json};
 use crate::{
     http::HttpClient,
     plugins::{Host, Plugins, Trial},
-    storage::DATABASE,
+    storage::{DATABASE, StorageError, require_current_schema},
 };
 use rusqlite::{Connection, OpenFlags};
 use std::{
@@ -20,8 +20,15 @@ impl PluginSource {
     }
 }
 
-fn open(dir: &Path) -> rusqlite::Result<Connection> {
-    Connection::open_with_flags(dir.join(DATABASE), OpenFlags::SQLITE_OPEN_READ_ONLY)
+fn open(dir: &Path) -> Result<Connection, StorageError> {
+    let path = dir.join(DATABASE);
+    if !path.try_exists()? {
+        return Err(StorageError::NoLibrary);
+    }
+    Ok(Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?)
 }
 
 pub struct Assignment {
@@ -38,12 +45,13 @@ pub struct Inventory {
     pub errors: Vec<(i64, String)>,
 }
 
-pub fn inventory(dir: &Path) -> Result<Inventory, crate::storage::StorageError> {
-    if !dir.join(DATABASE).try_exists()? {
-        return Ok(Inventory::default());
-    }
-    let conn = open(dir)?;
+pub fn inventory(dir: &Path) -> Result<Inventory, StorageError> {
+    let conn = match open(dir) {
+        Err(StorageError::NoLibrary) => return Ok(Inventory::default()),
+        result => result?,
+    };
     let db = conn.unchecked_transaction()?;
+    require_current_schema(&db)?;
     let errors = db
         .prepare("SELECT id,last_error FROM feeds WHERE last_error IS NOT NULL ORDER BY id")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -71,9 +79,10 @@ pub fn inventory(dir: &Path) -> Result<Inventory, crate::storage::StorageError> 
     })
 }
 
-pub fn sample(dir: &Path, feed: i64) -> rusqlite::Result<(String, Vec<Entry>)> {
+pub fn sample(dir: &Path, feed: i64) -> Result<(String, Vec<Entry>), StorageError> {
     let db = open(dir)?;
     let tx = db.unchecked_transaction()?;
+    require_current_schema(&tx)?;
     let url = tx.query_row("SELECT url FROM feeds WHERE id=?", [feed], |r| r.get(0))?;
     let entries = tx
         .prepare(

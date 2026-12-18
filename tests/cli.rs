@@ -1800,6 +1800,101 @@ mod subscriptions {
         assert_eq!(run(root, &import, 0).await["skipped"], json!([old]));
     }
 
+    fn plugin_failure(root: &Path, args: &[&str]) -> (String, Vec<u8>) {
+        let output = super::fft(root)
+            .args(["plugin", "--json"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let diagnostic: Value = serde_json::from_slice(&output.stderr).unwrap();
+        (diagnostic["error"].as_str().unwrap().into(), output.stdout)
+    }
+
+    #[test]
+    fn plugin_tools_replay_reports_call_site_and_physical_record() {
+        use std::fs;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let file = root.join("pc.lua");
+        let file = file.to_str().unwrap();
+        fs::write(
+            file,
+            r#"return {name="pc",api_version=1,hosts={"example.com"},
+            fetch=function(ctx)
+                local url=ctx.config.url
+                ctx.http.get(url)
+                pcall(ctx.http.get,url)
+                return {entries={}}
+            end}"#,
+        )
+        .unwrap();
+        let fixture = root.join("responses.jsonl");
+        let path = fixture.to_str().unwrap();
+        let record = concat!(
+            r#"{"request":"https://example.com/","response":{"Ok":["https://example.com/","body"]}}"#,
+            "\n"
+        );
+        let args = ["test", file, "--replay", path];
+        for (extra, expected) in [
+            ("{bad}\n", "invalid response"),
+            ("\n", "blank record"),
+            ("", "no saved response"),
+        ] {
+            fs::write(path, format!("{record}{extra}")).unwrap();
+            let (error, _) = plugin_failure(root, &args);
+            assert!(
+                error.starts_with(&format!("{file}:5: {path}:2: {expected}")),
+                "{error}"
+            );
+            assert!(!error.contains("at line 1"), "{error}");
+        }
+        fs::write(path, record.repeat(3)).unwrap();
+        let (error, _) = plugin_failure(root, &args);
+        assert!(
+            error.starts_with(&format!("{path}:3: unused response")),
+            "{error}"
+        );
+        let (error, _) = plugin_failure(root, &["test", file, "--transform"]);
+        assert!(
+            error.starts_with(&format!("{file}:1: missing transform hook")),
+            "{error}"
+        );
+        let (error, _) = plugin_failure(root, &["test", file, "--save", path]);
+        assert!(error.contains("--replay"), "{error}");
+    }
+
+    #[test]
+    fn plugin_tools_check_the_library_without_migrating() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        super::success(super::fft(root).args(["plugin", "new", "label", "--transform"]));
+        let file = root.join("config/plugins/label.lua");
+        let sample = ["test", file.to_str().unwrap(), "--feed", "99"];
+        assert!(plugin_failure(root, &sample).0.contains("no library yet"));
+        assert!(!root.join("data").exists());
+        super::success(super::fft(root).arg("list"));
+        assert!(
+            plugin_failure(root, &sample)
+                .0
+                .contains("feed 99 not found")
+        );
+        let conn = rusqlite::Connection::open(root.join("data/fft.sqlite3")).unwrap();
+        for (version, hint) in [(9, "fft list"), (99, "requires a newer fft")] {
+            conn.pragma_update(None, "user_version", version).unwrap();
+            let (error, output) = plugin_failure(root, &["list"]);
+            assert!(error.contains(hint), "{error}");
+            let rows: Value = serde_json::from_slice(&output).unwrap();
+            assert_eq!(rows[0]["name"], "label");
+            assert_eq!(plugin_failure(root, &sample).0, error);
+            assert_eq!(
+                conn.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))
+                    .unwrap(),
+                version
+            );
+        }
+    }
+
     #[tokio::test]
     async fn plugin_tools_create_record_and_replay() {
         use std::fs;
@@ -1810,7 +1905,11 @@ mod subscriptions {
         let file = created["file"].as_str().unwrap();
         let template = fs::read_to_string(file).unwrap();
         assert!(template.contains("--"));
-        run(root, &new, 1).await;
+        assert!(
+            plugin_failure(root, &["new", "news"])
+                .0
+                .contains("another name")
+        );
         run(root, &["plugin", "new", "../escape"], 1).await;
         assert_eq!(fs::read_to_string(file).unwrap(), template);
         fs::write(file, template.replace("example.com", "127.0.0.1")).unwrap();
@@ -1908,6 +2007,13 @@ mod subscriptions {
         .await;
         fs::remove_file(dir.join("missing.lua")).unwrap();
         fs::write(dir.join("broken.lua"), "return {").unwrap();
+        rusqlite::Connection::open(root.join("data/fft.sqlite3"))
+            .unwrap()
+            .execute(
+                "UPDATE feeds SET last_error=? WHERE id=1",
+                [format!("entry 1: {file}:2: boom")],
+            )
+            .unwrap();
         let list = run(root, &["plugin", "list"], 0).await;
         assert!(
             list[0]["problems"][0]
@@ -1926,6 +2032,10 @@ mod subscriptions {
         assert_eq!(list[2]["hooks"][0], "fetch");
         assert_eq!(list[2]["feeds"][0]["id"], 1);
         assert_eq!(list[3]["feeds"][0]["hook"], "transform");
+        assert_eq!(
+            list[3]["problems"][0],
+            format!("feed 1, last refresh: entry 1: {file}:2: boom")
+        );
         fs::write(
             file,
             r#"return {name="tag",api_version=1,hosts={},transform=function(ctx,e)

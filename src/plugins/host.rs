@@ -47,6 +47,10 @@ pub(super) enum Request {
 // A page carries the final URL and body. KV reads use only the body.
 pub(super) type Reply = Result<(String, Option<String>), String>;
 
+pub(super) fn undeclared_host(host: &str) -> String {
+    format!("undeclared host: {host}. Add it to hosts in the plugin")
+}
+
 impl Host {
     pub fn new(http: HttpClient, db: Storage) -> Self {
         Self {
@@ -83,7 +87,7 @@ impl Host {
             .get_until(&request, scoped, |url, _| {
                 let host = url.host_str().unwrap_or_default();
                 std::future::ready(
-                    (!hosts.iter().any(|h| h == host)).then(|| format!("undeclared host: {host}")),
+                    (!hosts.iter().any(|h| h == host)).then(|| undeclared_host(host)),
                 )
             })
             .await
@@ -147,6 +151,7 @@ impl Host {
         &self,
         name: &str,
         request: Request,
+        line: usize,
         rate_limit: &mut Option<RateLimit>,
     ) -> Reply {
         let db = match &self.backend {
@@ -155,11 +160,11 @@ impl Host {
                 let Request::Get { url, hosts } = request else {
                     return state.lock().unwrap().local(request);
                 };
-                if let Some(reply) = state.lock().unwrap().replay(&url, &hosts) {
+                if let Some(reply) = state.lock().unwrap().replay(&url, &hosts, line) {
                     return reply;
                 }
                 let reply = self.get(url.clone(), hosts, rate_limit).await;
-                return state.lock().unwrap().record(url, reply);
+                return state.lock().unwrap().record(url, reply, line);
             }
         };
         let plugin = name.to_owned();

@@ -45,6 +45,10 @@ pub enum StorageError {
     Sql(#[from] rusqlite::Error),
     #[error("database schema {found} requires a newer fft (this build supports {supported})")]
     TooNew { found: i64, supported: usize },
+    #[error("library schema {0} needs an upgrade. Run `fft list` to upgrade it")]
+    NeedsUpgrade(usize),
+    #[error("no library yet. Add a feed with `fft add URL` first")]
+    NoLibrary,
     #[error("invalid database schema version {0}")]
     InvalidVersion(i64),
     #[error("SQLite could not enable WAL mode (got {0})")]
@@ -176,6 +180,15 @@ async fn run<T: Send + 'static>(
 fn configure(conn: &Connection, foreign_keys: bool) -> Result<()> {
     conn.busy_timeout(Duration::from_secs(5))?;
     conn.pragma_update(None, "foreign_keys", foreign_keys)?;
+    Ok(())
+}
+
+/// Check the snapshot before read-only clients issue any schema-dependent queries.
+pub(crate) fn require_current_schema(conn: &Connection) -> Result<()> {
+    let current = schema_version(conn, MIGRATIONS.len())?;
+    if current < MIGRATIONS.len() {
+        return Err(StorageError::NeedsUpgrade(current));
+    }
     Ok(())
 }
 
