@@ -202,11 +202,24 @@ pub struct Data(pub Json);
 
 impl<'de> serde::Deserialize<'de> for Data {
     fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
-        de.deserialize_any(DataVisitor).map(Data)
+        de.deserialize_any(DataVisitor { unique_keys: false })
+            .map(Data)
     }
 }
 
-struct DataVisitor;
+// A repeated option would otherwise silently overwrite part of the
+// subscription key before the manifest checks it. Keep ctx.json.decode unchanged.
+pub(crate) fn parse_options(text: &str) -> serde_json::Result<Json> {
+    let mut de = serde_json::Deserializer::from_str(text);
+    let value = serde::Deserializer::deserialize_any(&mut de, DataVisitor { unique_keys: true })?;
+    de.end()?;
+    Ok(value)
+}
+
+struct DataVisitor {
+    unique_keys: bool,
+}
+
 impl<'de> serde::de::Visitor<'de> for DataVisitor {
     type Value = Json;
     fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -239,6 +252,12 @@ impl<'de> serde::de::Visitor<'de> for DataVisitor {
         while let Some(key) = map.next_key::<Key>()? {
             match key {
                 Key::Field(name) => {
+                    if self.unique_keys && values.contains_key(&name) {
+                        return Err(serde::de::Error::custom(format!(
+                            "duplicate config field {:?}",
+                            &name[..name.floor_char_boundary(80)]
+                        )));
+                    }
                     let Data(value) = map.next_value()?;
                     values.insert(name, value);
                 }

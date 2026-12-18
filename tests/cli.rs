@@ -1145,6 +1145,15 @@ mod subscriptions {
             ),
             (r#"{"topic":"arts","limit":1e999}"#, "finite number"),
             ("{", "JSON"),
+            (r#"{"topic":"a"} {}"#, "JSON"),
+            (
+                r#"{"topic":false,"topic":"arts"}"#,
+                "duplicate config field",
+            ),
+            (
+                r#"{"topic":"arts","top\u0069c":"tech"}"#,
+                "duplicate config field",
+            ),
             ("[]", "object"),
             ("{}", "missing required config.topic"),
             (r#"{"topic":5}"#, "config.topic"),

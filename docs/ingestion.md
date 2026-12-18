@@ -59,8 +59,8 @@ Declare options in the plugin table, for example
 Fields are required unless the type ends in `?`. Optional fields can be omitted.
 Use JSON strings, finite numbers and booleans. The CLI normalizes numeric options
 to Luau precision before checking for duplicates, so `3`, `3.0` and `3e0` identify
-the same subscription. Use strings for exact identifiers. Null, unknown options and overrides
-of `url` are errors. Declare up to 128 keys using the plugin name syntax.
+the same subscription. Use strings for exact identifiers. Duplicate option names,
+null, unknown options and overrides of `url` are errors. Declare up to 128 keys using the plugin name syntax.
 Omitting the declaration accepts only the implicit URL. Each subscription fetch
 checks the options against the executing file before calling the hook.
 

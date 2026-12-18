@@ -17,7 +17,7 @@ pub struct PluginSource {
 impl PluginSource {
     /// Preserve literal JSON keys, including serde_json's private number marker.
     pub fn parse_config(text: &str) -> serde_json::Result<Value> {
-        let crate::plugins::json::Data(mut config) = serde_json::from_str(text)?;
+        let mut config = crate::plugins::json::parse_options(text)?;
         // The subscription key uses serialized options. Match the precision of
         // ctx.config so equivalent spellings share one subscription.
         if let Some(fields) = config.as_object_mut() {
