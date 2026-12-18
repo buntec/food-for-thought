@@ -285,12 +285,11 @@ async fn add(
         .result
         .map_err(|e| CliError::Message(format!("{}: {e}", candidate.config.url)))?;
     let (id, created) = match result {
-        Discovery::Existing { id, permanent } => {
-            if permanent {
-                db.remember_redirect(id, candidate.config.url).await?;
-            }
-            (id, false)
-        }
+        Discovery::Existing {
+            id,
+            permanent: true,
+        } => (db.remember_redirect(id, candidate.config).await?, false),
+        Discovery::Existing { id, .. } => (id, false),
         Discovery::Fetched(feed) => db.subscribe(candidate.config, *feed).await?,
     };
     added(&db, id, created, json).await

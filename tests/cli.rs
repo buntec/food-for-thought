@@ -385,6 +385,38 @@ mod subscriptions {
     const JSON: &str = r#"{"version":"https://jsonfeed.org/version/1","title":"Notes","items":[{"id":"1","title":"Note","content_text":"Hello","date_published":"2025-01-01T00:00:00Z"}]}"#;
 
     #[tokio::test]
+    async fn import_during_redirect_keeps_ownership_of_requested_url() {
+        use fft_core::{feeds::FeedConfig, storage::Storage};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let db = Storage::open(&root.join("data")).await.unwrap();
+        let writer = db.clone();
+        let site = serve_fixture(Router::new().route(
+            "/old",
+            get(move |headers: axum::http::HeaderMap| async move {
+                let host = headers["host"].to_str().unwrap();
+                let opml =
+                    format!(r#"<opml><body><outline xmlUrl="http://{host}/old"/></body></opml>"#);
+                writer.import_opml(opml.as_bytes()).await.unwrap();
+                axum::response::Redirect::permanent("/current")
+            }),
+        ))
+        .await;
+        db.add_feed(FeedConfig::builtin(format!("{site}/current")), None)
+            .await
+            .unwrap();
+        let old = format!("{site}/old");
+        let result = run(root, &["add", &old], 0).await;
+        assert_eq!(result["id"], 2);
+        assert_eq!(result["created"], false);
+        db.remove_feed(2).await.unwrap();
+        assert_eq!(
+            db.subscription_id(FeedConfig::builtin(old)).await.unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test]
     async fn discovery_reuses_current_and_former_urls_without_probing_them() {
         use std::sync::atomic::AtomicUsize;
         let tmp = tempfile::tempdir().unwrap();

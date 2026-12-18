@@ -72,9 +72,22 @@ impl Storage {
         self.read(move |db| existing(db, &config, None)).await
     }
 
-    pub async fn remember_redirect(&self, id: i64, url: String) -> Result<(), StorageError> {
-        self.write(move |db| remember_requested_url(db, id, &url))
-            .await
+    /// A concurrent import may have subscribed to the original URL during discovery.
+    pub async fn remember_redirect(
+        &self,
+        id: i64,
+        config: FeedConfig,
+    ) -> Result<i64, StorageError> {
+        self.write(move |db| {
+            let tx = db.transaction()?;
+            if let Some(owner) = existing(&tx, &config, None)? {
+                return Ok(owner);
+            }
+            remember_requested_url(&tx, id, &config.url)?;
+            tx.commit()?;
+            Ok(id)
+        })
+        .await
     }
 
     pub async fn feed_summaries(&self) -> Result<Vec<FeedSummary>, StorageError> {
