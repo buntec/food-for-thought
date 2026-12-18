@@ -119,29 +119,27 @@ pub(super) async fn subscribe(
     let stream = stream::unfold(
         state,
         |(mut rx, mut stop, policy, headers, first)| async move {
-            let event = if first {
-                LibraryEvent::Reload
-            } else {
-                loop {
-                    let next = tokio::select! {
-                        biased;
-                        _ = stop.changed() => return None,
-                        result = rx.recv() => match result {
-                            Ok(event) => Some(event),
-                            Err(broadcast::error::RecvError::Lagged(_)) => {
-                                rx = rx.resubscribe();
-                                Some(LibraryEvent::Reload)
-                            }
-                            Err(broadcast::error::RecvError::Closed) => return None,
-                        },
-                        _ = tokio::time::sleep(Duration::from_secs(1)) => None,
-                    };
-                    if !policy.still_allowed(&headers).await {
-                        return None;
-                    }
-                    if let Some(event) = next {
-                        break event;
-                    }
+            let event = loop {
+                let next = tokio::select! {
+                    biased;
+                    _ = stop.changed() => return None,
+                    _ = std::future::ready(()), if first => Some(LibraryEvent::Reload),
+                    result = rx.recv() => match result {
+                        Ok(event) => Some(event),
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            rx = rx.resubscribe();
+                            Some(LibraryEvent::Reload)
+                        }
+                        Err(broadcast::error::RecvError::Closed) => return None,
+                    },
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => None,
+                };
+                // Even the initial frame can be delayed after the request guard.
+                if !policy.still_allowed(&headers).await || stop.has_changed().unwrap_or(true) {
+                    return None;
+                }
+                if let Some(event) = next {
+                    break event;
                 }
             };
             let frame = Event::default()
