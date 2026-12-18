@@ -87,14 +87,23 @@ pub fn date(s: &str) -> Result<i64, chrono::ParseError> {
     if let Ok(dt) = DateTime::parse_from_rfc3339(s).or_else(|_| DateTime::parse_from_rfc2822(s)) {
         return Ok(dt.timestamp());
     }
-    // HTML allows a space or T, optional seconds and an optional zone.
-    let normalized = s.replace('T', " ").replace('Z', "+0000");
-    for format in ["%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%d %H:%M"] {
-        if let Ok(dt) = DateTime::parse_from_str(&normalized, &format!("{format}%z")) {
-            return Ok(dt.timestamp());
+    // Chrono's space directive matches even zero characters. Require a
+    // single HTML separator and parse it as a literal T instead.
+    if let Some((day, time)) = s.split_once(['T', ' '])
+        && !time.contains(char::is_whitespace)
+    {
+        let mut normalized = format!("{day}T{time}");
+        if normalized.ends_with('Z') {
+            normalized.pop();
+            normalized.push_str("+0000");
         }
-        if let Ok(dt) = NaiveDateTime::parse_from_str(&normalized, format) {
-            return Ok(dt.and_utc().timestamp());
+        for format in ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%dT%H:%M"] {
+            if let Ok(dt) = DateTime::parse_from_str(&normalized, &format!("{format}%z")) {
+                return Ok(dt.timestamp());
+            }
+            if let Ok(dt) = NaiveDateTime::parse_from_str(&normalized, format) {
+                return Ok(dt.and_utc().timestamp());
+            }
         }
     }
     NaiveDate::parse_from_str(s, "%Y-%m-%d")
@@ -228,6 +237,17 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn html_datetime_requires_one_separator() {
+        for invalid in ["2026-12-1810:00", "2026-12-18TT10:00", "2026-12-18  10:00"] {
+            assert!(date(invalid).is_err(), "{invalid}");
+        }
+        assert_eq!(
+            date("2026-12-18 10:00").unwrap(),
+            date("2026-12-18T10:00").unwrap()
+        );
+    }
 
     #[test]
     fn legacy_meta_encoding() {
