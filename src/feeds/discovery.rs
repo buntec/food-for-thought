@@ -130,6 +130,7 @@ async fn probe(
     http: &HttpClient,
     url: &str,
     guessed: bool,
+    replacing: Option<i64>,
 ) -> Result<ControlFlow<Discovery, crate::http::Response>, DiscoveryError> {
     let response = http
         .get_until(url, None, |target, permanent| {
@@ -137,7 +138,10 @@ async fn probe(
             async move {
                 db.subscription_id(config)
                     .await
-                    .map(|id| id.map(|id| Discovery::Existing { id, permanent }))
+                    .map(|id| {
+                        id.filter(|&id| Some(id) != replacing)
+                            .map(|id| Discovery::Existing { id, permanent })
+                    })
                     .transpose()
             }
         })
@@ -157,6 +161,7 @@ async fn verified(
     http: &HttpClient,
     urls: &[Url],
     guessed: bool,
+    replacing: Option<i64>,
 ) -> Result<Vec<Candidate>, DiscoveryError> {
     let mut candidates = Vec::new();
     for chunk in urls.chunks(4) {
@@ -167,7 +172,7 @@ async fn verified(
             let db = db.clone();
             let http = http.clone();
             jobs.spawn(async move {
-                let result = probe(&db, &http, &config.url, guessed).await;
+                let result = probe(&db, &http, &config.url, guessed, replacing).await;
                 (index, config, result)
             });
         }
@@ -251,7 +256,27 @@ pub async fn discover(
     http: HttpClient,
     config: FeedConfig,
 ) -> Result<Vec<Candidate>, DiscoveryError> {
-    let page = match probe(db, &http, &config.url, false).await? {
+    search(db, http, config, None).await
+}
+
+/// Look for a new address for a subscription. Fetches its own current and former
+/// URLs like any other, so that the choice is always a feed that works now.
+pub async fn discover_replacement(
+    db: &Storage,
+    http: HttpClient,
+    config: FeedConfig,
+    id: i64,
+) -> Result<Vec<Candidate>, DiscoveryError> {
+    search(db, http, config, Some(id)).await
+}
+
+async fn search(
+    db: &Storage,
+    http: HttpClient,
+    config: FeedConfig,
+    replacing: Option<i64>,
+) -> Result<Vec<Candidate>, DiscoveryError> {
+    let page = match probe(db, &http, &config.url, false, replacing).await? {
         Break(found) => {
             return Ok(vec![Candidate {
                 config,
@@ -265,7 +290,7 @@ pub async fn discover(
         return Err(FetchError::NotFeed.into());
     }
     let advertised = links(&page.url, &body);
-    let found = verified(db, &http, &advertised, false).await?;
+    let found = verified(db, &http, &advertised, false, replacing).await?;
     if !found.is_empty() {
         return Ok(found);
     }
@@ -285,7 +310,7 @@ pub async fn discover(
             .filter_map(|path| base.join(&path[1..]).ok())
             .filter(|url| url != &page.url && !advertised.contains(url))
             .collect();
-        let found = verified(db, &http, &guesses, true).await?;
+        let found = verified(db, &http, &guesses, true, replacing).await?;
         if !found.is_empty() || base.path() == "/" {
             return Ok(found);
         }

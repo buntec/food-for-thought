@@ -160,20 +160,12 @@ impl Scheduler {
     ) -> Result<(), StorageError> {
         let default = self.interval;
         self.db
-            .write(move |db| {
-                let changed = db.execute(
-                    "UPDATE feeds SET fetch_interval_seconds=?1,
-                next_fetch_at=CASE WHEN last_success_at IS NOT NULL AND error_count=0
-                    AND next_fetch_at IS NOT NULL THEN last_success_at + coalesce(?1, ?2)
-                    ELSE next_fetch_at END WHERE id=?3",
-                    (seconds.map(NonZeroU32::get), default, id),
-                )?;
-                if changed == 0 {
-                    return Err(rusqlite::Error::QueryReturnedNoRows);
-                }
-                Ok(())
-            })
+            .write(move |db| store_interval(db, id, seconds, default))
             .await
+    }
+
+    pub(crate) fn default_interval(&self) -> u32 {
+        self.interval
     }
 
     /// Explicit refresh bypasses local backoff and can revive a gone feed.
@@ -425,6 +417,25 @@ impl Scheduler {
             })
             .await
     }
+}
+
+pub(crate) fn store_interval(
+    db: &rusqlite::Connection,
+    id: i64,
+    seconds: Option<NonZeroU32>,
+    default: u32,
+) -> rusqlite::Result<()> {
+    let changed = db.execute(
+        "UPDATE feeds SET fetch_interval_seconds=?1,
+         next_fetch_at=CASE WHEN last_success_at IS NOT NULL AND error_count=0
+             AND next_fetch_at IS NOT NULL THEN last_success_at + coalesce(?1, ?2)
+             ELSE next_fetch_at END WHERE id=?3",
+        (seconds.map(NonZeroU32::get), default, id),
+    )?;
+    if changed == 0 {
+        return Err(rusqlite::Error::QueryReturnedNoRows);
+    }
+    Ok(())
 }
 
 fn unchanged(before: &Feed, after: &Feed) -> bool {

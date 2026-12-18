@@ -8,12 +8,14 @@ fn bindings() -> String {
     macro_rules! emit{($($t:ty),*)=>{$(out.push_str(&format!("export {}\n",<$t>::decl(&cfg)));)*}}
     emit!(
         Code,
+        crate::feeds::Problem,
         ApiError,
         Feed,
         Folder,
         AddFeed,
         Choice,
         Subscription,
+        FeedUrl,
         FeedSettings,
         FolderName,
         FolderId,
@@ -222,6 +224,18 @@ async fn invalid_requests_return_codes() {
         ("PATCH", "entries/state", json!({"ids":[1]}), 400),
         ("POST", "folders", json!({"name":"  "}), 400),
         ("PUT", "feeds/1", json!({"folder_id":null}), 422),
+        (
+            "PUT",
+            "feeds/1",
+            json!({"custom_title":null,"folder_id":null}),
+            422,
+        ),
+        (
+            "PUT",
+            "feeds/1",
+            json!({"custom_title":null,"folder_id":null,"fetch_interval_seconds":0}),
+            422,
+        ),
         ("DELETE", "feeds/oops", json!(null), 400),
     ] {
         assert_eq!(
@@ -320,7 +334,7 @@ async fn discovery_subscription_and_management() {
         &app,
         "PUT",
         "feeds/1",
-        json!({"custom_title":"Mine","folder_id":99}),
+        json!({"custom_title":"Mine","folder_id":99,"fetch_interval_seconds":null}),
         404,
     )
     .await;
@@ -328,7 +342,7 @@ async fn discovery_subscription_and_management() {
         &app,
         "PUT",
         "feeds/1",
-        json!({"custom_title":"Mine","folder_id":1}),
+        json!({"custom_title":"Mine","folder_id":1,"fetch_interval_seconds":7200}),
         204,
     )
     .await;
@@ -346,7 +360,11 @@ async fn discovery_subscription_and_management() {
     assert_eq!(hits.load(Ordering::Relaxed), 2);
     let existing = db.feed(1).await.unwrap();
     assert_eq!(existing.folder_id, Some(1));
-    assert_eq!(existing.next_fetch_at, feed.next_fetch_at);
+    assert_eq!(
+        existing.next_fetch_at,
+        feed.last_success_at.map(|t| t + 7200)
+    );
+    assert_eq!(read(&app, "feeds").await[0]["fetch_interval_seconds"], 7200);
     assert_eq!(
         request(&app, "POST", "folders/1/refresh", Value::Null, 200).await[0]["added"],
         0
@@ -368,6 +386,95 @@ async fn discovery_subscription_and_management() {
     assert!(read(&app, "feeds").await[0]["folder_id"].is_null());
     request(&app, "DELETE", "feeds/1", Value::Null, 204).await;
     assert_eq!(read(&app, "entries").await["entries"], json!([]));
+    server.abort();
+}
+
+#[tokio::test]
+async fn changing_a_url_keeps_the_subscription_and_its_articles() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    const RSS: &str = r#"<rss version="2.0"><channel><title>Moved</title><item><title>New</title></item></channel></rss>"#;
+    const SITE: &str = r#"<link rel="alternate" type="application/rss+xml" href="/feed"><link rel="alternate" type="application/rss+xml" href="/taken">"#;
+    let site = Router::new()
+        .route("/", get(|| async { axum::response::Html(SITE) }))
+        .route("/feed", get(|| async { RSS }))
+        .route(
+            "/old",
+            get(|| async { axum::response::Redirect::permanent("/feed") }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, site).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let db = Storage::open(dir.path()).await.unwrap();
+    let app = app(&db);
+    let url = |path: &str| format!("{origin}/{path}");
+    for path in ["missing", "taken"] {
+        db.add_feed(FeedConfig::builtin(url(path)), None)
+            .await
+            .unwrap();
+    }
+    db.add_feed(
+        FeedConfig {
+            source: "plugin:site".into(),
+            ..FeedConfig::builtin(url("plugin"))
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    ingest(&db, 1, "Kept").await;
+    db.set_entry_state(1, Some(true), Some(true)).await.unwrap();
+    request(
+        &app,
+        "PUT",
+        "feeds/1",
+        json!({"custom_title":"Mine","folder_id":null,"fetch_interval_seconds":60}),
+        204,
+    )
+    .await;
+    request(&app, "POST", "feeds/1/refresh", Value::Null, 200).await;
+    let failing = read(&app, "feeds").await[0].clone();
+    assert_eq!(failing["problem"], "not_found");
+
+    // A failed attempt leaves the subscription alone.
+    for (id, path, status, code) in [
+        (1, "nowhere", 502, "fetch_failed"),
+        (1, "taken", 409, "conflict"),
+        (3, "feed", 422, "unsupported"),
+        (99, "feed", 404, "not_found"),
+    ] {
+        let path = json!({"url":url(path)});
+        let error = request(&app, "PUT", &format!("feeds/{id}/url"), path, status).await;
+        assert_eq!(error["code"], code);
+    }
+    assert_eq!(read(&app, "feeds").await[0], failing);
+
+    let choices = request(&app, "PUT", "feeds/1/url", json!({"url":origin}), 200).await;
+    assert_eq!(choices["choices"][0]["title"], "Moved");
+    assert_eq!(read(&app, "feeds").await[0], failing);
+
+    let done = json!({"kind":"subscribed","id":1,"created":false});
+    for path in ["old", "feed"] {
+        let body = json!({"url":url(path)});
+        assert_eq!(request(&app, "PUT", "feeds/1/url", body, 200).await, done);
+        let feed = read(&app, "feeds").await[0].clone();
+        assert_eq!(feed["url"], url("feed"));
+        assert_eq!(feed["title"], "Moved");
+        assert_eq!(feed["custom_title"], "Mine");
+        assert_eq!(feed["fetch_interval_seconds"], 60);
+        assert!(feed["problem"].is_null() && feed["last_error"].is_null());
+        let stored = db.feed(1).await.unwrap();
+        assert_eq!(stored.next_fetch_at, stored.last_success_at.map(|t| t + 60));
+    }
+    let entries = db.entries(1).await.unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(entries[0].read_at.is_some() && entries[0].starred_at.is_some());
+    // The abandoned address can be followed separately.
+    assert_eq!(
+        db.subscription_id(FeedConfig::builtin(url("missing")))
+            .await
+            .unwrap(),
+        None
+    );
     server.abort();
 }
 
