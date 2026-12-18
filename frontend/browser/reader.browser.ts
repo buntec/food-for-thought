@@ -270,3 +270,22 @@ test('a bulk read does not resurrect a deleted article', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'All caught up' })).toBeVisible()
   await expect(missing).toBeVisible()
 })
+
+test('reopening an article marked unread elsewhere marks it read again', async ({ page }) => {
+  const first = page.waitForResponse('**/api/entries/state')
+  await page.getByText('Story 150').click()
+  await first
+  await page.goBack()
+  await expect(page.getByRole('heading', { name: 'Select an entry' })).toBeVisible()
+  await page.route('**/entries/150', route => route.fulfill({ json: {
+    entry: { id: 150, title: 'Story 150', feed_id: 1, read: false, starred: false, fetched_at: 1700000000 },
+    content_html: '<p>Fresh copy</p>',
+  } }))
+  const [saved] = await Promise.all([
+    page.waitForRequest('**/api/entries/state'),
+    page.getByText('Story 150').click(),
+  ])
+  expect(saved.postDataJSON()).toEqual({ ids: [150], read: true })
+  await expect(page.getByText('Fresh copy')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Mark unread' })).toBeVisible()
+})

@@ -47,16 +47,19 @@ const Body = memo(function Body({ html }: { html: string }) {
 export function Article({ id, reading }: { id: number, reading: ReturnType<typeof useReading> }) {
   const detail = useQuery({
     queryKey: ['entry', id],
+    // Keep the list for navigation, but release potentially large article
+    // bodies on close. Each opening should use the current read flag.
+    gcTime: 0,
     queryFn: ({ signal }) => api<EntryDetail>('entries/' + id, { signal }),
   })
   const opened = useRef(false)
   const entry = detail.data && reading.project(detail.data.entry)
   const { mutate } = reading
   useEffect(() => {
-    if (!entry || opened.current) return
+    if (!entry || detail.isFetching || detail.isError || opened.current) return
     opened.current = true
     if (!entry.read) mutate({ entry, patch: { read: true } })
-  }, [entry, mutate])
+  }, [entry, detail.isFetching, detail.isError, mutate])
 
   const missing = detail.error instanceof RequestError && detail.error.status === 404
   if (!entry || missing) return <VStack padding={6}>
