@@ -125,7 +125,7 @@ Library errors return ApiError. Choice.error and RefreshResult.error use the
 same object on failure and null on success. Branch on the stable code. Display
 message only as plain text. Its wording can change. For failed fetches, `problem` says what
 went wrong in a form to base advice on. Feed.problem does the same for last_error.
-Plugin failures are `other`. For rate_limited, a known
+Plugin failures other than rate limits are `other`. For rate_limited, a known
 Retry-After delay appears in retry_after_seconds, rounded up to whole seconds
 and capped at seven days like the scheduler.
 For a refresh skipped because the deadline is still active, use the result's

@@ -675,6 +675,15 @@ fn publisher_retry_delays_are_bounded_for_clients() {
         });
         assert_eq!(error.retry_after_seconds, Some(expected));
     }
+    let plugin = ApiError::from(FetchError::Plugin(crate::plugins::PluginError {
+        path: "news.lua".into(),
+        detail: "3: too many requests".into(),
+        rate_limit: Some(crate::http::RateLimit {
+            status: Status::TOO_MANY_REQUESTS,
+            retry_after: None,
+        }),
+    }));
+    assert!(matches!(plugin.problem, Some(Problem::RateLimited)));
 }
 
 #[tokio::test]

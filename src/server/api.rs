@@ -171,7 +171,6 @@ impl From<FetchError> for ApiError {
                 cause = e.source();
             }
         }
-        let problem = Some(Problem::from_message(&message));
         let retry_after_seconds = err.retry_after_seconds();
         let code = match err {
             FetchError::NotFeed => Code::NotFeed,
@@ -180,6 +179,11 @@ impl From<FetchError> for ApiError {
             FetchError::RateLimited { .. } => Code::RateLimited,
             FetchError::Gone(_) => Code::Gone,
         };
+        // A plugin's message has its own wording around a rate limit.
+        let problem = Some(match code {
+            Code::RateLimited => Problem::RateLimited,
+            _ => Problem::from_message(&message),
+        });
         Self {
             code,
             message,
