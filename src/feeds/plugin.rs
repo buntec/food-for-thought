@@ -15,6 +15,11 @@ pub struct PluginSource {
 }
 
 impl PluginSource {
+    /// Preserve literal JSON keys, including serde_json's private number marker.
+    pub fn parse_config(text: &str) -> serde_json::Result<Value> {
+        serde_json::from_str::<crate::plugins::json::Data>(text).map(|data| data.0)
+    }
+
     pub fn new(plugins: Plugins, http: HttpClient, db: Storage) -> Self {
         Self {
             plugins,

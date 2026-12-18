@@ -33,6 +33,12 @@ The first articles are available immediately. The next scheduled fetch is
 due one hour later. Adding the same subscription again leaves it unchanged.
 Both outcomes show the stored URL and title.
 
+Use `fft add https://example.org/ --plugin news --config '{"topic":"arts"}'`
+to subscribe through `plugins/news.lua` in the config directory. This skips discovery.
+Omit `--config` for a plugin with no required options. See the
+[plugin source contract](docs/ingestion.md#plugin-sources-task-209).
+`fft list` shows the source as `plugin:news`. Install only plugins you trust.
+
 `fft import subscriptions.opml` reads OPML locally. A byte order mark takes
 precedence over the XML encoding declaration. UTF-8 is the default. Import
 also handles UTF-16 and declared legacy encodings such as ISO-8859-1.

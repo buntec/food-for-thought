@@ -164,7 +164,7 @@ impl Command {
                 let config = FeedConfig {
                     url: parse_url(&url)?.into(),
                     source: format!("plugin:{name}"),
-                    config: serde_json::from_str(config.as_deref().unwrap_or("{}"))
+                    config: PluginSource::parse_config(config.as_deref().unwrap_or("{}"))
                         .map_err(|e| CliError::Message(format!("invalid --config JSON: {e}")))?,
                 };
                 if let Some(id) = db.subscription_id(config.clone()).await? {

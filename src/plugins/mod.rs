@@ -1,7 +1,7 @@
 //! File-backed Luau plugins. Each evaluation reads a fresh source snapshot.
 mod api;
 mod host;
-mod json;
+pub(crate) mod json;
 mod manifest;
 mod vm;
 mod worker;

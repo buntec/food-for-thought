@@ -54,6 +54,14 @@ subscription. fft supplies the URL as `ctx.config.url`. The CLI checks for dupli
 before calling the hook and uses the same atomic first fetch and insert as built-in
 feeds. A failed initial fetch creates no subscription.
 
+Declare options in the plugin table, for example
+`config = { topic = "string", limit = "number?", enabled = "boolean?" }`.
+Fields are required unless the type ends in `?`. Optional fields can be omitted.
+Use JSON strings, finite numbers and booleans. Null, unknown options and overrides
+of `url` are errors. Declare up to 128 keys using the plugin name syntax.
+Omitting the declaration accepts only the implicit URL. Each subscription fetch
+checks the options against the executing file before calling the hook.
+
 Return `{title = "News", site_url = ctx.config.url, entries = {...}}` from `fetch(ctx)`.
 Only entries is required. Use a dense array, including `{}` for an empty feed.
 Each successful fetch replaces the feed metadata. Each entry can have these fields.

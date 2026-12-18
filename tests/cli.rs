@@ -1094,6 +1094,99 @@ mod subscriptions {
         );
     }
 
+    #[tokio::test]
+    async fn plugin_config_is_checked_before_fetch_and_on_reload() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let dir = root.join("config/plugins");
+        std::fs::create_dir_all(&dir).unwrap();
+        let plugin = dir.join("topics.lua");
+        let requested = Arc::new(AtomicBool::new(false));
+        let seen = requested.clone();
+        let site = serve_fixture(Router::new().route(
+            "/",
+            get(move || async move {
+                seen.store(true, Ordering::SeqCst);
+                "News"
+            }),
+        ))
+        .await;
+        let source = r#"return {api_version=1,name="topics",hosts={"127.0.0.1"},
+            config={topic="string",limit="number?",enabled="boolean?"},
+            fetch=function(ctx)
+                local c = ctx.config
+                local text = ctx.http.get(c.url):text()
+                assert(c.limit == nil or c.limit == 3)
+                assert(c.enabled == nil or c.enabled == false)
+                return {title=text.." "..c.topic, entries={{title=c.topic}}}
+            end}"#;
+        std::fs::write(&plugin, source).unwrap();
+        let add = async |config: &str, code| {
+            run(
+                root,
+                &["add", &site, "--plugin", "topics", "--config", config],
+                code,
+            )
+            .await
+        };
+        for (bad, hint) in [
+            (
+                r#"{"topic":"arts","limit":{"$serde_json::private::Number":"3"}}"#,
+                "config.limit",
+            ),
+            ("{", "JSON"),
+            ("[]", "object"),
+            ("{}", "missing required config.topic"),
+            (r#"{"topic":5}"#, "config.topic"),
+            (r#"{"topic":"arts","url":"x"}"#, "config.url"),
+            (r#"{"topic":"arts","limit":"3"}"#, "config.limit"),
+            (r#"{"topic":"arts","enabled":null}"#, "config.enabled"),
+            (r#"{"topic":"arts","extra":false}"#, "extra"),
+        ] {
+            let error = add(bad, 1).await;
+            assert!(error["error"].as_str().unwrap().contains(hint), "{error}");
+        }
+        for invalid in ["{topic='other'}", "{url='string'}", "{topic=1}", "true"] {
+            std::fs::write(
+                &plugin,
+                source.replace(
+                    r#"{topic="string",limit="number?",enabled="boolean?"}"#,
+                    invalid,
+                ),
+            )
+            .unwrap();
+            assert!(
+                add("{}", 1).await["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("config")
+            );
+        }
+        assert!(!requested.load(Ordering::SeqCst));
+        assert_eq!(run(root, &["list"], 0).await, json!([]));
+        std::fs::write(&plugin, source).unwrap();
+        assert_eq!(
+            add(r#"{"topic":"arts","enabled":false,"limit":3}"#, 0).await["title"],
+            "News arts"
+        );
+        assert!(requested.swap(false, Ordering::SeqCst));
+        assert_eq!(
+            add(r#"{"limit":3,"topic":"arts","enabled":false}"#, 0).await["created"],
+            false
+        );
+        assert!(!requested.load(Ordering::SeqCst));
+        assert_eq!(add(r#"{"topic":"tech"}"#, 0).await["created"], true);
+        requested.store(false, Ordering::SeqCst);
+        std::fs::write(&plugin, source.replace("number?", "number")).unwrap();
+        let row = &run(root, &["refresh", "2"], 3).await[0];
+        assert!(row["error"].as_str().unwrap().contains("config.limit"));
+        assert!(!requested.load(Ordering::SeqCst));
+        let rows = run(root, &["refresh"], 3).await;
+        assert_eq!(rows[0]["added"], 0);
+        assert!(rows[1]["error"].is_string());
+        assert!(requested.load(Ordering::SeqCst));
+    }
+
     async fn serve_fixture(app: Router) -> String {
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let site = format!("http://{}", socket.local_addr().unwrap());
