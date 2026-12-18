@@ -123,6 +123,12 @@ async fn hostile_code() {
     let path = dir.join("demo.lua");
     for (code, line, expected) in [
         (plugin("error('boom')"), 2, "boom"),
+        (plugin("error('demo.lua:999: bad', 0)"), 2, "bad"),
+        (
+            "\nreturn {api_version=1,['demo.lua:777:']=true}".into(),
+            2,
+            "unknown plugin field",
+        ),
         (plugin("require('./secret')"), 2, "nil"),
         (plugin("os.execute('false')"), 2, "nil"),
         (plugin("io.open('secret')"), 2, "nil"),

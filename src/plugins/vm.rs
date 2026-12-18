@@ -82,13 +82,29 @@ pub(super) fn execute(
             mlua::Error::MemoryError(_) => "plugin memory limit exceeded".to_owned(),
             _ => error.to_string(),
         };
+        // Plugin error text and field names may themselves contain file:line
+        // strings. Only trust the compiler prefix or Luau's appended stack.
+        let prefix = format!("{name}.lua:");
+        let parse_line = |text: &str| {
+            text.strip_prefix(&prefix)?
+                .split_once(':')?
+                .0
+                .parse::<usize>()
+                .ok()
+        };
+        let location = if let Some(syntax) = message.strip_prefix("syntax error: ") {
+            parse_line(syntax)
+        } else {
+            message
+                .rsplit_once("\nstack traceback:\n")
+                .and_then(|(_, stack)| {
+                    stack
+                        .lines()
+                        .find_map(|frame| parse_line(frame.trim_start()))
+                })
+        }
+        .unwrap_or_else(|| line.load(Ordering::Relaxed));
         message.truncate(message.floor_char_boundary(4096));
-        // Native errors and syntax errors can occur between interrupts.
-        let location = message
-            .split_once(&format!("{name}.lua:"))
-            .and_then(|(_, rest)| rest.split_once(':'))
-            .and_then(|(number, _)| number.parse::<usize>().ok())
-            .unwrap_or(line.load(Ordering::Relaxed));
         format!("{location}: {message}")
     })
 }
