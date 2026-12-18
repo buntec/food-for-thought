@@ -2,9 +2,18 @@ import { useState } from 'react'
 import { useInfiniteQuery, useMutation, useMutationState, useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import type { Entry, EntryDetail, EntryPage, EntryQuery, Feed, MarkRead, StateChange, Updated } from './api.generated'
 
+export class RequestError extends Error {
+  readonly status: number
+
+  constructor(status: number) {
+    super(`Request failed (${status})`)
+    this.status = status
+  }
+}
+
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch('/api/' + path, init)
-  if (!response.ok) throw new Error(`Request failed (${response.status})`)
+  if (!response.ok) throw new RequestError(response.status)
   return response.json()
 }
 
@@ -81,25 +90,37 @@ export function useReading() {
       if (single && !result.updated) throw new Error('Entry no longer exists')
     },
     onSuccess(_, change) {
-      // Reopening a cached article may still have a GET in flight with
-      // pre-edit flags. Keep the cached body and commit the newer edit.
-      if ('entry' in change) {
-        void client.cancelQueries({ queryKey: ['entry', change.entry.id], predicate: q => !!q.state.data })
-      }
+      // Infinite queries write back all pages captured at fetch start.
+      // Cancel before editing the cache. Rows resumes interrupted pagination
+      // when fetching stops. Restart initial loads and refetches explicitly.
+      const restart = new Set<string>()
+      void client.cancelQueries({
+        fetchStatus: 'fetching',
+        predicate(query) {
+          const [kind, id] = query.queryKey
+          if (kind !== 'entries' && kind !== 'entry') return false
+          if (kind === 'entry' && 'entry' in change && id !== change.entry.id) return false
+          if (!query.state.fetchMeta?.fetchMore) restart.add(query.queryHash)
+          return true
+        },
+      })
       client.setQueryData<Feed[]>(['feeds'], old => old && counts(old, change))
-      if ('list' in change) {
-        // A bulk action finishes the unread queue, including unseen pages.
-        const { feed_id, folder_id, starred } = change.list
-        if (!starred) void client.invalidateQueries({
-          queryKey: ['entries', { feed_id, folder_id, unread: true }], exact: true,
-        })
-      }
       client.setQueriesData<EntryDetail>({ queryKey: ['entry'] }, old =>
         old && { ...old, entry: apply(old.entry, change) })
       client.setQueriesData<InfiniteData<EntryPage>>({ queryKey: ['entries'] }, old =>
         old && { ...old, pages: old.pages.map(page => ({
           ...page, entries: page.entries.map(entry => apply(entry, change)),
         })) })
+      if (restart.size) void client.refetchQueries({
+        type: 'active', predicate: query => restart.has(query.queryHash),
+      })
+      if ('list' in change) {
+        // A bulk action finishes the unread queue, including unseen pages.
+        const { feed_id, folder_id, starred } = change.list
+        if (!starred) void client.invalidateQueries({
+          queryKey: ['entries', { feed_id, folder_id, unread: true }], exact: true,
+        }, { cancelRefetch: false })
+      }
     },
     onError() { setError(true) },
     onSettled() {

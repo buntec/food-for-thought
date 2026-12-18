@@ -139,3 +139,107 @@ test('marking the unread queue read includes entries beyond page one', async ({ 
   await expect(page.getByRole('heading', { name: 'All caught up' })).toBeVisible()
   await expect(page.getByRole('link', { name: 'All feeds 0' })).toBeVisible()
 })
+
+test('article paragraphs follow body typography and headings have a hierarchy', async ({ page }) => {
+  await page.route('**/entries/150', route => route.fulfill({ json: {
+    entry: { id: 150, title: 'Typography', read: true, fetched_at: 1700000000 },
+    content_html: '<h2>Section</h2><p>Body</p><h3>Detail</h3><blockquote><p>Quote</p></blockquote>',
+  } }))
+  await page.getByText('Story 150').click()
+  const sizes = await page.getByRole('article').evaluate(article => {
+    function metrics(el: Element) {
+      const { fontSize, lineHeight } = getComputedStyle(el)
+      return { fontSize: parseFloat(fontSize), lineHeight: parseFloat(lineHeight) }
+    }
+    return {
+      body: metrics(article), paragraphs: [...article.querySelectorAll('p')].map(metrics),
+      headings: [...article.querySelectorAll('h2,h3')].map(el => metrics(el).fontSize),
+    }
+  })
+  expect(sizes.paragraphs).toEqual([sizes.body, sizes.body])
+  expect(sizes.headings[0]).toBeGreaterThan(sizes.headings[1])
+})
+
+test('a delayed page keeps the panes steady and cannot undo a committed read', async ({ page }) => {
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  await page.route(url => url.searchParams.has('before'), async route => {
+    await gate
+    await route.fallback()
+  })
+  const list = page.getByRole('region', { name: 'Entries' })
+  await list.getByText('Story 150').waitFor()
+  const top = () => list.evaluate(el => el.parentElement!.getBoundingClientRect().top)
+  const before = await top()
+  await list.evaluate(el => el.parentElement!.scrollTop = el.scrollHeight)
+  await expect(page.getByRole('heading', { name: 'Loading entries…' })).toBeVisible()
+  expect(await top()).toBe(before)
+  await expect(page.getByRole('link', { name: 'All feeds 150' })).toBeVisible()
+  const committed = page.waitForResponse('**/api/feeds')
+  await list.getByText('Story 103').click()
+  await committed
+  release()
+  await expect(list.getByText('Story 100')).toBeVisible()
+  await expect(list.getByRole('link', { name: /Story 103 Read/ })).toBeVisible()
+  expect(await top()).toBe(before)
+})
+
+test('offline notification still allows local requests and mutations', async ({ page }) => {
+  await page.getByText('Story 150').waitFor()
+  await page.evaluate(() => window.dispatchEvent(new Event('offline')))
+  const saved = page.waitForResponse('**/api/entries/state')
+  await page.getByText('Story 150').click()
+  await expect(page.getByText('Article text')).toBeVisible()
+  expect((await saved).ok()).toBe(true)
+  await page.getByRole('button', { name: 'Starred' }).click()
+  await expect(page.getByRole('heading', { name: 'No starred entries' })).toBeVisible()
+})
+
+for (const path of ['150', 'state']) {
+  test('expired session on ' + path + ' returns to sign-in with the article URL', async ({ page }) => {
+    await page.route('**/entries/' + path, route => route.fulfill({ status: 401 }))
+    await page.getByText('Story 150').click()
+    await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+    await expect(page).toHaveURL(/#library\/unread\/150$/)
+  })
+}
+
+test('retry list and article errors, with no retry for a missing article', async ({ page }) => {
+  await page.getByText('Story 150').waitFor()
+  await page.route('**/api/entries?*', route => route.fulfill({ status: 503 }))
+  await page.getByRole('button', { name: 'All', exact: true }).click()
+  const retry = page.getByRole('button', { name: 'Retry', exact: true })
+  await expect(page.getByRole('heading', { name: 'Couldn’t load entries' })).toBeVisible()
+  await page.unroute('**/api/entries?*')
+  await retry.click()
+  await page.route('**/entries/150', route => route.fulfill({ status: 503 }))
+  await page.getByText('Story 150').click()
+  await expect(page.getByRole('heading', { name: 'Couldn’t load article' })).toBeVisible()
+  await page.unroute('**/entries/150')
+  await retry.click()
+  await expect(page.getByText('Article text')).toBeVisible()
+  await page.route('**/entries/149', route => route.fulfill({ status: 404 }))
+  await page.getByText('Story 149').click()
+  await expect(page.getByRole('heading', { name: 'This article no longer exists' })).toBeVisible()
+  await expect(retry).toHaveCount(0)
+})
+
+test('Back restores list position across filters and feeds', async ({ page }) => {
+  const list = page.getByRole('region', { name: 'Entries' })
+  await list.getByText('Story 150').waitFor()
+  const top = () => list.evaluate(el => el.parentElement!.scrollTop)
+  await list.evaluate(el => el.parentElement!.scrollTop = 1500)
+  await list.getByText('Story 120').waitFor()
+  const position = await top()
+  await page.getByRole('button', { name: 'All', exact: true }).click()
+  await expect(list.getByText('Story 150')).toBeVisible()
+  await page.goBack()
+  await expect.poll(top).toBe(position)
+  await list.getByText('Story 120').click()
+  await expect(page.getByText('Article text')).toBeVisible()
+  await page.getByRole('link', { name: /Journal 149/ }).click()
+  await expect(list.getByText('Story 150')).toBeVisible()
+  await page.goBack()
+  await expect(page.getByText('Article text')).toBeVisible()
+  await expect.poll(top).toBe(position)
+})

@@ -1,7 +1,7 @@
 // Adapted from Astryx table-inbox, copyright Meta Platforms, Inc. and affiliates.
-import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { useVirtualizer } from '@tanstack/react-virtual'
+import { useVirtualizer, type VirtualItem } from '@tanstack/react-virtual'
 import { AppShell } from '@astryxdesign/core/AppShell'
 import { SideNav, SideNavItem } from '@astryxdesign/core/SideNav'
 import { HStack, Layout, LayoutContent, LayoutHeader, LayoutPanel, VStack } from '@astryxdesign/core/Layout'
@@ -28,17 +28,27 @@ function total(feeds: Feed[]) {
   return feeds.reduce((sum, feed) => sum + feed.unread, 0)
 }
 
-function Rows({ entries, names, selected, url, more, load }: {
+type Positions = Map<string, { offset: number, measurements: VirtualItem[] }>
+
+function Rows({ entries, names, selected, url, more, load, positions, status }: {
+  positions: Positions, status: React.ReactNode,
   entries: Entry[], names: Map<number, string>, selected: number, url: string,
   more: boolean, load: () => void,
 }) {
+  const [saved] = useState(() => positions.get(url))
   const ref = useRef<HTMLDivElement>(null)
   const getItemKey = useCallback((index: number) => entries[index].id, [entries])
   // eslint-disable-next-line react-hooks/incompatible-library -- read the virtual range on each scroll render
   const rows = useVirtualizer({
+    initialOffset: saved?.offset, initialMeasurementsCache: saved?.measurements,
     count: entries.length, getScrollElement: () => ref.current,
     getItemKey, estimateSize: () => 60, useAnimationFrameWithResizeObserver: true, overscan: 8,
   })
+  useLayoutEffect(() => {
+    return () => {
+      positions.set(url, { offset: rows.scrollOffset ?? 0, measurements: rows.takeSnapshot() })
+    }
+  }, [positions, rows, url])
   const visible = rows.getVirtualItems()
   const last = visible.at(-1)
   const nearEnd = last && last.index >= entries.length - 5
@@ -62,10 +72,12 @@ function Rows({ entries, names, selected, url, more, load }: {
         </section>
       })}
     </section>
+    {status}
   </LayoutContent>
 }
 
 export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
+  const [positions] = useState<Positions>(() => new Map())
   const hash = useSyncExternalStore(subscribe, () => location.hash)
   const [, scope = 'library', filter = 'unread', id] =
     /^#(library|feed-\d+|folder-\d+)\/(unread|all|starred)(?:\/(\d+))?$/.exec(hash) ?? []
@@ -97,6 +109,11 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
   }
   const feedItem = (feed: Feed) => nav('feed-' + feed.id, name(feed), feed.unread)
   const first = pages.data?.pages[0]
+  const status = pages.isError
+    ? <EmptyState title="Couldn’t load entries" actions={
+      <Button label="Retry" onClick={() => pages.isFetchNextPageError ? pages.fetchNextPage() : pages.refetch()} />
+    } />
+    : pages.isFetching ? <EmptyState isCompact title="Loading entries…" /> : null
   return <AppShell contentPadding={0} mobileNav={false}
     banner={reading.error && <HStack padding={2} vAlign="center" gap={3}>
       <strong role="alert">Couldn’t save the change.</strong>
@@ -130,15 +147,12 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
           <Tab value="all" label="All" />
           <Tab value="starred" label="Starred" />
         </TabList>
-        {pages.isError && <Button label="Couldn’t load entries. Retry"
-          onClick={() => pages.isFetchNextPageError ? pages.fetchNextPage() : pages.refetch()} />}
-        {pages.isFetching && <Text>Loading entries…</Text>}
       </VStack>
     </LayoutHeader>}
       content={entries.length
-        ? <Rows key={url} entries={entries} names={names} url={url} selected={Number(id)}
+        ? <Rows key={url} positions={positions} status={status} entries={entries} names={names} url={url} selected={Number(id)}
           more={pages.hasNextPage && !pages.isFetching && !pages.isError} load={pages.fetchNextPage} />
-        : <LayoutContent padding={6}>{pages.isSuccess && <EmptyState title={
+        : <LayoutContent padding={6}>{status ?? <EmptyState title={
           filter === 'unread' ? 'All caught up' : filter === 'starred' ? 'No starred entries' : 'No entries'
         } />}</LayoutContent>}
       end={<LayoutPanel width="58%" padding={0} hasDivider label="Reading pane">

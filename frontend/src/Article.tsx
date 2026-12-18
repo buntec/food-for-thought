@@ -1,10 +1,11 @@
 import { memo, useEffect, useLayoutEffect, useRef } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { HStack, Layout, LayoutContent, LayoutHeader, VStack } from '@astryxdesign/core/Layout'
+import { EmptyState } from '@astryxdesign/core/EmptyState'
 import { Button } from '@astryxdesign/core/Button'
 import { Heading, Text } from '@astryxdesign/core/Text'
 import type { Entry, EntryDetail } from './api.generated'
-import { api, type useReading } from './reading'
+import { api, RequestError, type useReading } from './reading'
 
 export function date(entry: Entry) {
   return new Date((entry.published_at ?? entry.fetched_at) * 1000).toLocaleDateString(undefined,
@@ -20,7 +21,11 @@ function format(article: HTMLElement | null) {
   }
   style('p,ul,ol,blockquote,figure,pre,table,h1,h2,h3,h4,h5,h6', { marginBlock: '1em' })
   style('ul,ol', { paddingInlineStart: '1.5em', listStyle: 'revert' })
-  style('h1,h2,h3,h4,h5,h6', { fontSize: '1.3em', fontWeight: 'bold', lineHeight: '1.3' })
+  style('p', { fontSize: 'inherit', lineHeight: 'inherit' })
+  const sizes = ['1.6em', '1.4em', '1.25em', '1.15em', '1.05em', '1em']
+  sizes.forEach((fontSize, index) => {
+    style('h' + (index + 1), { fontSize, fontWeight: 'bold', lineHeight: '1.3' })
+  })
   style('a', { color: 'var(--color-text-accent)', textDecoration: 'underline' })
   style('img', { maxWidth: '100%', height: 'auto' })
   style('pre,table', { display: 'block', overflowX: 'auto', maxWidth: '100%', overflowWrap: 'normal' })
@@ -53,9 +58,13 @@ export function Article({ id, reading }: { id: number, reading: ReturnType<typeo
     if (!entry.read) mutate({ entry, patch: { read: true } })
   }, [entry, mutate])
 
-  if (!entry) return detail.isError
-    ? <Button label="Couldn’t load article. Retry" onClick={() => detail.refetch()} />
-    : <Text>Loading article…</Text>
+  const missing = detail.error instanceof RequestError && detail.error.status === 404
+  if (!entry || missing) return <VStack padding={6}>
+    <EmptyState
+      title={missing ? 'This article no longer exists' : detail.isError ? 'Couldn’t load article' : 'Loading article…'}
+      actions={detail.isError && !missing && <Button label="Retry" onClick={() => detail.refetch()} />}
+    />
+  </VStack>
 
   return <Layout contentWidth={640} header={
     <LayoutHeader hasDivider padding={4}>
