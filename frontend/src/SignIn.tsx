@@ -8,7 +8,7 @@ import { Button } from '@astryxdesign/core/Button'
 import { Card } from '@astryxdesign/core/Card'
 import { Banner } from '@astryxdesign/core/Banner'
 
-export default function SignIn() {
+export default function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
   const [password, setPassword] = useState('')
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
@@ -19,7 +19,7 @@ export default function SignIn() {
     try {
       const response = await fetch('/api/login', { method: 'POST', body: password })
       if (response.ok) {
-        window.location.reload()
+        onSignedIn()
         return
       }
       if (response.status === 429) setError('Too many attempts. Try again in a minute.')

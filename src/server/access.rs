@@ -1,8 +1,8 @@
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::HashMap,
     fs,
     io::{self, IsTerminal, Write},
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -12,7 +12,7 @@ use super::ServerError::{self, Invalid};
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
 use axum::{
     body::to_bytes,
-    extract::{Request, State},
+    extract::{ConnectInfo, Request, State},
     http::{HeaderMap, Method, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -87,21 +87,18 @@ impl Listener {
         }
     }
 
-    pub(super) fn validate(&self, dir: &Path) -> Result<(), ServerError> {
+    fn invalid(&self, reason: &'static str) -> crate::ConfigError {
+        crate::ConfigError::Listener {
+            address: self.bind,
+            reason,
+        }
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), crate::ConfigError> {
         if self.auth != Auth::Password && !self.bind.ip().is_loopback() {
-            return Err(Invalid(
+            return Err(self.invalid(
                 "non-loopback listeners require auth = \"password\" and `fft set-password`",
             ));
-        }
-        if self.auth == Auth::Password {
-            let hash = fs::read_to_string(dir.join(FILE)).map_err(|_| Invalid(SET_PASSWORD))?;
-            let parsed = PasswordHash::new(&hash).map_err(|_| Invalid(SET_PASSWORD))?;
-            if parsed.algorithm.as_str() != "argon2id"
-                || parsed.hash.is_none()
-                || parsed.salt.is_none()
-            {
-                return Err(Invalid(SET_PASSWORD));
-            }
         }
         if self.auth == Auth::Proxy {
             if self
@@ -110,33 +107,62 @@ impl Listener {
                 .is_none_or(|s| s.is_empty() || s.contains(',') || s.trim() != s)
                 || self.origin.is_none()
             {
-                return Err(Invalid("proxy listener requires origin and identity"));
+                return Err(self.invalid("proxy listener requires origin and identity"));
             }
         } else if self.identity.is_some() {
-            return Err(Invalid("identity requires proxy authentication"));
+            return Err(self.invalid("identity requires proxy authentication"));
+        }
+        if let Some(origin) = &self.origin {
+            if !reqwest::Url::parse(origin).is_ok_and(|u| {
+                matches!(u.scheme(), "http" | "https")
+                    && u.origin().ascii_serialization() == *origin
+            }) {
+                return Err(self.invalid(
+                    "expected a canonical http or https origin without a trailing slash",
+                ));
+            }
+        } else if self.bind.ip().is_unspecified() {
+            return Err(self.invalid("wildcard bind requires an explicit origin"));
         }
         Ok(())
     }
 
-    pub(super) fn policy(
-        self,
-        address: SocketAddr,
-        dir: &Path,
-        attempts: Attempts,
-    ) -> Result<Arc<Policy>, ServerError> {
-        let origins = if let Some(origin) = self.origin.clone() {
-            if !reqwest::Url::parse(&origin).is_ok_and(|u| {
-                matches!(u.scheme(), "http" | "https") && u.origin().ascii_serialization() == origin
-            }) {
-                return Err(Invalid(
-                    "expected a canonical http or https origin without a trailing slash",
-                ));
+    pub(super) fn check_password(&self, dir: &Path) -> Result<(), ServerError> {
+        if self.auth != Auth::Password {
+            return Ok(());
+        }
+        let path = dir.join(FILE);
+        let hash = match fs::read_to_string(&path) {
+            Ok(hash) => hash,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+                ) =>
+            {
+                return Err(self.invalid(SET_PASSWORD).into());
             }
+            Err(source) => {
+                return Err(ServerError::ReadPassword {
+                    address: self.bind,
+                    path,
+                    source,
+                });
+            }
+        };
+        let parsed = PasswordHash::new(&hash).map_err(|_| self.invalid(SET_PASSWORD))?;
+        if parsed.algorithm.as_str() != "argon2id" || parsed.hash.is_none() || parsed.salt.is_none()
+        {
+            return Err(self.invalid(SET_PASSWORD).into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn policy(mut self, address: SocketAddr, dir: &Path) -> Arc<Policy> {
+        self.bind = address;
+        let origins = if let Some(origin) = self.origin.take() {
             vec![origin]
         } else {
-            if address.ip().is_unspecified() {
-                return Err(Invalid("wildcard bind requires an explicit origin"));
-            }
             let mut urls = vec![format!("http://{address}")];
             if address.ip().is_loopback() {
                 urls.push(format!("http://localhost:{}", address.port()))
@@ -150,20 +176,46 @@ impl Listener {
                 })
                 .collect()
         };
-        Ok(Arc::new(Policy {
+        Arc::new(Policy {
             config: self,
             origins,
             path: dir.join(FILE),
-            attempts,
+            attempts: Attempts::default(),
             sessions: Mutex::default(),
             cookie: format!("fft_session_{}", address.port()),
-        }))
+        })
     }
 }
 
-// One budget across all listeners, independent of forwarded client headers.
-#[derive(Default, Clone)]
-pub(super) struct Attempts(Arc<Mutex<VecDeque<Instant>>>);
+// Reserve before expensive verification. Only the exact successful request
+// can release its reservation, even if several started at the same instant.
+struct Attempt {
+    peer: IpAddr,
+    started: Instant,
+}
+
+#[derive(Default)]
+struct Attempts(Mutex<Vec<Arc<Attempt>>>);
+
+impl Attempts {
+    fn reserve(&self, peer: IpAddr) -> Option<Arc<Attempt>> {
+        let mut attempts = self.0.lock().unwrap();
+        attempts.retain(|attempt| attempt.started.elapsed() < Duration::from_secs(60));
+        if attempts.len() >= 15 || attempts.iter().filter(|a| a.peer == peer).count() >= 5 {
+            return None;
+        }
+        let slot = Arc::new(Attempt {
+            peer,
+            started: Instant::now(),
+        });
+        attempts.push(slot.clone());
+        Some(slot)
+    }
+
+    fn release(&self, slot: &Arc<Attempt>) {
+        self.0.lock().unwrap().retain(|a| !Arc::ptr_eq(a, slot));
+    }
+}
 
 struct Session {
     issued: Instant,
@@ -185,20 +237,29 @@ fn single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     values.next().is_none().then_some(first)
 }
 
+fn api_path(path: &str) -> bool {
+    path == "/api" || path.starts_with("/api/")
+}
+
 impl Policy {
     fn same_origin(&self, req: &Request) -> bool {
         let headers = req.headers();
         let Some(host) = single(headers, "host") else {
             return false;
         };
-        if req.uri().authority().is_some()
-            || headers.contains_key("sec-fetch-site")
-                && !matches!(
-                    single(headers, "sec-fetch-site"),
-                    Some("same-origin" | "none")
-                )
-        {
+        if req.uri().authority().is_some() {
             return false;
+        }
+        if headers.contains_key("sec-fetch-site") {
+            match single(headers, "sec-fetch-site") {
+                Some("same-origin" | "none") => {}
+                Some("same-site" | "cross-site")
+                    if matches!(*req.method(), Method::GET | Method::HEAD)
+                        && !api_path(req.uri().path())
+                        && single(headers, "sec-fetch-mode") == Some("navigate")
+                        && single(headers, "sec-fetch-dest") == Some("document") => {}
+                _ => return false,
+            }
         }
         self.origins.iter().any(|origin| {
             origin
@@ -245,18 +306,15 @@ impl Policy {
         if req.method() != Method::POST {
             return StatusCode::METHOD_NOT_ALLOWED.into_response();
         }
+        let Some(&ConnectInfo(peer)) = req.extensions().get::<ConnectInfo<SocketAddr>>() else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
         let Ok(password) = to_bytes(req.into_body(), 1024).await else {
             return StatusCode::PAYLOAD_TOO_LARGE.into_response();
         };
-        {
-            let mut attempts = self.attempts.0.lock().unwrap();
-            attempts.retain(|time| time.elapsed() < Duration::from_secs(60));
-            if attempts.len() >= 5 {
-                return (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, "60")])
-                    .into_response();
-            }
-            attempts.push_back(Instant::now());
-        }
+        let Some(slot) = self.attempts.reserve(peer.ip().to_canonical()) else {
+            return (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, "60")]).into_response();
+        };
         let path = self.path.clone();
         let verified = spawn_blocking(move || {
             let hash = fs::read_to_string(path).ok()?;
@@ -269,6 +327,7 @@ impl Policy {
         let Ok(Some(hash)) = verified else {
             return StatusCode::UNAUTHORIZED.into_response();
         };
+        self.attempts.release(&slot);
         let Ok(bytes) = random::<32>() else {
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         };
@@ -295,19 +354,27 @@ impl Policy {
         (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response()
     }
 
+    fn forbidden(&self, reason: &'static str) -> Response {
+        tracing::debug!(address = %self.config.bind, reason, "request forbidden");
+        (StatusCode::FORBIDDEN, reason).into_response()
+    }
+
     async fn dispatch(&self, mut req: Request, next: Next) -> Response {
         if !self.same_origin(&req) {
-            return StatusCode::FORBIDDEN.into_response();
+            return self
+                .forbidden("Host, Origin or request context denied. Check origin in config.toml.");
         }
         let identity = "tailscale-user-login";
         if self.config.auth == Auth::Proxy
             && single(req.headers(), identity) != self.config.identity.as_deref()
         {
-            return StatusCode::FORBIDDEN.into_response();
+            return self.forbidden(
+                "Proxy identity missing or denied. Check the trusted proxy configuration.",
+            );
         }
         req.headers_mut().remove(identity);
         let path = req.uri().path();
-        if self.config.auth == Auth::Password && (path == "/api" || path.starts_with("/api/")) {
+        if self.config.auth == Auth::Password && api_path(path) {
             if path == "/api/login" {
                 return self.login(req).await;
             }
@@ -328,7 +395,7 @@ pub(super) async fn guard(State(policy): State<Arc<Policy>>, req: Request, next:
     for (name, value) in [
         (
             "content-security-policy",
-            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: https: http:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: https: http:; media-src 'self' https: http:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
         ),
         ("x-content-type-options", "nosniff"),
         ("referrer-policy", "same-origin"),
@@ -351,13 +418,7 @@ mod tests {
 
     #[test]
     fn origin_must_match_the_actual_host_and_port() {
-        let policy = Listener::local(3000)
-            .policy(
-                ([127, 0, 0, 1], 3000).into(),
-                Path::new("."),
-                Attempts::default(),
-            )
-            .unwrap();
+        let policy = Listener::local(3000).policy(([127, 0, 0, 1], 3000).into(), Path::new("."));
         for (host, origin, allowed) in [
             ("localhost:3000", "http://localhost:3000", true),
             ("127.0.0.1:3000", "http://127.0.0.1:3000", true),
@@ -391,13 +452,7 @@ mod tests {
     async fn expired_cookie_cannot_be_replayed() {
         let dir = tempfile::tempdir().unwrap();
         let config: Listener = toml::from_str("bind='127.0.0.1:3000'\nauth='password'").unwrap();
-        let policy = config
-            .policy(
-                ([127, 0, 0, 1], 3000).into(),
-                dir.path(),
-                Attempts::default(),
-            )
-            .unwrap();
+        let policy = config.policy(([127, 0, 0, 1], 3000).into(), dir.path());
         fs::write(&policy.path, "current").unwrap();
         policy.sessions.lock().unwrap().insert(
             "token".into(),
@@ -411,5 +466,65 @@ mod tests {
         assert!(policy.authenticated(&headers).await);
         tokio::time::advance(LIFETIME).await;
         assert!(!policy.authenticated(&headers).await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reservations_limit_parallel_checks_per_peer_and_listener() {
+        let attempts = Attempts::default();
+        let peer = IpAddr::from([192, 0, 2, 1]);
+        for _ in 0..6 {
+            let slot = attempts.reserve(peer).unwrap();
+            attempts.release(&slot);
+        }
+        for i in 1..=3 {
+            let peer = IpAddr::from([192, 0, 2, i]);
+            for _ in 0..5 {
+                attempts.reserve(peer).unwrap();
+            }
+            assert!(attempts.reserve(peer).is_none());
+        }
+        assert!(attempts.reserve([192, 0, 2, 4].into()).is_none());
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert!(attempts.reserve(peer).is_some());
+    }
+
+    #[cfg(embed_frontend)]
+    #[tokio::test]
+    async fn password_shell_accepts_links_but_protects_api_and_subresources() {
+        use tower::ServiceExt;
+        let config: Listener = toml::from_str("bind='127.0.0.1:3000'\nauth='password'").unwrap();
+        let policy = config.policy(([127, 0, 0, 1], 3000).into(), Path::new("."));
+        let app = super::super::router().layer(axum::middleware::from_fn_with_state(policy, guard));
+        for (path, site, mode, dest, expected) in [
+            ("/", "cross-site", "navigate", "document", 200),
+            ("/feeds/42", "same-site", "navigate", "document", 200),
+            ("/api/health", "same-origin", "cors", "empty", 401),
+            ("/api/health", "cross-site", "navigate", "document", 403),
+            ("/", "cross-site", "no-cors", "empty", 403),
+            ("/", "cross-site", "navigate", "iframe", 403),
+        ] {
+            for method in [Method::GET, Method::HEAD] {
+                let req = Request::builder()
+                    .method(method.clone())
+                    .uri(path)
+                    .header("host", "127.0.0.1:3000")
+                    .header("sec-fetch-site", site)
+                    .header("sec-fetch-mode", mode)
+                    .header("sec-fetch-dest", dest)
+                    .body(Body::empty())
+                    .unwrap();
+                let response = app.clone().oneshot(req).await.unwrap();
+                assert_eq!(response.status(), expected, "{method} {path} {site} {dest}");
+                if expected == 200 {
+                    assert_eq!(response.headers()[header::CONTENT_TYPE], "text/html");
+                    assert!(
+                        response.headers()[header::CONTENT_SECURITY_POLICY]
+                            .to_str()
+                            .unwrap()
+                            .contains("media-src 'self' https: http:")
+                    );
+                }
+            }
+        }
     }
 }

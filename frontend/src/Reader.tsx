@@ -20,7 +20,11 @@ export function Reader() {
 
   if (status === 'ready') return <App />
   if (status === 'login') {
-    return <Suspense fallback={<Center height="100%"><Text>Loading sign-in…</Text></Center>}><SignIn /></Suspense>
+    return (
+      <Suspense fallback={<Center height="100%"><Text>Loading sign-in…</Text></Center>}>
+        <SignIn onSignedIn={() => window.location.reload()} />
+      </Suspense>
+    )
   }
   return (
     <Center height="100%">

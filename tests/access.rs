@@ -35,24 +35,68 @@ impl Drop for Server {
 }
 
 #[test]
-fn refuses_unsafe_binds_before_serving() {
-    let dir = tempfile::tempdir().unwrap();
-    for (bind, auth) in [
-        ("0.0.0.0:0", "local"),
-        ("[::]:0", "proxy"),
-        ("0.0.0.0:0", "password"),
-        ("127.0.0.1:0", "password"),
+fn rejects_invalid_listeners_before_opening_storage() {
+    for (bind, options, reason) in [
+        ("0.0.0.0:3001", "auth='local'", "fft set-password"),
+        ("[::]:3001", "auth='proxy'", "fft set-password"),
+        ("0.0.0.0:3001", "auth='password'", "explicit origin"),
+        ("127.0.0.1:3001", "auth='proxy'", "origin and identity"),
+        (
+            "127.0.0.1:3001",
+            "auth='local'\nidentity='alice'",
+            "proxy authentication",
+        ),
+        (
+            "127.0.0.1:3001",
+            "auth='password'\norigin='https://reader.example/'",
+            "trailing slash",
+        ),
     ] {
-        fs::write(dir.path().join("config.toml"),format!("[[listeners]]\nbind='127.0.0.1:0'\nauth='local'\n[[listeners]]\nbind='{bind}'\nauth='{auth}'")).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("config.toml"), format!(
+            "[[listeners]]\nbind='127.0.0.1:0'\nauth='local'\n[[listeners]]\nbind='{bind}'\n{options}"
+        )).unwrap();
+        for command in ["config", "serve"] {
+            let output = fft(&dir).arg(command).output().unwrap();
+            let err = String::from_utf8(output.stderr).unwrap();
+            assert!(
+                !output.status.success() && err.contains(bind) && err.contains(reason),
+                "{err}"
+            );
+            assert!(!dir.path().join("fft.sqlite3").exists());
+        }
+    }
+}
+
+#[test]
+fn distinguishes_missing_malformed_and_unreadable_passwords() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("password.phc");
+    fs::write(
+        dir.path().join("config.toml"),
+        "[[listeners]]\nbind='0.0.0.0:3001'\nauth='password'\norigin='https://reader.example'",
+    )
+    .unwrap();
+    assert!(fft(&dir).arg("config").output().unwrap().status.success());
+    let error = || {
         let output = fft(&dir).arg("serve").output().unwrap();
         let err = String::from_utf8(output.stderr).unwrap();
         assert!(
-            !output.status.success()
-                && err.contains("fft set-password")
-                && !err.contains("listening"),
+            !output.status.success() && err.contains("0.0.0.0:3001"),
             "{err}"
         );
-    }
+        err
+    };
+    assert!(error().contains("fft set-password"));
+    fs::write(&file, "not a hash").unwrap();
+    assert!(error().contains("fft set-password"));
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    let err = error();
+    assert!(
+        err.contains(&file.display().to_string()) && err.contains("cannot read"),
+        "{err}"
+    );
 }
 
 #[tokio::test]
@@ -143,9 +187,17 @@ auth="password"
                 403
             );
         }
+        let denied = get(i)
+            .header(header::ORIGIN, "https://wrong.example")
+            .send()
+            .await
+            .unwrap();
+        assert!(denied.text().await.unwrap().contains("config.toml"));
         let forged = get(i).header(identity, user).send().await.unwrap();
         assert_eq!(forged.status(), if i == 2 { 200 } else { expected });
     }
+    let denial = get(2).send().await.unwrap().text().await.unwrap();
+    assert!(denial.contains("Proxy identity") && !denial.contains(user));
     assert_eq!(
         get(2)
             .header(identity, "other")
@@ -249,6 +301,22 @@ auth="password"
             .status(),
         204
     );
+    // Two failures above. Successful logins return their reservations.
+    for i in 0..3 {
+        assert_eq!(
+            login()
+                .header("x-forwarded-for", format!("192.0.2.{i}"))
+                .body("wrong")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+    }
+    let blocked = login().body("replacement password").send().await.unwrap();
+    assert_eq!(blocked.status(), 429);
+    assert_eq!(blocked.headers()[header::RETRY_AFTER], "60");
     assert_eq!(
         client
             .post(url(3, "login"))
@@ -258,6 +326,6 @@ auth="password"
             .await
             .unwrap()
             .status(),
-        429
+        204
     );
 }

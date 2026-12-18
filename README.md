@@ -53,12 +53,18 @@ For multiple listeners, add one `[[listeners]]` table per socket as shown in
 (also localhost on loopback). Set `origin` to the exact browser origin, including scheme and any
 nonstandard port, without a trailing slash, for a hostname, wildcard bind or reverse proxy.
 Preserve the original Host and Origin headers. Requests other than GET and HEAD require Origin.
+Links from other sites can open the reader in a top-level tab. Cross-site API requests,
+embedded frames and background fetches are denied. Set `log_level = "debug"` to see
+the listener address and reason for policy rejections.
 
 * `local` allows passwordless access on loopback. Never forward a proxy to this port.
 * `password` is required outside loopback. Run `fft set-password` to set or rotate the password
   interactively or pipe one line on stdin. The data directory holds only a salted Argon2id hash
   in `password.phc`. Rotation and restarts end all sessions. Sessions expire after 12 hours.
-  Sign-in allows five attempts per minute across listeners.
+  Each listener limits failed and pending sign-ins to five per socket peer IP and
+  fifteen in total in a rolling minute. Successful checks free their slots. Clients
+  behind the same proxy or NAT share a peer limit. Repeated failures can keep that
+  peer or listener locked out while other listeners remain available.
 * `proxy` requires a dedicated loopback socket, an origin and an exact `identity` matching
   the trusted proxy's Tailscale-User-Login header. The proxy must strip client-supplied
   identity headers and supply its own. Any local process with access to this port can assert

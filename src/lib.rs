@@ -9,6 +9,11 @@ use tracing::level_filters::LevelFilter;
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
+    #[error("listener {address}: {reason}")]
+    Listener {
+        address: std::net::SocketAddr,
+        reason: &'static str,
+    },
     #[error("cannot locate the {0} directory, specify --{0}-dir")]
     MissingDirectory(&'static str),
     #[error("cannot read {}: {source}", path.display())]
@@ -84,10 +89,16 @@ impl Config {
     /// Missing files use defaults. Surface all other I/O and parsing errors.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         match fs::read_to_string(path) {
-            Ok(text) => toml::from_str(&text).map_err(|source| ConfigError::Parse {
-                path: path.to_owned(),
-                source,
-            }),
+            Ok(text) => {
+                let config: Self = toml::from_str(&text).map_err(|source| ConfigError::Parse {
+                    path: path.to_owned(),
+                    source,
+                })?;
+                for listener in &config.listeners {
+                    listener.validate()?;
+                }
+                Ok(config)
+            }
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(source) => Err(ConfigError::Read {
                 path: path.to_owned(),
