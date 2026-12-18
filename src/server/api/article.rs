@@ -169,14 +169,26 @@ fn media_link(out: &mut String, media: ElementRef<'_>, base: Option<&Url>) {
             .filter(|child| child.value().name() == "source" && !hidden(child.value()))
             .find_map(|child| src(child.value()))
     });
-    if let Some(url) = url {
+    let label = match media.value().name() {
+        "video" => "Video",
+        "audio" => "Audio",
+        _ => "Embedded content",
+    };
+    // A nested anchor would implicitly close the publisher's link, leaving
+    // the following text outside it when the browser parses our fragment.
+    if media
+        .ancestors()
+        .any(|n| n.value().as_element().is_some_and(|e| e.name() == "a"))
+    {
+        out.push('[');
+        out.push_str(label);
+        out.push(']');
+    } else if let Some(url) = url {
         out.push_str("<a");
         link_attrs(out, &url);
-        out.push_str(match media.value().name() {
-            "video" => ">Open video</a>",
-            "audio" => ">Open audio</a>",
-            _ => ">Open embedded content</a>",
-        });
+        out.push('>');
+        out.push_str(label);
+        out.push_str("</a>");
     }
 }
 

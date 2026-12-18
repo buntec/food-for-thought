@@ -224,3 +224,13 @@ fn math_text_omits_invisible_contents() {
     );
     assert_eq!(html, "x+2");
 }
+
+#[test]
+fn media_inside_link_preserves_link_boundaries() {
+    let html = clean("<a href='/watch'>Before<video src='/clip'></video>After</a>");
+    let doc = Html::parse_fragment(&html);
+    assert_eq!(doc.select(&Selector::parse("a").unwrap()).count(), 1);
+    let a = doc.select(&Selector::parse("a").unwrap()).next().unwrap();
+    assert_eq!(a.text().collect::<String>(), "Before[Video]After");
+    assert_eq!(a.attr("href"), Some("https://journal.test/watch"));
+}

@@ -61,7 +61,9 @@ Relative URLs resolve against the first usable entry, site or feed URL.
 Article and entry URLs use HTTP(S) without credentials. Only explicit anchor
 links also accept mailto. Links open with `target="_blank"` and
 `rel="noopener noreferrer"`. Frames, video and audio become links to a
-validated source when available. No players or objects embed.
+validated source when available. Inside an existing link, media becomes a
+text label and the surrounding link keeps its destination. No players or
+objects embed.
 
 Only images embed. The browser loads them directly with lazy loading and no
 referrer. After an unusable or missing src, the server tries srcset, data-src
