@@ -1,0 +1,385 @@
+use super::{Feed, FetchError, Source, feed, store_success};
+use crate::storage::{Storage, StorageError};
+use rusqlite::{OptionalExtension, params};
+use std::{
+    collections::HashMap,
+    fs::File,
+    num::NonZeroU32,
+    sync::{Arc, Mutex},
+    time::{Duration, SystemTime},
+};
+use tokio::{sync::watch, task::JoinSet, time::Instant};
+
+pub(super) const DEFAULT_INTERVAL: u32 = 3600;
+const MAX_FETCHES: usize = 16;
+
+#[derive(Debug)]
+pub enum Refresh {
+    Added(usize),
+    Failed(FetchError),
+    Skipped(Skip),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Skip {
+    Busy,
+    Gone,
+    Disabled,
+    RetryAt(i64),
+    Missing,
+    Changed,
+    Unsupported,
+    Cancelled,
+}
+
+#[derive(PartialEq)]
+enum Mode {
+    Scheduled,
+    Batch,
+    Explicit,
+}
+
+enum Claim {
+    Ready(Box<Feed>, FetchLock),
+    Skipped(Skip),
+}
+
+struct FetchLock(File);
+
+impl Drop for FetchLock {
+    fn drop(&mut self) {
+        // A concurrently forked child may briefly hold a duplicate descriptor.
+        // Release ownership now instead of waiting for the last close.
+        if let Err(error) = self.0.unlock() {
+            tracing::warn!(%error, "could not unlock feed file");
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Scheduler {
+    db: Storage,
+    source: Arc<dyn Source<Error = FetchError>>,
+    interval: u32,
+    cooldowns: Arc<Mutex<HashMap<i64, Instant>>>,
+    now: Arc<dyn Fn() -> i64 + Send + Sync>,
+}
+
+// JoinSet observes panics after the job has lost its feed ID. Remember
+// which subscription to defer while the job unwinds.
+struct DeferOnPanic<'a> {
+    scheduler: &'a Scheduler,
+    id: i64,
+}
+
+impl Drop for DeferOnPanic<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.scheduler.defer(self.id, "fetch panicked");
+        }
+    }
+}
+
+impl Scheduler {
+    /// Schedules subscriptions with source "feed".
+    pub fn new(db: Storage, source: impl Source<Error = FetchError> + 'static) -> Self {
+        Self {
+            db,
+            source: Arc::new(source),
+            interval: DEFAULT_INTERVAL,
+            cooldowns: Default::default(),
+            now: Arc::new(|| {
+                SystemTime::UNIX_EPOCH
+                    .elapsed()
+                    .unwrap_or_default()
+                    .as_secs() as i64
+            }),
+        }
+    }
+
+    pub fn with_interval(mut self, seconds: NonZeroU32) -> Self {
+        self.interval = seconds.get();
+        self
+    }
+
+    /// Apply a new interval immediately to healthy feeds. Preserve retry deadlines.
+    pub async fn set_interval(
+        &self,
+        id: i64,
+        seconds: Option<NonZeroU32>,
+    ) -> Result<(), StorageError> {
+        let default = self.interval;
+        self.db
+            .write(move |db| {
+                let changed = db.execute(
+                    "UPDATE feeds SET fetch_interval_seconds=?1,
+                next_fetch_at=CASE WHEN last_success_at IS NOT NULL AND error_count=0
+                    AND next_fetch_at IS NOT NULL THEN last_success_at + coalesce(?1, ?2)
+                    ELSE next_fetch_at END WHERE id=?3",
+                    (seconds.map(NonZeroU32::get), default, id),
+                )?;
+                if changed == 0 {
+                    return Err(rusqlite::Error::QueryReturnedNoRows);
+                }
+                Ok(())
+            })
+            .await
+    }
+
+    /// Explicit refresh bypasses local backoff and can revive a gone feed.
+    /// Both manual modes honor publisher Retry-After deadlines.
+    pub async fn refresh(&self, id: i64) -> Result<Refresh, StorageError> {
+        self.manual(id, Mode::Explicit).await
+    }
+
+    /// Use for refresh-all. Never probe a gone feed in a batch.
+    pub async fn refresh_in_batch(&self, id: i64) -> Result<Refresh, StorageError> {
+        self.manual(id, Mode::Batch).await
+    }
+
+    async fn manual(&self, id: i64, mode: Mode) -> Result<Refresh, StorageError> {
+        match self.claim(id, mode).await? {
+            Claim::Skipped(reason) => Ok(Refresh::Skipped(reason)),
+            Claim::Ready(feed, lock) => self.fetch(feed, lock, std::future::pending()).await,
+        }
+    }
+
+    /// Stop accepting work, cancel network requests and drain any writes on shutdown.
+    pub async fn run(&self, shutdown: impl Future<Output = ()>) -> Result<(), StorageError> {
+        tokio::pin!(shutdown);
+        let (stop, receiver) = watch::channel(());
+        let mut jobs = JoinSet::new();
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                biased;
+                _ = &mut shutdown => break,
+                Some(done) = jobs.join_next() => log_job_error(done),
+                _ = tick.tick(), if jobs.len() < MAX_FETCHES => {
+                    let scheduler = self.clone();
+                    let stop = stop.clone();
+                    jobs.spawn(async move { scheduler.tick(&stop).await });
+                }
+            }
+        }
+        drop(receiver);
+        while let Some(done) = jobs.join_next().await {
+            log_job_error(done);
+        }
+        Ok(())
+    }
+
+    // One start per tick even after sleep. Look past busy feeds in the due index.
+    async fn tick(&self, stop: &watch::Sender<()>) -> Result<(), StorageError> {
+        let now = (self.now)();
+        self.cooldowns
+            .lock()
+            .unwrap()
+            .retain(|_, until| *until > Instant::now());
+        // Page by the due index so even a whole page of locked or broken
+        // subscriptions cannot hide the rest. Never hold a reader over HTTP.
+        let mut cursor = (i64::MIN, 0_i64);
+        while !stop.is_closed() {
+            let page = self
+                .db
+                .read(move |db| {
+                    db.prepare(
+                        "SELECT next_fetch_at,id FROM feeds
+                     WHERE (next_fetch_at,id) > (?,?) AND next_fetch_at <= ? AND source='feed'
+                     ORDER BY next_fetch_at,id LIMIT 64",
+                    )?
+                    .query_map((cursor.0, cursor.1, now), |row| {
+                        Ok((row.get(0)?, row.get(1)?))
+                    })?
+                    .collect::<rusqlite::Result<Vec<(i64, i64)>>>()
+                })
+                .await?;
+            let Some(&last) = page.last() else { break };
+            cursor = last;
+            let more = page.len() == 64;
+            for (_, id) in page {
+                if stop.is_closed() {
+                    return Ok(());
+                }
+                if self.cooldowns.lock().unwrap().contains_key(&id) {
+                    continue;
+                }
+                let _guard = DeferOnPanic {
+                    scheduler: self,
+                    id,
+                };
+                match self.claim(id, Mode::Scheduled).await {
+                    Ok(Claim::Skipped(_)) => continue,
+                    Err(error) => self.defer(id, error),
+                    Ok(Claim::Ready(feed, lock)) => {
+                        // Once HTTP starts, even a discarded response or failed
+                        // commit consumes this tick's one network request.
+                        if let Err(error) = self.fetch(feed, lock, stop.closed()).await {
+                            self.defer(id, error);
+                        }
+                        return Ok(());
+                    }
+                }
+            }
+            if !more {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn defer(&self, id: i64, error: impl std::fmt::Display) {
+        tracing::error!(id, %error, "deferring feed refresh");
+        self.cooldowns
+            .lock()
+            .unwrap()
+            .insert(id, Instant::now() + Duration::from_secs(60));
+    }
+
+    async fn claim(&self, id: i64, mode: Mode) -> Result<Claim, StorageError> {
+        // No lease timeout can safely cover a suspended process. The OS releases
+        // this lock on crash. Never unlink a lock file while others can open it.
+        let path = self.db.data_dir.join(format!("fetch-{id}.lock"));
+        let lock = tokio::task::spawn_blocking(move || {
+            let file = File::options()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(path)?;
+            match file.try_lock() {
+                Ok(()) => Ok(Some(FetchLock(file))),
+                Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+                Err(std::fs::TryLockError::Error(e)) => Err(e),
+            }
+        })
+        .await??;
+        let Some(lock) = lock else {
+            return Ok(Claim::Skipped(Skip::Busy));
+        };
+        let Some(current) = self
+            .db
+            .read(move |db| {
+                db.query_row("SELECT * FROM feeds WHERE id=?", [id], feed)
+                    .optional()
+            })
+            .await?
+        else {
+            return Ok(Claim::Skipped(Skip::Missing));
+        };
+        if current.config.source != "feed" {
+            return Ok(Claim::Skipped(Skip::Unsupported));
+        }
+        if current.gone_at.is_some() {
+            if mode != Mode::Explicit {
+                return Ok(Claim::Skipped(Skip::Gone));
+            }
+        } else if current.next_fetch_at.is_none() {
+            return Ok(Claim::Skipped(Skip::Disabled));
+        }
+        let deadline = if mode == Mode::Scheduled {
+            current.next_fetch_at
+        } else {
+            current.retry_after_until
+        };
+        if let Some(due) = deadline.filter(|&due| due > (self.now)()) {
+            return Ok(Claim::Skipped(Skip::RetryAt(due)));
+        }
+        Ok(Claim::Ready(Box::new(current), lock))
+    }
+
+    async fn fetch(
+        &self,
+        current: Box<Feed>,
+        lock: FetchLock,
+        stop: impl Future<Output = ()>,
+    ) -> Result<Refresh, StorageError> {
+        let id = current.id;
+        let result = tokio::select! {
+            biased;
+            _ = stop => return Ok(Refresh::Skipped(Skip::Cancelled)),
+            result = self.source.fetch(&current.config,&current.state) => result,
+        };
+        let now = (self.now)();
+        let interval = self.interval;
+        self.db
+            .write(move |db| {
+                // Keep ownership through commit even if the async caller is dropped.
+                let _lock = lock;
+                let tx = db.transaction()?;
+                let latest = tx
+                    .query_row("SELECT * FROM feeds WHERE id=?", [id], feed)
+                    .optional()?;
+                let Some(latest) = latest.filter(|f| unchanged(&current, f)) else {
+                    return Ok(Refresh::Skipped(Skip::Changed));
+                };
+                let outcome = match result {
+                    Ok(result) => Refresh::Added(store_success(&tx, id, result, now, interval)?),
+                    Err(error) => {
+                        let count = latest.error_count.saturating_add(1);
+                        let gone = if matches!(error, FetchError::Gone(_)) {
+                            Some(now)
+                        } else {
+                            latest.gone_at
+                        };
+                        let until = retry_after_until(now, &error);
+                        let next = gone
+                            .is_none()
+                            .then(|| backoff(now, count).max(until.unwrap_or(now)));
+                        tx.execute(
+                            "UPDATE feeds SET error_count=?, last_error=?, next_fetch_at=?,
+                         gone_at=?, retry_after_until=? WHERE id=?",
+                            params![count, error.to_string(), next, gone, until, id],
+                        )?;
+                        Refresh::Failed(error)
+                    }
+                };
+                tx.commit()?;
+                Ok(outcome)
+            })
+            .await
+    }
+}
+
+fn unchanged(before: &Feed, after: &Feed) -> bool {
+    before.config == after.config
+        && before.state == after.state
+        && before.last_success_at == after.last_success_at
+        && before.error_count == after.error_count
+        && before.gone_at == after.gone_at
+        && before.retry_after_until == after.retry_after_until
+        && (before.next_fetch_at == after.next_fetch_at
+            || before.fetch_interval_seconds != after.fetch_interval_seconds)
+}
+
+fn log_job_error(done: Result<Result<(), StorageError>, tokio::task::JoinError>) {
+    if let Err(error) = done.map_err(StorageError::from).and_then(|result| result) {
+        tracing::error!(%error, "scheduler job failed");
+    }
+}
+
+fn retry_after_until(now: i64, error: &FetchError) -> Option<i64> {
+    let FetchError::RateLimited {
+        retry_after: Some(delay),
+        ..
+    } = error
+    else {
+        return None;
+    };
+    // Integer timestamps truncate receipt time. Round conservatively, but
+    // never let a malformed publisher deadline suppress a feed indefinitely.
+    const WEEK: u64 = 7 * 86400;
+    let seconds = delay
+        .as_secs()
+        .saturating_add(1 + u64::from(delay.subsec_nanos() != 0));
+    Some(now.saturating_add(seconds.min(WEEK) as i64))
+}
+
+fn backoff(now: i64, count: i64) -> i64 {
+    let ceiling = (120_i64 << count.saturating_sub(1).clamp(0, 10)).min(24 * 3600);
+    now.saturating_add(fastrand::i64(ceiling / 2..=ceiling))
+}
+
+#[cfg(test)]
+mod tests;

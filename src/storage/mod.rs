@@ -18,6 +18,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/001_init.sql"),
     include_str!("../../migrations/002_feeds.sql"),
     include_str!("../../migrations/003_entry_matching.sql"),
+    include_str!("../../migrations/004_scheduler.sql"),
 ];
 const TEMP_PREFIX: &str = ".fft-backup-";
 const KEEP_BACKUPS: usize = 3;
@@ -59,6 +60,7 @@ type SharedConnection = Arc<Mutex<Connection>>;
 /// Open once per process and clone to share the connections across tasks.
 #[derive(Clone)]
 pub struct Storage {
+    pub(crate) data_dir: PathBuf,
     // Drop readers first so the last connection can checkpoint the WAL.
     readers: [SharedConnection; 2],
     writer: SharedConnection,
@@ -108,6 +110,7 @@ impl Storage {
         }
         writer.pragma_update(None, "foreign_keys", true)?;
         Ok(Self {
+            data_dir: dir.canonicalize()?,
             writer: Arc::new(Mutex::new(writer)),
             readers: [Arc::new(Mutex::new(first)), Arc::new(Mutex::new(reader()?))],
         })

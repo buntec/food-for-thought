@@ -22,6 +22,7 @@ Every food-for-thought epic holds a copy of this file. Epic E26 commits it to th
 - SQLite through `rusqlite` with bundled SQLite (includes FTS5). No database abstraction layer.
 - One dedicated writer and a small pool of readers behind an async wrapper.
 - WAL mode and a busy timeout, so the CLI and server can share the file. It must be on a local disk.
+- Scheduled and manual refreshes use the same per-feed OS file lock in the data directory. Hold it from the final eligibility check through commit. A process exit releases ownership even after a crash. Leave lock files in place so all processes lock the same file.
 - Embedded migrations run at startup, after an automatic backup.
 - Rough schema:
   - `feeds`: URL, source type, plugin config (JSON), folder, ETag/Last-Modified, `next_fetch_at`, error state
