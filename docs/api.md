@@ -2,7 +2,7 @@
 
 All routes below are relative to `/api`. The [listener rules](architecture.md#access) apply.
 Use JSON for requests with bodies. Timestamps are Unix seconds. Render metadata as text
-and validate link schemes before navigation. No route serves article bodies yet.
+and validate link schemes before navigation.
 
 The wire types live in [api.generated.ts](../frontend/src/api.generated.ts).
 After changing the Rust structs, run `just api-types` and commit the result.
@@ -46,6 +46,23 @@ other attempts continue. The request stays open until the batch finishes.
 Disconnecting may cancel outstanding attempts.
 
 ## Reading
+
+GET /entries/{id} returns EntryDetail with `entry` metadata and `content_html`.
+Only insert that field as an HTML fragment in a normal HTML article container.
+Keep metadata in text nodes. A missing body is null and a fully stripped body
+can be empty. Missing or deleted entries return 404. Reading leaves state unchanged.
+
+The server parses the stored original on every detail request. It rebuilds article
+markup including figures, code, lists and tables. Links and images use HTTP(S)
+without credentials and resolve against the first usable entry, site or feed URL.
+Entry URLs in lists and details follow the same scheme and credential checks.
+Links open with `target="_blank"` and `rel="noopener noreferrer"`.
+Only images embed. The browser loads them directly with lazy loading and no
+referrer. Hidden or tiny images are filtered heuristically. Other images can
+still track readers. Use ordinary links for video and audio. Frames, players,
+scripts, forms, publisher styling and responsive image sources are stripped.
+To bound expansion from repeated relative URLs, serialization stops at a token
+boundary once the fragment reaches 16 MiB. The original stays in storage.
 
 GET /entries takes EntryQuery parameters. Combine feed_id, folder_id, unread and
 starred by intersection. Omit either boolean to accept both states, or send true

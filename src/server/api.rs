@@ -17,6 +17,7 @@ use futures_util::{StreamExt, stream};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
+mod article;
 mod entries;
 #[cfg(test)]
 mod tests;
@@ -31,6 +32,7 @@ pub(super) fn routes() -> Router {
         .route("/folders/{id}", put(rename).delete(delete_folder))
         .route("/folders/{id}/refresh", post(refresh_folder))
         .route("/entries", get(entries::list))
+        .route("/entries/{id}", get(article::detail))
         .route("/entries/state", patch(entries::update))
         .route("/entries/mark-read", post(entries::mark_read))
         .fallback(|| async { Code::NotFound })

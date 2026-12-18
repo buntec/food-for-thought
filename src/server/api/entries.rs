@@ -20,7 +20,7 @@ pub(super) struct Entry {
     id: i64,
     feed_id: i64,
     title: Option<String>,
-    url: Option<String>,
+    pub(super) url: Option<String>,
     author: Option<String>,
     published_at: Option<i64>,
     updated_at: Option<i64>,
@@ -104,20 +104,7 @@ pub(super) async fn list(Extension(db): Db, Query(q): Query<EntryQuery>) -> Repl
             let (sql, args) = page_sql(&q, snapshot, limit);
             let mut entries = tx
                 .prepare(&sql)?
-                .query_map(params_from_iter(args), |r| {
-                    Ok(Entry {
-                        id: r.get(0)?,
-                        feed_id: r.get(1)?,
-                        title: r.get(2)?,
-                        url: r.get(3)?,
-                        author: r.get(4)?,
-                        published_at: r.get(5)?,
-                        updated_at: r.get(6)?,
-                        fetched_at: r.get(7)?,
-                        read: r.get(8)?,
-                        starred: r.get(9)?,
-                    })
-                })?
+                .query_map(params_from_iter(args), entry)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             let next_before = if entries.len() > usize::from(limit) {
                 entries.pop();
@@ -282,4 +269,22 @@ async fn reader_plans() {
     let start = Instant::now();
     assert_eq!(folders(Extension(db)).await.unwrap().0.len(), 30);
     eprintln!("folders {:?}", start.elapsed());
+}
+
+pub(super) fn entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
+    Ok(Entry {
+        id: r.get(0)?,
+        feed_id: r.get(1)?,
+        title: r.get(2)?,
+        url: r
+            .get::<_, Option<String>>(3)?
+            .and_then(|s| article::web_url(&s, None))
+            .map(Into::into),
+        author: r.get(4)?,
+        published_at: r.get(5)?,
+        updated_at: r.get(6)?,
+        fetched_at: r.get(7)?,
+        read: r.get(8)?,
+        starred: r.get(9)?,
+    })
 }

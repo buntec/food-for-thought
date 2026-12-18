@@ -13,6 +13,7 @@ export type RefreshResult = { feed_id: number, added: number, error: ApiError | 
 export type EntryQuery = { unread?: boolean, starred?: boolean, feed_id?: number, folder_id?: number, before?: number, snapshot?: number, limit?: number, };
 export type Entry = { id: number, feed_id: number, title: string | null, url: string | null, author: string | null, published_at: number | null, updated_at: number | null, fetched_at: number, read: boolean, starred: boolean, };
 export type EntryPage = { entries: Array<Entry>, snapshot: number, next_before: number | null, };
+export type EntryDetail = { entry: Entry, content_html: string | null, };
 export type StateChange = { ids: Array<number>, read?: boolean, starred?: boolean, };
 export type Updated = { updated: number, };
 export type MarkRead = { snapshot: number, feed_id?: number, folder_id?: number, starred?: boolean, };
