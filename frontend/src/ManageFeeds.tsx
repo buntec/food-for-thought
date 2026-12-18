@@ -261,7 +261,7 @@ export function FeedMenu({ feed, manage, refresh }: { feed: Feed, manage: Manage
       icon: <Icon icon="moreHorizontal" />, isLoading: refresh.has(feed),
     }}
     items={[
-      { label: 'Refresh', isDisabled: refresh.isPending, onClick: () => refresh.start([feed]) },
+      { label: 'Refresh', isDisabled: refresh.isPending, onClick: () => refresh.one(feed) },
       { label: 'Edit…', onClick: () => manage({ action: 'edit', feed }) },
       // A plugin's address is part of its options.
       ...(feed.source === 'feed' ? [{ label: 'Change address…', onClick: () => manage({ action: 'url', feed }) }] : []),
@@ -290,7 +290,7 @@ export function Trouble({ feed, manage, refresh, isNamed = false }: {
     </Banner>
     <HStack gap={2} padding={2} wrap="wrap">
       <Button size="sm" variant="secondary" label="Retry" isLoading={refresh.has(feed)}
-        isDisabled={refresh.isPending && !refresh.has(feed)} onClick={() => refresh.start([feed])} />
+        isDisabled={refresh.isPending && !refresh.has(feed)} onClick={() => refresh.one(feed)} />
       {feed.source === 'feed' && <Button size="sm" variant="secondary" label="Change address"
         onClick={() => manage({ action: 'url', feed })} />}
       <Button size="sm" variant="ghost" label="Remove feed" onClick={() => manage({ action: 'remove', feed })} />
@@ -305,7 +305,7 @@ export function RefreshStatus({ refresh, onShow }: { refresh: Refresh, onShow: (
     {refresh.summary && <>
       <Text size="sm">{refresh.summary}</Text>
       <HStack gap={2}>
-        {refresh.added > 0 && <Button size="sm" variant="secondary" label="Show" onClick={onShow} />}
+        {refresh.updated.length > 0 && <Button size="sm" variant="secondary" label="Show" onClick={onShow} />}
         <Button size="sm" variant="ghost" label="Dismiss" onClick={refresh.dismiss} />
       </HStack>
     </>}

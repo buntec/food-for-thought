@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient, type QueryClient, type QueryFilters } from '@tanstack/react-query'
 import type { ApiError, Feed, Problem, RefreshResult } from './api.generated'
 import { RequestError, send } from './reading'
 
@@ -54,6 +54,7 @@ export function advice(error: ApiError): Advice {
     case 'not_feed': return { title: 'No feed found', help: problems.not_feed.help }
     case 'conflict': return { title: 'You already follow this feed', help: 'Remove this subscription if you no longer need both.' }
     case 'not_found': return { title: 'This no longer exists', help: 'It may have been removed elsewhere. Reload the page.' }
+    case 'rate_limited': return problems.rate_limited
     case 'busy': return { title: 'This feed is already being refreshed', help: 'Try again in a moment.' }
     default: return { title: 'fft couldn’t do that', help: 'Try again. If it keeps failing, check the fft log.' }
   }
@@ -67,42 +68,58 @@ export function explain(error: Error): Advice {
 }
 
 /** Reload what a change to subscriptions can affect. Resolves once the sidebar is current. */
-export function reload(client: QueryClient, content: boolean) {
+export async function reload(client: QueryClient, content: boolean) {
   if (content) {
-    void client.invalidateQueries({ queryKey: ['entries'] })
-    void client.invalidateQueries({ queryKey: ['entry'] })
+    void refetch(client, { queryKey: ['entries'] })
+    void refetch(client, { queryKey: ['entry'] })
   }
-  return Promise.all([
-    client.invalidateQueries({ queryKey: ['feeds'] }),
-    client.invalidateQueries({ queryKey: ['folders'] }),
-  ])
+  await Promise.all([refetch(client, { queryKey: ['feeds'] }), refetch(client, { queryKey: ['folders'] })])
+}
+
+// Invalidating reuses a first load that is still in flight, which may have
+// read the library before the change. Cancel it so that a new one starts.
+async function refetch(client: QueryClient, filters: QueryFilters) {
+  await client.cancelQueries(filters)
+  await client.invalidateQueries(filters)
 }
 
 // Refreshing from here instead of in one batch request gives exact progress.
 // Browsers allow about six connections per server, which reading also needs.
 const JOBS = 3
-// Nothing went wrong with these, as in `fft refresh`.
-const skipped = ['busy', 'changed', 'disabled', 'gone', 'not_found']
+// Nothing went wrong with feeds skipped for these reasons, as in `fft refresh`.
+const skips = ['busy', 'changed', 'disabled', 'gone', 'not_found']
+
+// A failed fetch always has a problem. Codes alone can't tell a feed that
+// just turned out to be gone from one skipped because it was already.
+function isFailure({ error, retry_at }: RefreshResult) {
+  return !!error && (!!error.problem || (retry_at === null && !skips.includes(error.code)))
+}
 
 export function useRefresh() {
   const client = useQueryClient()
   const [done, setDone] = useState(0)
-  const { mutate, reset, isPending, variables, data, error } = useMutation({
-    mutationFn: async (feeds: Feed[]) => {
+  const { mutate, reset, isPending, variables, data } = useMutation({
+    mutationFn: async ({ feeds, batch }: { feeds: Feed[], batch: boolean }) => {
       const queue = [...feeds]
+      const updated: number[] = []
       let added = 0
       let failed = 0
+      let stopped: Error | undefined
       let last: RefreshResult | undefined
       async function work() {
         for (let feed = queue.shift(); feed; feed = queue.shift()) {
           try {
-            last = await send<RefreshResult>('POST', `feeds/${feed.id}/refresh`)
-            added += last.added
-            if (last.error && last.retry_at === null && !skipped.includes(last.error.code)) failed++
+            const result = await send<RefreshResult>('POST', `feeds/${feed.id}/refresh${batch ? '?batch=true' : ''}`)
+            last = result
+            added += result.added
+            if (result.added) updated.push(feed.id)
+            if (isFailure(result)) failed++
           } catch (error) {
             if (!(error instanceof RequestError) || error.status === 401) {
+              // Start no more, but let the others finish and count them.
               queue.length = 0
-              throw error
+              if (!(stopped instanceof RequestError)) stopped = error as Error
+              return
             }
             if (error.status !== 404) failed++
           }
@@ -110,12 +127,14 @@ export function useRefresh() {
         }
       }
       await Promise.all(Array.from({ length: JOBS }, work))
-      return { added, failed, last }
+      // Only an expired session gets here as a RequestError. Session handles it.
+      if (stopped instanceof RequestError) throw stopped
+      return { added, failed, last, updated, stopped }
     },
     onMutate: () => setDone(0),
     onSettled: () => {
       // Fill empty lists. Others offer their new articles instead of moving.
-      void client.invalidateQueries({
+      void refetch(client, {
         queryKey: ['entries'],
         predicate: query => !(query.state.data as { pages: { entries: unknown[] }[] } | undefined)
           ?.pages.some(page => page.entries.length),
@@ -125,22 +144,27 @@ export function useRefresh() {
   })
 
   let summary: string | null = null
-  if (error) summary = explain(error).title + '. ' + explain(error).help
-  else if (data && variables) {
-    const { added, failed, last } = data
-    const single = variables.length === 1
-    if (single && last?.retry_at) summary = `The site asked fft to wait until ${time(last.retry_at)}.`
+  if (data && variables) {
+    const { added, failed, last, stopped } = data
+    const single = variables.feeds.length === 1
+    if (stopped) {
+      const { title, help } = explain(stopped)
+      summary = `${title}. ${help}`
+      if (added) summary = `${plural(added, 'new article')}, but not all feeds were refreshed. ${summary}`
+    } else if (single && last?.retry_at) summary = `The site asked fft to wait until ${time(last.retry_at)}.`
     else if (single && last?.error?.code === 'busy') summary = advice(last.error).title + '.'
-    else if (single && failed) summary = `Couldn’t refresh ${name(variables[0])}.`
+    else if (single && failed) summary = `Couldn’t refresh ${name(variables.feeds[0])}.`
     else {
       summary = (added ? plural(added, 'new article') : 'No new articles') + '.'
       if (failed) summary += ` ${plural(failed, 'feed')} couldn’t be refreshed.`
     }
   }
   return {
-    start: (feeds: Feed[]) => { if (!isPending) mutate(feeds) },
-    isPending, done, total: variables?.length ?? 0,
-    has: (feed: Feed) => isPending && !!variables?.some(f => f.id === feed.id),
-    summary: isPending ? null : summary, added: data?.added ?? 0, dismiss: reset,
+    /** Retry one feed the user named, even if it's gone. */
+    one: (feed: Feed) => { if (!isPending) mutate({ feeds: [feed], batch: false }) },
+    all: (feeds: Feed[]) => { if (!isPending) mutate({ feeds, batch: true }) },
+    isPending, done, total: variables?.feeds.length ?? 0,
+    has: (feed: Feed) => isPending && !!variables?.feeds.some(f => f.id === feed.id),
+    summary: isPending ? null : summary, updated: data?.updated ?? [], dismiss: reset,
   }
 }

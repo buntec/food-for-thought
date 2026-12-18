@@ -125,10 +125,16 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
   const current = feeds.find(feed => feed.id === constraints.feed_id)
   const isEmpty = !!subscriptions.data && !feeds.length
   function showNew() {
+    const { updated } = refresh
     refresh.dismiss()
     setGeneration(generation + 1)
     void client.resetQueries({ queryKey: ['entries'] })
-    if (problems) location.hash = 'library/unread'
+    // Stay if the current list has all the new articles.
+    const inScope = updated.every(id => feeds.some(feed => feed.id === id
+      && (!constraints.feed_id || feed.id === scopeId) && (!constraints.folder_id || feed.folder_id === scopeId)))
+    if (problems || filter === 'starred' || !inScope) {
+      location.assign('#' + (updated.length === 1 ? 'feed-' + updated[0] : 'library') + '/unread')
+    }
   }
   const first = pages.data?.pages[0]
   const status = pages.isError
@@ -150,8 +156,7 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
         <HStack gap={2} wrap="wrap">
           <Button size="sm" variant="primary" label="Add feed" onClick={() => setManaging({ action: 'add' })} />
           <Button size="sm" variant="secondary" label="Refresh all" isDisabled={!subscriptions.data || refresh.isPending}
-            // Only an explicit retry asks for a feed that its publisher removed.
-            onClick={() => refresh.start(feeds.filter(feed => !feed.gone_at))} />
+            onClick={() => refresh.all(feeds)} />
         </HStack>
         <RefreshStatus refresh={refresh} onShow={showNew} />
       </VStack>}
@@ -171,7 +176,7 @@ export function App({ mode, cycle }: { mode: string, cycle: () => void }) {
           </>}
     </SideNav>}>
     <ManageDialogs managing={managing} folders={folders.data ?? []} onClose={() => setManaging(null)} onAdded={setNotice}
-      onFixed={() => { if (!refresh.isPending && !refresh.added) refresh.dismiss() }}
+      onFixed={() => { if (!refresh.isPending && !refresh.updated.length) refresh.dismiss() }}
       onRemoved={feed => { if (constraints.feed_id === feed.id) location.hash = 'library/unread' }} />
     {isEmpty ? <Welcome folders={folders.data ?? []} onAdded={setNotice} />
       : problems ? <Layout height="fill"

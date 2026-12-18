@@ -22,7 +22,7 @@ async function open(page: Page, feeds: Feed[], handlers: Record<string, Handler>
     const request = route.request()
     const { pathname, searchParams } = new URL(request.url())
     const key = request.method() + ' ' + pathname.slice(5)
-    if (request.method() !== 'GET') library.requests.push([key, request.postDataJSON()])
+    if (request.method() !== 'GET') library.requests.push([key + (searchParams.get('batch') ? ' batch' : ''), request.postDataJSON()])
     const handler = handlers[key]
     if (handler) {
       const json = await handler(request.postDataJSON() as never, route)
@@ -235,7 +235,7 @@ test('explains a failing feed and lets the user retry, fix or remove it', async 
 
 test('refreshes all feeds with progress and offers new articles', async ({ page }) => {
   const feeds = Array.from({ length: 5 }, (_, i): Feed => ({ ...journal, id: i + 1, title: 'Feed ' + (i + 1) }))
-  feeds[4] = { ...feeds[4], gone_at: 1 }
+  feeds[4] = { ...feeds[4], gone_at: 1, last_error: 'feed gone: 410 Gone', problem: 'gone' }
   let release!: () => void
   const gate = new Promise<void>(resolve => { release = resolve })
   let active = 0
@@ -252,10 +252,11 @@ test('refreshes all feeds with progress and offers new articles', async ({ page 
   const { library, stories } = await open(page, feeds, {
     ...refresh(1, { added: 2 }), ...refresh(2, { error: error('fetch_failed', 'timed_out') }),
     ...refresh(3, { error: error('rate_limited'), retry_at: 4000000000 }), ...refresh(4, {}, true),
+    ...refresh(5, { error: error('gone') }),
   })
   await expect(page.getByText('Feed 1 story 10')).toBeVisible()
   await button(page, 'Refresh all').click()
-  await expect(page.getByText('3 of 4')).toBeVisible()
+  await expect(page.getByText('4 of 5')).toBeVisible()
   await expect(button(page, 'Refresh all')).toBeDisabled()
   release()
   await expect(page.getByText('2 new articles. 1 feed couldn’t be refreshed.')).toBeVisible()
@@ -263,7 +264,9 @@ test('refreshes all feeds with progress and offers new articles', async ({ page 
   await expect(page.getByText('Feed 1 story 11')).toHaveCount(0)
   await button(page, 'Show').click()
   await expect(page.getByText('Feed 1 story 11')).toBeVisible()
-  expect(library.requests).toHaveLength(4)
+  expect(library.requests).toHaveLength(5)
+  // The server decides under its lock which feeds to leave alone.
+  expect(library.requests.every(([key]) => key.endsWith(' batch'))).toBe(true)
   expect(most).toBeLessThanOrEqual(3)
 })
 
@@ -275,4 +278,93 @@ test('refreshes one feed and respects its publisher’s deadline', async ({ page
   await expect(page.getByText(/The site asked fft to wait until/)).toBeVisible()
   await button(page, 'Dismiss').click()
   await expect(page.getByText(/The site asked fft to wait until/)).toHaveCount(0)
+})
+
+test('counts a feed that turns out to be gone as a failure, alone and with others', async ({ page }) => {
+  const other = { ...journal, id: 2, title: 'Other' }
+  const { library } = await open(page, [journal, other], {
+    'POST feeds/1/refresh': () => ({ feed_id: 1, added: 0, error: error('gone', 'gone'), retry_at: null }),
+    'POST feeds/2/refresh': () => ({ feed_id: 2, added: 0, error: null, retry_at: null }),
+  })
+  await act(page, 'Journal', 'Refresh')
+  await expect(page.getByText('Couldn’t refresh Journal.')).toBeVisible()
+  await button(page, 'Refresh all').click()
+  await expect(page.getByText('No new articles. 1 feed couldn’t be refreshed.')).toBeVisible()
+  expect(library.requests[0][0]).toBe('POST feeds/1/refresh')
+})
+
+test('Show opens a list that has the new articles', async ({ page }) => {
+  const other = { ...journal, id: 2, title: 'Other' }
+  const { stories } = await open(page, [journal, other], Object.fromEntries([1, 2].map(id =>
+    [`POST feeds/${id}/refresh`, () => {
+      stories.set(id, stories.get(id)! + 1)
+      return { feed_id: id, added: 1, error: null, retry_at: null }
+    }])), '/#feed-1/all')
+  await act(page, 'Other', 'Refresh')
+  await button(page, 'Show').click()
+  await expect(page).toHaveURL(/#feed-2\/unread$/)
+  await expect(page.getByText('Other story 21')).toBeVisible()
+  await button(page, 'Starred').click()
+  await act(page, 'Other', 'Refresh')
+  await button(page, 'Show').click()
+  await expect(page).toHaveURL(/#feed-2\/unread$/)
+  await button(page, 'Refresh all').click()
+  await button(page, 'Show').click()
+  await expect(page).toHaveURL(/#library\/unread$/)
+  await expect(page.getByText('Journal story 11')).toBeVisible()
+  await button(page, 'All').click()
+  await act(page, 'Journal', 'Refresh')
+  await button(page, 'Show').click()
+  await expect(page.getByText('Journal story 12')).toBeVisible()
+  await expect(page).toHaveURL(/#library\/all$/)
+})
+
+test('a list requested before a change cannot undo it', async ({ page }) => {
+  const delayed: Route[] = []
+  const { library } = await open(page, [], {
+    'POST feeds': () => {
+      library.feeds = [{ ...journal, id: 3 }]
+      return { kind: 'subscribed', id: 3, created: true }
+    },
+  }, '/#library/all')
+  await expect(page.getByRole('heading', { name: 'Add your first feed' })).toBeVisible()
+  library.feeds = [{ ...journal, id: 1, title: 'Old' }]
+  let hold = true
+  await page.route(/\/api\/(feeds|entries\?.*)$/, async route => {
+    if (!hold || route.request().method() !== 'GET') return route.fallback()
+    delayed.push(route)
+  })
+  await page.reload()
+  await expect.poll(() => delayed.some(route => route.request().url().endsWith('/feeds'))).toBe(true)
+  await button(page, 'Add feed').click()
+  await address(page).fill('journal.test')
+  hold = false
+  await address(page).press('Enter')
+  await expect(page).toHaveURL(/#feed-3\/unread$/)
+  // The abandoned requests answer last, with the library as it was.
+  for (const route of delayed) await route.fulfill({ json: [] }).catch(() => {})
+  await expect(page.getByRole('link', { name: 'Journal 1', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Add your first feed' })).toHaveCount(0)
+})
+
+test('a lost connection waits for running refreshes and keeps their results', async ({ page }) => {
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const feeds = [1, 2, 3, 4, 5].map(id => ({ ...journal, id, title: 'Feed ' + id }))
+  const ok = (id: number, added: number) => ({ feed_id: id, added, error: null, retry_at: null })
+  const { library } = await open(page, feeds, {
+    'POST feeds/1/refresh': async () => { await gate; return ok(1, 2) },
+    'POST feeds/2/refresh': async () => { await gate; return ok(2, 0) },
+  })
+  await page.route('**/feeds/3/refresh*', route => route.abort())
+  const lost = page.waitForEvent('requestfailed')
+  await button(page, 'Refresh all').click()
+  await lost
+  await expect(button(page, 'Refresh all')).toBeDisabled()
+  await expect(page.getByText('0 of 5')).toBeVisible()
+  release()
+  await expect(page.getByText(/^2 new articles, but not all feeds were refreshed\. Couldn’t reach fft/)).toBeVisible()
+  await expect(button(page, 'Show')).toBeVisible()
+  // Feeds 4 and 5 never started.
+  expect(library.requests).toHaveLength(2)
 })
