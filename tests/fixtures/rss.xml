@@ -1,7 +1,7 @@
-<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+<rss xmlns:dc="http://purl.org/dc/elements/1.1/" version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">
 <channel><title><![CDATA[<b>News</b> &amp; views]]></title><link>/</link>
-<item><guid isPermaLink="false">publisher-id</guid><link>story</link>
+<item><author>jane@example.com (Jane)</author><dc:creator>Jane</dc:creator><guid isPermaLink="false">publisher-id</guid><link>story</link>
 <title><![CDATA[A <i>fine</i> day]]></title><pubDate>bad date</pubDate>
 <description>summary</description><content:encoded><![CDATA[<b onclick="run()">body</b>]]></content:encoded></item>
-<item><title>Second</title><description>fallback</description></item>
+<item><pubDate>Thu, 01 Jan 1970 00:01:00 GMT</pubDate><title>Second</title><description>fallback</description></item>
 </channel></rss>

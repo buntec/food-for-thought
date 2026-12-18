@@ -12,6 +12,7 @@ name = "fft_core"
 axum = "0.8"
 clap = { version = "4", features = ["derive", "env"] }
 dirs = "7"
+ego-tree = "0.11"
 encoding_rs = "0.8"
 feed-rs = "2"
 httpdate = "1"

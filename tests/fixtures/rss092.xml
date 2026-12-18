@@ -1,0 +1,6 @@
+<rss version="0.92"><channel><title>Old news</title>
+ <item><author>editor@example.org</author><guid>https://example.org/read</guid>
+ <title><![CDATA[One<br>Two <script>bad()</script><style>hidden</style>
+ <div>Three</div>Four]]></title></item>
+ <item><guid>relative-id</guid><title>Another story</title></item>
+</channel></rss>

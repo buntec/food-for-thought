@@ -606,6 +606,7 @@ dependencies = [
  "axum",
  "clap",
  "dirs",
+ "ego-tree",
  "encoding_rs",
  "feed-rs",
  "flate2",
