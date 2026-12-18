@@ -130,7 +130,9 @@ async fn failures_survive_restart_and_success_resets_backoff() {
     let (mut s, mut requests) = scheduler(Storage::open(dir.path()).await.unwrap());
     s.set_interval(id, NonZeroU32::new(5)).await.unwrap();
     tick(&mut s, now + 90000, None, &mut requests).await;
-    assert!(matches!(s.refresh(id).await.unwrap(), Refresh::Skipped));
+    assert!(
+        matches!(s.refresh(id).await.unwrap(), Refresh::Skipped(Skip::RetryAt(t)) if t == now+90001)
+    );
     now += 90001;
     tick(&mut s, now, Some(Ok(FetchResult::default())), &mut requests).await;
     let f = db.feed(id).await.unwrap();
@@ -156,22 +158,37 @@ async fn failures_survive_restart_and_success_resets_backoff() {
         (f.gone_at, f.next_fetch_at, f.last_success_at),
         (Some(now + 5), None, Some(now))
     );
-    assert!(matches!(s.refresh(id).await.unwrap(), Refresh::Skipped));
+    assert!(matches!(
+        s.refresh_in_batch(id).await.unwrap(),
+        Refresh::Skipped(Skip::Gone)
+    ));
+    for error in [FetchError::Gone(StatusCode::GONE), FetchError::NotFeed] {
+        assert!(matches!(
+            manual(&s, id, &mut requests, Err(error)).await,
+            Refresh::Failed(_)
+        ));
+        assert_eq!(db.feed(id).await.unwrap().next_fetch_at, None);
+    }
+    assert!(matches!(
+        manual(&s, id, &mut requests, Ok(FetchResult::default())).await,
+        Refresh::Added(0)
+    ));
+    let f = db.feed(id).await.unwrap();
+    assert_eq!((f.gone_at, f.next_fetch_at), (None, Some(now + 100005)));
 }
 
 #[test]
 fn bounded_retry() {
-    assert!((43200..=86400).contains(&retry_at(0, i64::MAX, &FetchError::NotFeed).unwrap()));
+    assert!((43200..=86400).contains(&backoff(0, i64::MAX)));
     assert_eq!(
-        retry_at(
+        retry_after_until(
             100,
-            1,
             &FetchError::RateLimited {
                 status: StatusCode::SERVICE_UNAVAILABLE,
                 retry_after: Some(Duration::MAX)
             }
         ),
-        Some(i64::MAX)
+        Some(100 + 7 * 86400)
     );
 }
 
@@ -183,7 +200,10 @@ async fn exclusive_until_shutdown_then_immediately_fetchable() {
         let id = db.feeds().await.unwrap()[0].id;
         // Drop the receiver so any unexpected request fails immediately.
         let (cli, _) = scheduler(db);
-        assert!(matches!(cli.refresh(id).await.unwrap(), Refresh::Skipped));
+        assert!(matches!(
+            cli.refresh(id).await.unwrap(),
+            Refresh::Skipped(Skip::Busy)
+        ));
         return;
     }
 
@@ -229,5 +249,176 @@ async fn removal_during_manual_refresh_discards_response() {
     let pending = requests.recv().await.unwrap();
     db.remove_feed(id).await.unwrap();
     pending.send(Ok(FetchResult::default())).unwrap();
-    assert!(matches!(job.await.unwrap().unwrap(), Refresh::Skipped));
+    assert!(matches!(
+        job.await.unwrap().unwrap(),
+        Refresh::Skipped(Skip::Changed)
+    ));
+}
+
+async fn manual(
+    s: &Scheduler,
+    id: i64,
+    requests: &mut mpsc::UnboundedReceiver<Reply>,
+    result: Result<FetchResult, FetchError>,
+) -> Refresh {
+    let job = s.refresh(id);
+    tokio::pin!(job);
+    tokio::select! {
+        r=&mut job => panic!("expected fetch, got {r:?}"),
+        reply=requests.recv()=>reply.unwrap().send(result).unwrap(),
+    }
+    job.await.unwrap()
+}
+
+#[tokio::test]
+async fn manual_bypasses_only_local_backoff() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Storage::open(dir.path()).await.unwrap();
+    let (mut s, mut requests) = scheduler(db.clone());
+    assert!(matches!(
+        s.refresh(77).await.unwrap(),
+        Refresh::Skipped(Skip::Missing)
+    ));
+    let id = add(&db, "a").await;
+    let limited = || {
+        Err(FetchError::RateLimited {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            retry_after: Some(Duration::from_secs(10)),
+        })
+    };
+    for result in [Err(FetchError::NotFeed), Ok(FetchResult::default())] {
+        manual(&s, id, &mut requests, limited()).await;
+        let feed = db.feed(id).await.unwrap();
+        let deadline = feed.retry_after_until.unwrap();
+        assert!(deadline < feed.next_fetch_at.unwrap());
+        let outcome = s.refresh_in_batch(id).await.unwrap();
+        assert!(
+            matches!(outcome, Refresh::Skipped(Skip::RetryAt(t)) if t == deadline),
+            "{outcome:?}"
+        );
+        s.now = Arc::new(move || deadline);
+        manual(&s, id, &mut requests, result).await;
+        assert_eq!(db.feed(id).await.unwrap().retry_after_until, None);
+    }
+    assert_eq!(db.feed(id).await.unwrap().error_count, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn run_paces_overdue_feeds_and_limits_concurrency() {
+    use tokio::time::{advance, timeout};
+    let dir = tempfile::tempdir().unwrap();
+    let db = Storage::open(dir.path()).await.unwrap();
+    for i in 0..20 {
+        add(&db, &i.to_string()).await;
+    }
+    let (s, mut requests) = scheduler(db);
+    let (stop, shutdown) = oneshot::channel();
+    let job = tokio::spawn(async move { s.run(async { shutdown.await.unwrap() }).await });
+    let mut pending = Vec::new();
+    let mut start = Instant::now();
+    for i in 0..16 {
+        if i == 3 {
+            advance(Duration::from_secs(3600)).await;
+            start = Instant::now();
+        }
+        let request = timeout(Duration::from_secs(2), requests.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(Instant::now(), start);
+        pending.push(request);
+        start += Duration::from_secs(1);
+    }
+    assert!(
+        timeout(Duration::from_secs(5), requests.recv())
+            .await
+            .is_err()
+    );
+    stop.send(()).unwrap();
+    job.await.unwrap().unwrap();
+    assert!(pending.iter().all(Reply::is_closed));
+}
+
+#[tokio::test]
+async fn writer_timeout_spares_other_work_and_defers_failed_feed() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Storage::open(dir.path()).await.unwrap();
+    let a = add(&db, "a").await;
+    let b = add(&db, "b").await;
+    db.write(|db| db.busy_timeout(Duration::from_millis(30)))
+        .await
+        .unwrap();
+    let (s, mut requests) = scheduler(db.clone());
+    let cooldowns = s.cooldowns.clone();
+    let (stop, shutdown) = oneshot::channel();
+    let job = tokio::spawn(async move { s.run(async { shutdown.await.unwrap() }).await });
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let first = requests.recv().await.unwrap();
+        let second = requests.recv().await.unwrap();
+        let writer = rusqlite::Connection::open(dir.path().join("fft.sqlite3")).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        first.send(Ok(FetchResult::default())).unwrap();
+        while !cooldowns.lock().unwrap().contains_key(&a) {
+            tokio::task::yield_now().await;
+        }
+        writer.execute_batch("ROLLBACK").unwrap();
+        second.send(Ok(FetchResult::default())).unwrap();
+        let c = add(&db, "c").await;
+        requests
+            .recv()
+            .await
+            .unwrap()
+            .send(Ok(FetchResult::default()))
+            .unwrap();
+        while db.feed(c).await.unwrap().last_success_at.is_none() {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(db.feed(a).await.unwrap().next_fetch_at, Some(0));
+        assert_eq!(db.feed(b).await.unwrap().last_success_at, Some(10000));
+        stop.send(()).unwrap();
+        job.await.unwrap().unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn shutdown_waits_for_completed_fetch_queued_on_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Storage::open(dir.path()).await.unwrap();
+    let id = add(&db, "a").await;
+    let (mut s, mut requests) = scheduler(db.clone());
+    let (clock, mut reads) = mpsc::unbounded_channel();
+    s.now = Arc::new(move || {
+        clock.send(()).unwrap();
+        10000
+    });
+    let (stop, shutdown) = oneshot::channel();
+    let job = tokio::spawn(async move { s.run(async { shutdown.await.unwrap() }).await });
+    let request = requests.recv().await.unwrap();
+    let (entered, waiting) = oneshot::channel();
+    let (release, hold) = oneshot::channel();
+    let other = db.clone();
+    let writer = tokio::spawn(async move {
+        other
+            .write(move |_| {
+                entered.send(()).unwrap();
+                hold.blocking_recv().unwrap();
+                Ok(())
+            })
+            .await
+            .unwrap()
+    });
+    waiting.await.unwrap();
+    while reads.try_recv().is_ok() {}
+    request.send(Ok(FetchResult::default())).unwrap();
+    // Completion reads the clock immediately before queuing the write.
+    reads.recv().await.unwrap();
+    stop.send(()).unwrap();
+    tokio::task::yield_now().await;
+    assert!(!job.is_finished());
+    release.send(()).unwrap();
+    job.await.unwrap().unwrap();
+    assert_eq!(db.feed(id).await.unwrap().last_success_at, Some(10000));
+    writer.await.unwrap();
 }

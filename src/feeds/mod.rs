@@ -3,7 +3,7 @@ mod builtin;
 pub use builtin::{FeedSource, FetchError, TemporaryError};
 mod identity;
 mod scheduler;
-pub use scheduler::{Refresh, Scheduler};
+pub use scheduler::{Refresh, Scheduler, Skip};
 #[cfg(test)]
 mod tests;
 
@@ -40,6 +40,7 @@ pub struct Feed {
     pub details: FeedDetails,
     pub state: FetchState,
     pub fetch_interval_seconds: Option<u32>,
+    pub retry_after_until: Option<i64>,
     pub gone_at: Option<i64>,
     pub next_fetch_at: Option<i64>,
     pub last_success_at: Option<i64>,
@@ -108,6 +109,7 @@ fn feed(row: &Row<'_>) -> rusqlite::Result<Feed> {
             source_state: json(row, "source_state")?,
         },
         fetch_interval_seconds: row.get("fetch_interval_seconds")?,
+        retry_after_until: row.get("retry_after_until")?,
         gone_at: row.get("gone_at")?,
         next_fetch_at: row.get("next_fetch_at")?,
         last_success_at: row.get("last_success_at")?,
@@ -262,7 +264,7 @@ fn store_success(
     let state = result.state;
     let n = tx.execute(
         "UPDATE feeds SET etag=?, last_modified=?, source_state=?,
-                last_success_at=?4, error_count=0, last_error=NULL, gone_at=NULL,
+                last_success_at=?4, error_count=0, last_error=NULL, gone_at=NULL, retry_after_until=NULL,
                 next_fetch_at=?4 + coalesce(fetch_interval_seconds, ?5) WHERE id=?6",
         params![
             state.etag,
