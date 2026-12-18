@@ -39,6 +39,11 @@ enum Mode {
     Explicit,
 }
 
+enum Claim {
+    Ready(Box<Feed>, FetchLock),
+    Skipped(Skip),
+}
+
 struct FetchLock(File);
 
 impl Drop for FetchLock {
@@ -109,13 +114,19 @@ impl Scheduler {
     /// Explicit refresh bypasses local backoff and can revive a gone feed.
     /// Both manual modes honor publisher Retry-After deadlines.
     pub async fn refresh(&self, id: i64) -> Result<Refresh, StorageError> {
-        self.attempt(id, Mode::Explicit, std::future::pending())
-            .await
+        self.manual(id, Mode::Explicit).await
     }
 
     /// Use for refresh-all. Never probe a gone feed in a batch.
     pub async fn refresh_in_batch(&self, id: i64) -> Result<Refresh, StorageError> {
-        self.attempt(id, Mode::Batch, std::future::pending()).await
+        self.manual(id, Mode::Batch).await
+    }
+
+    async fn manual(&self, id: i64, mode: Mode) -> Result<Refresh, StorageError> {
+        match self.claim(id, mode).await? {
+            Claim::Skipped(reason) => Ok(Refresh::Skipped(reason)),
+            Claim::Ready(feed, lock) => self.fetch(feed, lock, std::future::pending()).await,
+        }
     }
 
     /// Stop accepting work, cancel network requests and drain any writes on shutdown.
@@ -179,15 +190,16 @@ impl Scheduler {
                 if self.cooldowns.lock().unwrap().contains_key(&id) {
                     continue;
                 }
-                match self.attempt(id, Mode::Scheduled, stop.closed()).await {
-                    Ok(Refresh::Skipped(_)) => continue,
-                    Ok(_) => return Ok(()),
-                    Err(error) => {
-                        tracing::error!(id, %error, "feed refresh storage failure");
-                        self.cooldowns
-                            .lock()
-                            .unwrap()
-                            .insert(id, Instant::now() + Duration::from_secs(60));
+                match self.claim(id, Mode::Scheduled).await {
+                    Ok(Claim::Skipped(_)) => continue,
+                    Err(error) => self.defer(id, error),
+                    Ok(Claim::Ready(feed, lock)) => {
+                        // Once HTTP starts, even a discarded response or failed
+                        // commit consumes this tick's one network request.
+                        if let Err(error) = self.fetch(feed, lock, stop.closed()).await {
+                            self.defer(id, error);
+                        }
+                        return Ok(());
                     }
                 }
             }
@@ -198,12 +210,15 @@ impl Scheduler {
         Ok(())
     }
 
-    async fn attempt(
-        &self,
-        id: i64,
-        mode: Mode,
-        stop: impl Future<Output = ()>,
-    ) -> Result<Refresh, StorageError> {
+    fn defer(&self, id: i64, error: StorageError) {
+        tracing::error!(id, %error, "feed refresh storage failure");
+        self.cooldowns
+            .lock()
+            .unwrap()
+            .insert(id, Instant::now() + Duration::from_secs(60));
+    }
+
+    async fn claim(&self, id: i64, mode: Mode) -> Result<Claim, StorageError> {
         // No lease timeout can safely cover a suspended process. The OS releases
         // this lock on crash. Never unlink a lock file while others can open it.
         let path = self.db.data_dir.join(format!("fetch-{id}.lock"));
@@ -222,7 +237,7 @@ impl Scheduler {
         })
         .await??;
         let Some(lock) = lock else {
-            return Ok(Refresh::Skipped(Skip::Busy));
+            return Ok(Claim::Skipped(Skip::Busy));
         };
         let Some(current) = self
             .db
@@ -232,17 +247,17 @@ impl Scheduler {
             })
             .await?
         else {
-            return Ok(Refresh::Skipped(Skip::Missing));
+            return Ok(Claim::Skipped(Skip::Missing));
         };
         if current.config.source != "feed" {
-            return Ok(Refresh::Skipped(Skip::Unsupported));
+            return Ok(Claim::Skipped(Skip::Unsupported));
         }
         if current.gone_at.is_some() {
             if mode != Mode::Explicit {
-                return Ok(Refresh::Skipped(Skip::Gone));
+                return Ok(Claim::Skipped(Skip::Gone));
             }
         } else if current.next_fetch_at.is_none() {
-            return Ok(Refresh::Skipped(Skip::Disabled));
+            return Ok(Claim::Skipped(Skip::Disabled));
         }
         let deadline = if mode == Mode::Scheduled {
             current.next_fetch_at
@@ -250,8 +265,18 @@ impl Scheduler {
             current.retry_after_until
         };
         if let Some(due) = deadline.filter(|&due| due > (self.now)()) {
-            return Ok(Refresh::Skipped(Skip::RetryAt(due)));
+            return Ok(Claim::Skipped(Skip::RetryAt(due)));
         }
+        Ok(Claim::Ready(Box::new(current), lock))
+    }
+
+    async fn fetch(
+        &self,
+        current: Box<Feed>,
+        lock: FetchLock,
+        stop: impl Future<Output = ()>,
+    ) -> Result<Refresh, StorageError> {
+        let id = current.id;
         let result = tokio::select! {
             biased;
             _ = stop => return Ok(Refresh::Skipped(Skip::Cancelled)),

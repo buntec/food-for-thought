@@ -437,3 +437,23 @@ async fn blocked_prefix_cannot_starve_later_due_feeds() {
     tick(&mut s, 100, Some(Ok(FetchResult::default())), &mut requests).await;
     assert_eq!(db.feed(id).await.unwrap().last_success_at, Some(100));
 }
+
+#[tokio::test]
+async fn rejected_write_still_consumes_the_tick() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Storage::open(dir.path()).await.unwrap();
+    add(&db, "a").await;
+    let b = add(&db, "b").await;
+    db.write(|db| {
+        db.execute_batch(
+            "CREATE TRIGGER reject_update BEFORE UPDATE ON feeds
+        WHEN old.url='a' BEGIN SELECT RAISE(ABORT,'write rejected'); END",
+        )
+    })
+    .await
+    .unwrap();
+    let (mut s, mut requests) = scheduler(db.clone());
+    tick(&mut s, 100, Some(Ok(FetchResult::default())), &mut requests).await;
+    tick(&mut s, 101, Some(Ok(FetchResult::default())), &mut requests).await;
+    assert_eq!(db.feed(b).await.unwrap().last_success_at, Some(101));
+}
