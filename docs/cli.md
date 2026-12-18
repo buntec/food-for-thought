@@ -139,7 +139,8 @@ plugin catches an HTTP call error. Diagnostics include the recording path
 and record number. A failed live run can leave a partial recording. Choose
 a new path to record again.
 
-With `--json`, `new` prints `name`, `file` and `types`, the path of the definitions. `types` prints only the latter. `list` returns an array with
+With `--json`, `new` prints `name`, `file` and `types`, the path
+of the definitions. `types` prints only the latter. `list` returns an array with
 `name`, `api_version`, `hooks`, `hosts`, `feeds` and `problems`. Global transforms
 have `global: true` and a null feed ID. Broken files and missing assignments
 appear alongside healthy files and the listing still succeeds. Problems

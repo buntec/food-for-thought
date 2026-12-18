@@ -76,7 +76,8 @@ them. When the publisher changes an entry, fft replaces the tags from transforms
 
 Transforms run in order, the global list first, and each sees the changes of the one before. After an error the
 entry is stored as published, without changes or tags from any transform, and `fft list` shows the error.
-Existing articles aren't transformed until their publisher changes them.
+If a site asked the failed transform to wait, fft skips that transform for the rest of the refresh. Entries that reach it
+are also stored as published. Existing articles aren't transformed until their publisher changes them.
 
 ## Feed
 
@@ -112,7 +113,8 @@ A transform may return any field of a feed's entry unchanged, even if it breaks 
 ## Context
 
 Both hooks get a fresh `ctx`. Its functions take a dot, as in `ctx.log("hi")`. The methods of pages and elements
-take a colon, as in `page:html()`. Failures raise errors that you can catch with `pcall`.
+take a colon, as in `page:html()`. Failures raise errors that you can catch with `pcall`. Strings
+you pass to fft must be valid UTF-8.
 
 Headings show the same types as the [editor support](plugins.md#set-up-your-editor). A `?` marks a value that can be nil.
 
@@ -122,7 +124,7 @@ The options of the subscription or transform, plus the subscription URL in `ctx.
 
 ### `ctx.http.get(url: string): Page`
 
-Fetches a page with GET. The host must be in `hosts`, and so must every host it redirects to. Anything but a
+Fetches an HTTP(S) URL without credentials, using GET. The host must be in `hosts`, and so must every host it redirects to. Anything but a
 successful response raises an error such as `HTTP 404 Not Found`. There are no other methods, request headers,
 cookies or credentials.
 
@@ -182,8 +184,9 @@ JavaScript. If an article isn't in the page source, look for a JSON API that the
 
 ### `el:select(css: string): {Element}`
 
-All matching descendants in document order, or `{}`. An invalid selector raises an error. `:scope` stands for the
-element itself.
+All matching descendants in document order, or `{}`. An invalid selector raises an error. The element itself
+is never in the result, but `:scope` stands for it in a selector, as in `:scope > li` for its direct children. Only the
+root from `page:html()` can match too, with `html`.
 
 ### `el:select_one(css: string): Element?`
 
@@ -192,6 +195,7 @@ The first match, or nil.
 ### `el:text(): string`
 
 The text of the element and everything in it, with entities decoded and whitespace as in the source.
+This includes the contents of `<script>` and `<style>`.
 
 ### `el:attr(name: string): string?`
 
@@ -200,7 +204,8 @@ An attribute as written in the source, or nil. Use lowercase names.
 ### `el:link(name: string): string?`
 
 A link attribute, such as `href` or `src`, as an absolute URL. It respects the page's `<base>`. Returns nil if the
-attribute is missing or isn't an HTTP(S) link.
+attribute is missing or isn't an HTTP(S) link. A blank attribute gives the address of the page or its `<base>`, as in
+a browser.
 
 ## Sandbox
 
