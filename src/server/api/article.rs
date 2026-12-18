@@ -2,7 +2,13 @@ use super::*;
 use ego_tree::iter::Edge;
 use quick_xml::escape::escape;
 use reqwest::Url;
-use scraper::{Html, Node, node::Element};
+use scraper::{ElementRef, Node, node::Element};
+use tokio::sync::Semaphore;
+
+mod parse;
+
+const MAX_URL_BYTES: usize = 16 * 1024;
+static JOBS: Semaphore = Semaphore::const_new(2);
 
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -12,6 +18,9 @@ pub(super) struct EntryDetail {
 }
 
 pub(super) async fn detail(Extension(db): Db, Path(id): Path<i64>) -> Reply<EntryDetail> {
+    // Queue before loading a body. A disconnected client cannot release
+    // the permit while its blocking job is still running.
+    let permit = JOBS.acquire().await.map_err(|_| Code::Internal)?;
     let (entry, content, base) = db
         .read(move |db| {
             db.query_row(
@@ -34,12 +43,15 @@ pub(super) async fn detail(Extension(db): Db, Path(id): Path<i64>) -> Reply<Entr
     // Release the reader before parsing publisher HTML.
     let content_html = if let Some(html) = content {
         Some(
-            tokio::task::spawn_blocking(move || sanitize(&html, base.as_ref()))
-                .await
-                .map_err(|err| {
-                    tracing::error!(%err, "article worker failed");
-                    Code::Internal
-                })?,
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                sanitize(&html, base.as_ref())
+            })
+            .await
+            .map_err(|err| {
+                tracing::error!(%err, "article worker failed");
+                Code::Internal
+            })?,
         )
     } else {
         None
@@ -51,7 +63,7 @@ pub(super) async fn detail(Extension(db): Db, Path(id): Path<i64>) -> Reply<Entr
 }
 
 pub(super) fn web_url(value: &str, base: Option<&Url>) -> Option<Url> {
-    if value.trim().is_empty() {
+    if value.len() > MAX_URL_BYTES || value.trim().is_empty() {
         return None;
     }
     let url = Url::options().base_url(base).parse(value).ok()?;
@@ -69,41 +81,128 @@ fn attribute(out: &mut String, name: &str, value: &str) {
     out.push('"');
 }
 
-fn tracking_pixel(img: &Element) -> bool {
-    if img.attr("hidden").is_some() {
-        return true;
-    }
+fn styles(element: &Element) -> impl Iterator<Item = (&str, &str)> {
+    element
+        .attr("style")
+        .unwrap_or_default()
+        .split(';')
+        .filter_map(|decl| {
+            let (key, value) = decl.split_once(':')?;
+            Some((key.trim(), value.split('!').next()?.trim()))
+        })
+}
+
+fn hidden(element: &Element) -> bool {
+    element.attr("hidden").is_some()
+        || styles(element).any(|(key, value)| {
+            (key.eq_ignore_ascii_case("display") && value.eq_ignore_ascii_case("none"))
+                || (key.eq_ignore_ascii_case("visibility") && value.eq_ignore_ascii_case("hidden"))
+        })
+}
+
+fn tiny_media(element: &Element) -> bool {
     let tiny = |s: &str| {
-        let s = s.trim();
-        s.trim_end_matches(['p', 'P', 'x', 'X'])
+        let s = s.trim().to_ascii_lowercase();
+        s.strip_suffix("px")
+            .unwrap_or(&s)
             .trim()
             .parse::<f64>()
             .is_ok_and(|n| n <= 1.)
     };
+    let aspect_ratio = styles(element).any(|(key, value)| {
+        (key.eq_ignore_ascii_case("padding-bottom") || key.eq_ignore_ascii_case("padding-top"))
+            && value
+                .strip_suffix('%')
+                .and_then(|v| v.parse::<f64>().ok())
+                .is_some_and(|v| v > 0.)
+    });
     ["width", "height"]
         .iter()
-        .any(|k| img.attr(k).is_some_and(tiny))
-        || img.attr("style").is_some_and(|style| {
-            style.split(';').any(|decl| {
-                let Some((key, value)) = decl.split_once(':') else {
-                    return false;
-                };
-                let value = value.split('!').next().unwrap_or_default().trim();
-                match key.trim().to_ascii_lowercase().as_str() {
-                    "width" | "height" | "max-width" | "max-height" => tiny(value),
-                    "display" => value.eq_ignore_ascii_case("none"),
-                    "visibility" => value.eq_ignore_ascii_case("hidden"),
-                    "opacity" => value.parse::<f64>() == Ok(0.),
-                    _ => false,
-                }
-            })
+        .any(|k| element.attr(k).is_some_and(tiny))
+        || styles(element).any(|(key, value)| match key.to_ascii_lowercase().as_str() {
+            "height" if aspect_ratio => false,
+            "width" | "height" | "max-width" | "max-height" => tiny(value),
+            _ => false,
         })
+}
+
+// Extract one URL, never forward a publisher-controlled candidate list.
+// Commas inside a URL (notably data: placeholders) belong to that URL.
+fn candidate(mut set: &str, base: Option<&Url>) -> Option<Url> {
+    for _ in 0..32 {
+        set = set.trim_start_matches(|c: char| c == ',' || c.is_ascii_whitespace());
+        let end = set
+            .find(|c: char| c.is_ascii_whitespace())
+            .unwrap_or(set.len());
+        let (url, rest) = set.split_at(end);
+        if let Some(url) = web_url(url.trim_end_matches(','), base) {
+            return Some(url);
+        }
+        set = if url.ends_with(',') {
+            rest
+        } else {
+            rest.split_once(',')?.1
+        };
+    }
+    None
+}
+
+fn image_url(img: &Element, base: Option<&Url>) -> Option<Url> {
+    let src = |key| img.attr(key).and_then(|s| web_url(s, base));
+    let set = |key| img.attr(key).and_then(|s| candidate(s, base));
+    src("src")
+        .or_else(|| set("srcset"))
+        .or_else(|| src("data-src"))
+        .or_else(|| set("data-srcset"))
+}
+
+fn link_attrs(out: &mut String, url: &Url) {
+    attribute(out, "href", url.as_str());
+    out.push_str(" target=\"_blank\" rel=\"noopener noreferrer\"");
+}
+
+fn media_link(out: &mut String, media: ElementRef<'_>, base: Option<&Url>) {
+    let src = |e: &Element| e.attr("src").and_then(|v| web_url(v, base));
+    let url = src(media.value()).or_else(|| {
+        media
+            .child_elements()
+            .filter(|child| child.value().name() == "source" && !hidden(child.value()))
+            .find_map(|child| src(child.value()))
+    });
+    if let Some(url) = url {
+        out.push_str("<a");
+        link_attrs(out, &url);
+        out.push_str(match media.value().name() {
+            "video" => ">Open video</a>",
+            "audio" => ">Open audio</a>",
+            _ => ">Open embedded content</a>",
+        });
+    }
+}
+
+fn list_attrs(out: &mut String, element: &Element) {
+    let key = if element.name() == "ol" {
+        "start"
+    } else {
+        "value"
+    };
+    if let Some(n) = element.attr(key).and_then(|v| v.parse::<i32>().ok()) {
+        attribute(out, key, &n.to_string());
+    }
+    if element.name() == "ol" {
+        if element.attr("reversed").is_some() {
+            out.push_str(" reversed");
+        }
+        if let Some(kind @ ("1" | "a" | "A" | "i" | "I")) = element.attr("type") {
+            attribute(out, "type", kind);
+        }
+    }
 }
 
 // Build a new fragment from HTML5 tokens. Only fixed HTML names and escaped
 // text/quoted values reach the output, even for malformed or foreign markup.
 fn sanitize(html: &str, base: Option<&Url>) -> String {
-    let doc = Html::parse_fragment(html);
+    let doc = parse::fragment(html);
     let mut out = String::new();
     let mut skip = None;
     for edge in doc.tree.root().traverse() {
@@ -131,37 +230,51 @@ fn sanitize(html: &str, base: Option<&Url>) -> String {
             _ => continue,
         };
         let name = element.name();
-        if &*element.name.ns != "http://www.w3.org/1999/xhtml"
-            || matches!(
-                name,
-                "script"
-                    | "style"
-                    | "template"
-                    | "noscript"
-                    | "iframe"
-                    | "object"
-                    | "form"
-                    | "button"
-                    | "textarea"
-                    | "select"
-                    | "video"
-                    | "audio"
-                    | "canvas"
-            )
-        {
+        if open && hidden(element) {
             skip = Some(node.id());
             continue;
         }
-        match name {
-            "a" | "abbr" | "article" | "aside" | "b" | "bdi" | "bdo" | "blockquote" | "br"
-            | "caption" | "cite" | "code" | "dd" | "del" | "dfn" | "div" | "dl" | "dt" | "em"
-            | "figcaption" | "figure" | "footer" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
-            | "header" | "hr" | "i" | "img" | "ins" | "kbd" | "li" | "mark" | "ol" | "p"
-            | "pre" | "q" | "rp" | "rt" | "ruby" | "s" | "samp" | "section" | "small" | "span"
-            | "strong" | "sub" | "sup" | "table" | "tbody" | "td" | "tfoot" | "th" | "thead"
-            | "time" | "tr" | "u" | "ul" | "var" | "wbr" => (),
-            _ => continue, // unwrap other containers
+        if &*element.name.ns != "http://www.w3.org/1999/xhtml" {
+            if name == "math" && &*element.name.ns == "http://www.w3.org/1998/Math/MathML" {
+                if let Some(alt) = element.attr("alttext") {
+                    out.push_str(&escape(alt));
+                } else {
+                    for text in ElementRef::wrap(node).unwrap().text() {
+                        out.push_str(&escape(text));
+                    }
+                }
+            }
+            skip = Some(node.id());
+            continue;
         }
+        let name = match name {
+            "iframe" | "video" | "audio" => {
+                if open && !tiny_media(element) {
+                    media_link(&mut out, ElementRef::wrap(node).unwrap(), base);
+                }
+                // Keep sanitized download links inside native media.
+                if name == "iframe" {
+                    skip = Some(node.id());
+                }
+                continue;
+            }
+            "script" | "style" | "template" | "noscript" | "object" | "button" | "textarea"
+            | "select" | "canvas" | "datalist" => {
+                skip = Some(node.id());
+                continue;
+            }
+            "address" | "main" | "center" => "div",
+            "tt" => "code",
+            "strike" => "s",
+            "details" | "summary" | "a" | "abbr" | "article" | "aside" | "b" | "bdi" | "bdo"
+            | "blockquote" | "br" | "caption" | "cite" | "code" | "dd" | "del" | "dfn" | "div"
+            | "dl" | "dt" | "em" | "figcaption" | "figure" | "footer" | "h1" | "h2" | "h3"
+            | "h4" | "h5" | "h6" | "header" | "hr" | "i" | "img" | "ins" | "kbd" | "li"
+            | "mark" | "ol" | "p" | "pre" | "q" | "rp" | "rt" | "ruby" | "s" | "samp"
+            | "section" | "small" | "span" | "strong" | "sub" | "sup" | "table" | "tbody"
+            | "td" | "tfoot" | "th" | "thead" | "time" | "tr" | "u" | "ul" | "var" | "wbr" => name,
+            _ => continue, // unwrap other containers
+        };
         if !open {
             if !matches!(name, "img" | "br" | "hr" | "wbr") {
                 out.push_str("</");
@@ -171,14 +284,23 @@ fn sanitize(html: &str, base: Option<&Url>) -> String {
             continue;
         }
         let attr = |key| element.attr(key);
-        let url = |key| attr(key).and_then(|v| web_url(v, base));
         if name == "img" {
-            if tracking_pixel(element) {
+            if tiny_media(element) {
                 continue;
             }
-            let Some(src) = url("src") else { continue };
+            let Some(src) = image_url(element, base) else {
+                continue;
+            };
             out.push_str("<img loading=\"lazy\" referrerpolicy=\"no-referrer\"");
             attribute(&mut out, "src", src.as_str());
+            for key in ["width", "height"] {
+                if let Some(n) = attr(key)
+                    .and_then(|s| s.parse::<u16>().ok())
+                    .filter(|n| (1..=4096).contains(n))
+                {
+                    attribute(&mut out, key, &n.to_string());
+                }
+            }
             if let Some(alt) = attr("alt") {
                 attribute(&mut out, "alt", alt);
             }
@@ -189,11 +311,26 @@ fn sanitize(html: &str, base: Option<&Url>) -> String {
         if let Some(title) = attr("title") {
             attribute(&mut out, "title", title);
         }
+        if let Some(dir) = attr("dir").map(str::to_ascii_lowercase)
+            && matches!(dir.as_str(), "ltr" | "rtl" | "auto")
+        {
+            attribute(&mut out, "dir", &dir);
+        }
+        if let Some(lang) = attr("lang")
+            .filter(|s| s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        {
+            attribute(&mut out, "lang", lang);
+        }
         match name {
             "a" => {
-                if let Some(href) = url("href") {
-                    attribute(&mut out, "href", href.as_str());
-                    out.push_str(" target=\"_blank\" rel=\"noopener noreferrer\"");
+                if let Some(raw) = attr("href").filter(|s| s.len() <= MAX_URL_BYTES)
+                    && let Some(href) = web_url(raw, base).or_else(|| {
+                        Url::parse(raw)
+                            .ok()
+                            .filter(|u| u.scheme() == "mailto" && !u.has_host())
+                    })
+                {
+                    link_attrs(&mut out, &href);
                 }
             }
             "td" | "th" => {
@@ -206,140 +343,22 @@ fn sanitize(html: &str, base: Option<&Url>) -> String {
                     }
                 }
             }
-            "ol" => {
-                if let Some(start) = attr("start").and_then(|v| v.parse::<i32>().ok()) {
-                    attribute(&mut out, "start", &start.to_string());
-                }
-            }
+            "ol" | "li" => list_attrs(&mut out, element),
             _ => (),
         }
         out.push('>');
+        // HTML parsing consumes one leading newline in pre on each pass.
+        if name == "pre"
+            && node
+                .first_child()
+                .and_then(|n| n.value().as_text())
+                .is_some_and(|t| t.starts_with('\n'))
+        {
+            out.push('\n');
+        }
     }
     out
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use scraper::Selector;
-
-    fn clean(input: &str) -> String {
-        sanitize(
-            input,
-            Some(&Url::parse("https://journal.test/posts/day/").unwrap()),
-        )
-    }
-
-    #[test]
-    fn preserves_article_structure_and_escapes_values() {
-        let article = clean(
-            r#"<article><h2>December &amp; January</h2>
-            <figure><picture><source srcset="bad"><img src="../snow.jpg" alt="&quot; onerror=&quot;a"></picture>
-            <figcaption>View from <a href="//maps.test/?a=1&amp;b=2" rel=opener target=_self>above</a></figcaption></figure>
-            <table><thead><tr><th colspan="2">Snowfall</th></tr></thead>
-            <tbody><tr><td>Monday</td><td>5 cm</td></tr></tbody></table>
-            <pre><code>if a &lt; b { print(&quot;☃&quot;) }</code></pre>
-            <ol start="3"><li><em>Next</em></li></ol></article>"#,
-        );
-        let doc = Html::parse_fragment(&article);
-        let select = |s| doc.select(&Selector::parse(s).unwrap()).next().unwrap();
-        let image = select("article figure img");
-        assert_eq!(
-            image.attr("src"),
-            Some("https://journal.test/posts/snow.jpg")
-        );
-        assert_eq!(image.attr("alt"), Some("\" onerror=\"a"));
-        assert_eq!(image.attr("onerror"), None);
-        let link = select("figcaption a");
-        assert_eq!(link.attr("href"), Some("https://maps.test/?a=1&b=2"));
-        assert_eq!(link.attr("target"), Some("_blank"));
-        assert_eq!(link.attr("rel"), Some("noopener noreferrer"));
-        assert_eq!(select("table th").attr("colspan"), Some("2"));
-        assert_eq!(
-            select("pre code").text().collect::<String>(),
-            "if a < b { print(\"☃\") }"
-        );
-        assert_eq!(select("ol[start='3'] li em").inner_html(), "Next");
-        assert_eq!(clean(&article), article);
-    }
-
-    #[test]
-    fn hostile_fragments_stay_inert_when_reparsed() {
-        for input in [
-            r#"<ScRiPt src="/attack"></script><style>*{position:fixed}</style>"#,
-            r#"<iframe srcdoc="<script>alert(1)</script>"></iframe><object data=x><embed src=x></object>"#,
-            r#"<video autoplay src=x></video><audio controls src=x></audio>"#,
-            r#"<form action="/api/login"><input autofocus onfocus=x><button formaction=x>Go</button></form>"#,
-            r#"<svg onload=alert(1)><foreignObject><script>x</script></foreignObject></svg>"#,
-            r#"<math><mtext><table><mglyph><style><!--</style><img title="--><img src=x onerror=alert(1)>">"#,
-            r#"<noscript><p title="</noscript><img src=x onerror=alert(1)>">"#,
-            r#"<meta http-equiv=refresh content="0;url=javascript:x"><link rel=stylesheet href=x>"#,
-            r#"<div id=app class=modal popover style="position:fixed;inset:0" onclick=x contenteditable>x</div>"#,
-            r#"<img src=x srcset="javascript:x 2x" onerror=x name=location usemap="#,
-            r#"<a href=/ok ping=/track download name=x onmouseover=x target=evil rel=opener>link</a>"#,
-        ] {
-            let output = clean(input);
-            let doc = Html::parse_fragment(&output);
-            for el in doc.select(&Selector::parse("*").unwrap()) {
-                assert!(
-                    matches!(
-                        el.value().name(),
-                        "html" | "p" | "div" | "table" | "img" | "a"
-                    ),
-                    "{output}"
-                );
-                for (key, _) in el.value().attrs() {
-                    assert!(
-                        matches!(
-                            key,
-                            "src"
-                                | "href"
-                                | "title"
-                                | "loading"
-                                | "referrerpolicy"
-                                | "target"
-                                | "rel"
-                        ),
-                        "{output}"
-                    );
-                }
-            }
-        }
-        for url in [
-            "JaVaScRiPt:alert(1)",
-            "jav&#x09;ascript:1",
-            "&#13;javascript&colon;1",
-            "data:text/html,attack",
-            "vbscript:1",
-            "file:///etc/passwd",
-            "blob:https://example.org/x",
-            "//user:password@host/x",
-            "https://user@host",
-            "https://[",
-            "",
-        ] {
-            assert_eq!(
-                clean(&format!("<a href='{url}'>text</a><img src='{url}'>")),
-                "<a>text</a>",
-                "{url}"
-            );
-        }
-    }
-
-    #[test]
-    fn drops_hidden_and_tiny_images() {
-        for attr in [
-            "width=1 height=1",
-            "height=0",
-            "hidden",
-            "width=01px",
-            "style='WIDTH: 1PX !important'",
-            "style='display:none'",
-            "style='visibility: hidden'",
-            "style='opacity:0'",
-        ] {
-            assert_eq!(clean(&format!("<img src=/track {attr}>")), "", "{attr}");
-        }
-        assert!(clean("<img width='100%' height=240 src='photo'>").contains("photo"));
-    }
-}
+mod tests;

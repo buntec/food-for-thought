@@ -52,17 +52,30 @@ Only insert that field as an HTML fragment in a normal HTML article container.
 Keep metadata in text nodes. A missing body is null and a fully stripped body
 can be empty. Missing or deleted entries return 404. Reading leaves state unchanged.
 
-The server parses the stored original on every detail request. It rebuilds article
-markup including figures, code, lists and tables. Links and images use HTTP(S)
-without credentials and resolve against the first usable entry, site or feed URL.
-Entry URLs in lists and details follow the same scheme and credential checks.
-Links open with `target="_blank"` and `rel="noopener noreferrer"`.
+The server rebuilds the stored original on every detail request. It preserves
+article structure, direction, list numbering and code. MathML becomes escaped
+alternative text or formula text. Forms lose their controls and wrapper.
+Scripts, publisher styling and hidden subtrees are removed.
+
+Relative URLs resolve against the first usable entry, site or feed URL.
+Article and entry URLs use HTTP(S) without credentials. Only explicit anchor
+links also accept mailto. Links open with `target="_blank"` and
+`rel="noopener noreferrer"`. Frames, video and audio become links to a
+validated source when available. No players or objects embed.
+
 Only images embed. The browser loads them directly with lazy loading and no
-referrer. Hidden or tiny images are filtered heuristically. Other images can
-still track readers. Use ordinary links for video and audio. Frames, players,
-scripts, forms, publisher styling and responsive image sources are stripped.
-To bound expansion from repeated relative URLs, serialization stops at a token
-boundary once the fragment reaches 16 MiB. The original stays in storage.
+referrer. After an unusable or missing src, the server tries srcset, data-src
+and data-srcset in order, emitting one validated URL. It checks up to 32
+candidates per list and skips URL inputs over 16 KiB. Positive integer image
+dimensions up to 4096 are retained. Hidden and tiny images are filtered
+heuristically. Other images can still track readers.
+
+Two article jobs can run at once. To bound malformed HTML expansion the parser
+checks every 64 input bytes or less. It stops at 192 parser handles (including
+open elements and active formatting), 40,000 nodes, an 8 MiB attribute budget
+or one second of parsing. Serialization stops at a token boundary after reaching
+16 MiB. These thresholds can be exceeded by the last chunk or token. The reader
+may receive a partial article. Keep a link to the original available.
 
 GET /entries takes EntryQuery parameters. Combine feed_id, folder_id, unread and
 starred by intersection. Omit either boolean to accept both states, or send true
