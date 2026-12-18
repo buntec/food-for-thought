@@ -19,6 +19,8 @@ pub struct Report {
 #[derive(Serialize)]
 pub struct Invalid {
     pub outline: usize,
+    pub line: usize,
+    pub title: Option<String>,
     pub reason: &'static str,
 }
 
@@ -68,37 +70,82 @@ struct Plan {
 struct Outline {
     title: Option<String>,
     url: Option<String>,
-    feed_type: bool,
+    expects_url: bool,
+}
+
+// Some exports mix escaped XML with literal ampersands and HTML entities.
+// Decode valid references individually and preserve the rest verbatim.
+fn lenient_value(raw: &str) -> String {
+    let mut result = String::new();
+    for chunk in raw.split_inclusive(';') {
+        if let Some(i) = chunk.rfind('&')
+            && let Ok(decoded) = quick_xml::escape::unescape(&chunk[i..])
+        {
+            result.push_str(&chunk[..i]);
+            result.push_str(&decoded);
+        } else {
+            result.push_str(chunk);
+        }
+    }
+    result
 }
 
 impl Outline {
-    fn read(start: &BytesStart<'_>) -> quick_xml::Result<Self> {
+    fn read(start: &BytesStart<'_>) -> Self {
         let mut outline = Self::default();
         let mut text = None;
-        for attr in start.attributes() {
-            let attr = attr?;
-            let value = attr.normalized_value(XmlVersion::Implicit1_0)?;
-            let value = value.trim();
-            match attr.key.as_ref().to_ascii_lowercase().as_slice() {
-                b"xmlurl" => outline.url = Some(value.into()),
-                b"title" if !value.is_empty() => outline.title = Some(value.into()),
-                b"text" if !value.is_empty() => text = Some(value.into()),
-                b"type" => {
-                    outline.feed_type = matches!(
-                        value.to_ascii_lowercase().as_str(),
-                        "rss" | "atom" | "feed" | "json" | "jsonfeed"
-                    )
-                }
-                _ => {}
-            }
+        let mut kind = None;
+        let mut malformed = false;
+        for attr in start.attributes().with_checks(false) {
+            let Ok(attr) = attr else {
+                malformed = true;
+                continue;
+            };
+            let slot = match attr.key.as_ref().to_ascii_lowercase().as_slice() {
+                b"xmlurl" => &mut outline.url,
+                b"title" => &mut outline.title,
+                b"text" => &mut text,
+                b"type" => &mut kind,
+                _ => continue,
+            };
+            slot.get_or_insert_with(|| {
+                let value = attr
+                    .normalized_value(XmlVersion::Implicit1_0)
+                    .unwrap_or_else(|_| {
+                        lenient_value(&String::from_utf8_lossy(&attr.value)).into()
+                    });
+                value.trim().to_owned()
+            });
         }
-        outline.title = outline.title.or(text);
-        Ok(outline)
+        outline.title = outline
+            .title
+            .filter(|s| !s.is_empty())
+            .or_else(|| text.filter(|s| !s.is_empty()));
+        outline.expects_url = malformed
+            || kind.is_some_and(|value| {
+                matches!(
+                    value.to_ascii_lowercase().as_str(),
+                    "rss" | "atom" | "feed" | "json" | "jsonfeed"
+                )
+            });
+        outline
     }
 }
 
-fn feed_url(raw: Option<String>) -> Result<String, &'static str> {
-    let raw = raw.filter(|s| !s.is_empty()).ok_or("missing xmlUrl")?;
+fn feed_url(raw: &str) -> Result<String, &'static str> {
+    let expanded;
+    let raw = if let Some((scheme, rest)) = raw.split_once(':')
+        && scheme.eq_ignore_ascii_case("feed")
+    {
+        if rest.starts_with("//") {
+            expanded = format!("http:{rest}");
+            &expanded
+        } else {
+            rest
+        }
+    } else {
+        raw
+    };
     // URL parsers can repair "https:///path" by treating the path as a host.
     if !raw
         .split_once("://")
@@ -106,7 +153,7 @@ fn feed_url(raw: Option<String>) -> Result<String, &'static str> {
     {
         return Err("expected an absolute xmlUrl");
     }
-    let mut url = Url::parse(&raw).map_err(|_| "invalid xmlUrl")?;
+    let mut url = Url::parse(raw).map_err(|_| "invalid xmlUrl")?;
     if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
         return Err("expected an HTTP or HTTPS xmlUrl");
     }
@@ -119,10 +166,8 @@ fn feed_url(raw: Option<String>) -> Result<String, &'static str> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ImportError {
-    #[error("invalid OPML XML")]
-    Xml(#[from] quick_xml::Error),
-    #[error("expected a complete OPML document with a body")]
-    Structure,
+    #[error("invalid OPML at line {line}: {reason}")]
+    Structure { line: usize, reason: String },
     #[error(transparent)]
     Storage(#[from] StorageError),
 }
@@ -137,26 +182,60 @@ fn parse(xml: &str) -> Result<Plan, ImportError> {
     let mut in_body = false;
     let mut folder = None;
     let mut number = 0;
+    let mut pending_leaf = None;
+    let mut line = 1;
+    let mut offset = 0;
     loop {
-        match reader.read_event()? {
+        let pos = reader.buffer_position() as usize;
+        line += xml.as_bytes()[offset..pos]
+            .iter()
+            .filter(|&&b| b == b'\n')
+            .count();
+        offset = pos;
+        let error = |reason: &str| ImportError::Structure {
+            line,
+            reason: reason.into(),
+        };
+        let event = reader
+            .read_event()
+            .map_err(|cause| ImportError::Structure {
+                line: 1 + xml.as_bytes()[..reader.error_position() as usize]
+                    .iter()
+                    .filter(|&&b| b == b'\n')
+                    .count(),
+                reason: cause.to_string(),
+            })?;
+        match event {
             Event::Start(start) => {
                 depth += 1;
                 let name = start.name();
                 if depth == 1 {
                     if root || !name.as_ref().eq_ignore_ascii_case(b"opml") {
-                        return Err(ImportError::Structure);
+                        return Err(error("expected a single opml root element"));
                     }
                     root = true;
                 } else if depth == 2 && name.as_ref().eq_ignore_ascii_case(b"body") {
                     if body {
-                        return Err(ImportError::Structure);
+                        return Err(error("duplicate body element"));
                     }
                     body = true;
                     in_body = true;
                 } else if in_body && name.as_ref().eq_ignore_ascii_case(b"outline") {
                     number += 1;
-                    let outline = Outline::read(&start)?;
-                    if outline.url.is_none() && !outline.feed_type {
+                    // A child proves its parent is a folder even if that parent
+                    // was marked as a feed or had an empty xmlUrl.
+                    pending_leaf = None;
+                    let outline = Outline::read(&start);
+                    let invalid = |reason| Invalid {
+                        outline: number,
+                        line,
+                        title: outline.title.clone(),
+                        reason,
+                    };
+                    let Some(url) = outline.url.as_deref().filter(|s| !s.is_empty()) else {
+                        if outline.url.is_some() || outline.expects_url {
+                            pending_leaf = Some((depth, invalid("missing xmlUrl")));
+                        }
                         if let Some(title) = outline.title {
                             plan.folders.push(Folder {
                                 name: title,
@@ -167,21 +246,21 @@ fn parse(xml: &str) -> Result<Plan, ImportError> {
                             folder = Some(plan.folders.len() - 1);
                         }
                         continue;
-                    }
-                    match feed_url(outline.url) {
+                    };
+                    match feed_url(url) {
                         Ok(url) => plan.feeds.push(Subscription {
                             url,
                             title: outline.title,
                             folder,
                         }),
-                        Err(reason) => plan.report.invalid.push(Invalid {
-                            outline: number,
-                            reason,
-                        }),
+                        Err(reason) => plan.report.invalid.push(invalid(reason)),
                     }
                 }
             }
             Event::End(_) => {
+                if let Some((_, issue)) = pending_leaf.take_if(|(level, _)| *level == depth) {
+                    plan.report.invalid.push(issue);
+                }
                 if let Some(index) = folder
                     && plan.folders[index].depth == depth
                 {
@@ -193,24 +272,29 @@ fn parse(xml: &str) -> Result<Plan, ImportError> {
                 depth -= 1;
             }
             Event::Text(text) if depth == 0 && !text.iter().all(u8::is_ascii_whitespace) => {
-                return Err(ImportError::Structure);
+                return Err(error("unexpected text outside opml"));
             }
             Event::Eof if depth == 0 && body => return Ok(plan),
-            Event::Eof => return Err(ImportError::Structure),
+            Event::Eof if depth != 0 => {
+                return Err(error("unexpected end of file with unclosed elements"));
+            }
+            Event::Eof => return Err(error("missing opml body")),
             _ => {}
         }
     }
 }
 
 impl Storage {
+    /// Decode the original file bytes using the BOM or XML declaration.
     /// Validate the document before taking the writer lock. Duplicate checks,
     /// folder creation and first deadlines share one immediate transaction.
-    pub async fn import_opml(&self, xml: &str) -> Result<Report, ImportError> {
+    pub async fn import_opml(&self, bytes: &[u8]) -> Result<Report, ImportError> {
+        let xml = super::builtin::decode_bytes(bytes, || None);
         let Plan {
             feeds,
             mut folders,
             mut report,
-        } = parse(xml)?;
+        } = parse(&xml)?;
         Ok(self
             .write(move |db| {
                 let tx = db.transaction()?;

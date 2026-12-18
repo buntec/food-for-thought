@@ -76,7 +76,7 @@ impl Command {
         let interactive = !json && io::stdin().is_terminal() && io::stderr().is_terminal();
         match self {
             Self::Import { file } => {
-                let xml = std::fs::read_to_string(&file).map_err(|error| {
+                let xml = std::fs::read(&file).map_err(|error| {
                     CliError::Message(format!("cannot read {}: {error}", file.display()))
                 })?;
                 let report = db.import_opml(&xml).await?;
@@ -91,7 +91,16 @@ impl Command {
                         writeln!(out, "Skipped {}", plain(url))?;
                     }
                     for issue in &report.invalid {
-                        writeln!(out, "Invalid outline {}: {}", issue.outline, issue.reason)?;
+                        let title = issue
+                            .title
+                            .as_deref()
+                            .map(|s| format!(" {}", plain(s)))
+                            .unwrap_or_default();
+                        writeln!(
+                            out,
+                            "Invalid outline {} (line {}){}: {}",
+                            issue.outline, issue.line, title, issue.reason
+                        )?;
                     }
                     writeln!(
                         out,

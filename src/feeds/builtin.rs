@@ -154,20 +154,30 @@ fn retry_after(value: &str) -> Option<Duration> {
 // Decode once. In particular, a stale XML declaration must not override a BOM
 // or cause feed-rs to decode the resulting UTF-8 a second time.
 pub(super) fn decode(response: &Response) -> Cow<'_, str> {
-    let bytes = response.body.trim_ascii_start();
-    let encoding = Encoding::for_bom(bytes)
+    decode_bytes(response.body.trim_ascii_start(), || {
+        let mime = response
+            .headers
+            .get(CONTENT_TYPE)?
+            .to_str()
+            .ok()?
+            .parse::<mime::Mime>()
+            .ok()?;
+        Encoding::for_label(mime.get_param(mime::CHARSET)?.as_str().as_bytes())
+    })
+}
+
+pub(super) fn decode_bytes(
+    bytes: &[u8],
+    fallback: impl FnOnce() -> Option<&'static Encoding>,
+) -> Cow<'_, str> {
+    let encoding = Encoding::for_bom(bytes.trim_ascii_start())
         .map(|(encoding, _)| encoding)
-        .or_else(|| declared_encoding(bytes))
-        .or_else(|| {
-            let mime = response
-                .headers
-                .get(CONTENT_TYPE)?
-                .to_str()
-                .ok()?
-                .parse::<mime::Mime>()
-                .ok()?;
-            Encoding::for_label(mime.get_param(mime::CHARSET)?.as_str().as_bytes())
+        .or_else(|| match bytes {
+            [b'<', 0, b'?', 0, ..] => Some(encoding_rs::UTF_16LE),
+            [0, b'<', 0, b'?', ..] => Some(encoding_rs::UTF_16BE),
+            _ => declared_encoding(bytes.trim_ascii_start()),
         })
+        .or_else(fallback)
         .unwrap_or(encoding_rs::UTF_8);
     encoding.decode(bytes).0
 }

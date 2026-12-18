@@ -26,6 +26,7 @@ Every food-for-thought epic holds a copy of this file. Epic E26 commits it to th
 - Embedded migrations run at startup, after an automatic backup.
 - Rough schema:
   - `feeds`: URL, source type, plugin config (JSON), folder, ETag/Last-Modified, `next_fetch_at`, error state
+  - `feed_urls`: former URLs after permanent redirects, scoped to the subscription and removed on unsubscribe
   - `entry_identities` and `entry_keys` map publisher IDs and fallback keys to stable integers within a feed
   - `entries`: identity, feed, URL, title, author, dates, original content
   - `entry_state`: read, starred, timestamps. Separate, so that feed updates never touch it
