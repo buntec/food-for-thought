@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
 import { useQueryClient, type InfiniteData, type Query, type QueryClient } from '@tanstack/react-query'
-import type { Entry, EntryDetail, EntryPage, EntryQuery, Feed, LibraryEvent } from './api.generated'
+import type { Entry, EntryDetail, EntryLookup, EntryPage, EntryQuery, Feed, LibraryEvent } from './api.generated'
 import { connect, type Connection } from './events'
-import { api, entryPage, limited, post, RequestError, supersede, writes } from './reading'
+import { entryPage, limited, RequestError, send, supersede, writes } from './reading'
 
 type List = InfiniteData<EntryPage>
 type Part = 'feeds' | 'lists' | 'article'
@@ -16,6 +16,15 @@ const parts: Record<Exclude<LibraryEvent['type'], 'fetch'>, Part[]> = {
 }
 
 const pageSize = 50
+
+const running = new WeakMap<QueryClient, (changed: Part[]) => void>()
+
+/** Applies a change made here to open lists and the article without moving
+ * them, even if no event arrives for it. */
+export function syncLibrary(client: QueryClient, changed: Part[]) {
+  supersede()
+  running.get(client)?.(changed)
+}
 
 /** Updates loaded rows and adds older entries that now match the filter.
  * Rows that stopped matching stay, so that the list holds still.
@@ -113,8 +122,8 @@ function synchronizer(client: QueryClient, onExpired: () => void) {
       const open = cache.findAll({ queryKey: ['entry'], type: 'active' }).map(q => q.queryKey[1] as number)
       const rest = [...new Set([...loaded, ...open])].filter(id => !current.has(id))
       for (let i = 0; i < rest.length; i += 1000) {
-        const found = await api<Entry[]>('entries/lookup',
-          { ...post({ ids: rest.slice(i, i + 1000) }), signal: limited(signal) })
+        const found = await send<Entry[]>('POST', 'entries/lookup',
+          { ids: rest.slice(i, i + 1000) } satisfies EntryLookup, limited(signal))
         for (const entry of found) current.set(entry.id, entry)
       }
       signal.throwIfAborted()
@@ -226,6 +235,7 @@ export function useLive(onExpired: () => void) {
   const [fetching, setFetching] = useState<ReadonlySet<number>>(new Set())
   useEffect(() => {
     const sync = synchronizer(client, onExpired)
+    running.set(client, sync.add)
     let reconnect = false
     const disconnect = connect({
       onExpired,
@@ -252,6 +262,7 @@ export function useLive(onExpired: () => void) {
     })
     return () => {
       disconnect()
+      running.delete(client)
       sync.stop()
     }
   }, [client, onExpired])

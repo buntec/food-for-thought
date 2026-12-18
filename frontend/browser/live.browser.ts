@@ -5,7 +5,7 @@ import { expect, test, type BrowserContext, type Page } from '@playwright/test'
 // A small library behind a real event stream, shared by every page of the context.
 class Library {
   entries = Array.from({ length: 100 }, (_, i) => this.entry(100 - i))
-  feed = { id: 1, title: 'Journal', url: 'https://example.org', folder_id: null as number | null, last_error: null as string | null }
+  feed = { id: 1, source: 'feed', title: 'Journal', url: 'https://example.org', folder_id: null as number | null, last_error: null as string | null }
   text = '<p>Article text</p>'.repeat(80)
   streams = new Set<ServerResponse>()
   connections = 0
@@ -172,7 +172,7 @@ test('changes elsewhere update rows, the open article and feed status', async ({
   library.feed.last_error = 'Timed out'
   library.send({ type: 'fetch', feed_id: 1, active: false })
   library.send({ type: 'refresh', completed: 1, failed: 1 })
-  await expect(page.getByLabel('Refresh failed')).toBeVisible()
+  await expect(page.getByLabel('Has a problem')).toBeVisible()
   await expect(page.getByLabel('Refreshing')).toHaveCount(0)
 })
 

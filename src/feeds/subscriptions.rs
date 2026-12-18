@@ -198,6 +198,40 @@ impl Storage {
         }
     }
 
+    /// Point a subscription at a feed fetched from another address, keeping its
+    /// settings, articles and their state. Returns false if another
+    /// subscription already uses the address.
+    pub async fn replace_url(
+        &self,
+        id: i64,
+        config: FeedConfig,
+        result: FetchResult,
+        default_interval: u32,
+    ) -> Result<bool, StorageError> {
+        self.write(move |db| {
+            let tx = db.transaction()?;
+            if existing(&tx, &config, result.permanent_url.as_deref())?
+                .is_some_and(|owner| owner != id)
+            {
+                return Ok(false);
+            }
+            let changed = tx.execute(
+                "UPDATE feeds SET url=?1 WHERE id=?2 AND url<>?1",
+                (&config.url, id),
+            )?;
+            // The old address was wrong, not moved. Leave it and its aliases
+            // free for another subscription. store_success records a new redirect.
+            if changed > 0 {
+                tx.execute("DELETE FROM feed_urls WHERE feed_id=?", [id])?;
+            }
+            let now = tx.query_row("SELECT unixepoch()", [], |row| row.get(0))?;
+            super::store_success(&tx, id, result, now, default_interval)?;
+            tx.commit()?;
+            Ok(true)
+        })
+        .await
+    }
+
     async fn subscribe_in(
         &self,
         config: FeedConfig,

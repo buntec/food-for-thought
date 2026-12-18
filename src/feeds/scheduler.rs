@@ -93,7 +93,7 @@ impl Drop for DeferOnPanic<'_> {
 }
 
 impl Scheduler {
-    /// Schedules subscriptions with source "feed".
+    /// Schedules subscriptions with source "feed" or "css".
     pub fn new(db: Storage, source: impl Source<Error = FetchError> + 'static) -> Self {
         Self {
             db,
@@ -119,7 +119,7 @@ impl Scheduler {
 
     fn adapter(&self, source: &str) -> Option<&dyn Source<Error = FetchError>> {
         match source {
-            "feed" => Some(self.source.as_ref()),
+            "feed" | "css" => Some(self.source.as_ref()),
             s if s.starts_with("plugin:") => Some(self.plugins.as_ref()?),
             _ => None,
         }
@@ -160,20 +160,12 @@ impl Scheduler {
     ) -> Result<(), StorageError> {
         let default = self.interval;
         self.db
-            .write(move |db| {
-                let changed = db.execute(
-                    "UPDATE feeds SET fetch_interval_seconds=?1,
-                next_fetch_at=CASE WHEN last_success_at IS NOT NULL AND error_count=0
-                    AND next_fetch_at IS NOT NULL THEN last_success_at + coalesce(?1, ?2)
-                    ELSE next_fetch_at END WHERE id=?3",
-                    (seconds.map(NonZeroU32::get), default, id),
-                )?;
-                if changed == 0 {
-                    return Err(rusqlite::Error::QueryReturnedNoRows);
-                }
-                Ok(())
-            })
+            .write(move |db| store_interval(db, id, seconds, default))
             .await
+    }
+
+    pub(crate) fn default_interval(&self) -> u32 {
+        self.interval
     }
 
     /// Explicit refresh bypasses local backoff and can revive a gone feed.
@@ -245,7 +237,7 @@ impl Scheduler {
                 .read(move |db| {
                     db.prepare(
                         "SELECT next_fetch_at,id FROM feeds
-                     WHERE (next_fetch_at,id) > (?,?) AND next_fetch_at <= ? AND (source='feed' OR (? AND source GLOB 'plugin:*'))
+                     WHERE (next_fetch_at,id) > (?,?) AND next_fetch_at <= ? AND (source IN ('feed','css') OR (? AND source GLOB 'plugin:*'))
                      ORDER BY next_fetch_at,id LIMIT 64",
                     )?
                     .query_map((cursor.0, cursor.1, now, plugins), |row| {
@@ -297,9 +289,9 @@ impl Scheduler {
     }
 
     async fn claim(&self, id: i64, mode: Mode) -> Result<Claim, StorageError> {
-        // Never create a permanent lock file for a typo. Batch and scheduled
-        // IDs already came from the database. Recheck every mode under lock.
-        if mode == Mode::Explicit
+        // Never create a permanent lock file for a typo or a stale client's ID.
+        // Scheduled IDs just came from the database. Recheck every mode under lock.
+        if mode != Mode::Scheduled
             && !self
                 .db
                 .read(move |db| {
@@ -425,6 +417,25 @@ impl Scheduler {
             })
             .await
     }
+}
+
+pub(crate) fn store_interval(
+    db: &rusqlite::Connection,
+    id: i64,
+    seconds: Option<NonZeroU32>,
+    default: u32,
+) -> rusqlite::Result<()> {
+    let changed = db.execute(
+        "UPDATE feeds SET fetch_interval_seconds=?1,
+         next_fetch_at=CASE WHEN last_success_at IS NOT NULL AND error_count=0
+             AND next_fetch_at IS NOT NULL THEN last_success_at + coalesce(?1, ?2)
+             ELSE next_fetch_at END WHERE id=?3",
+        (seconds.map(NonZeroU32::get), default, id),
+    )?;
+    if changed == 0 {
+        return Err(rusqlite::Error::QueryReturnedNoRows);
+    }
+    Ok(())
 }
 
 fn unchanged(before: &Feed, after: &Feed) -> bool {

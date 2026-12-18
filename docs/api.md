@@ -18,9 +18,10 @@ The Rust test suite checks the file byte for byte.
 | PUT /folders/{id} | FolderName | 204 after rename |
 | DELETE /folders/{id} | | 204, moves feeds out of the folder |
 | POST /feeds | AddFeed | Subscription |
-| PUT /feeds/{id} | FeedSettings | 204, supply both custom_title and folder_id. Null clears a field |
+| PUT /feeds/{id} | FeedSettings | 204, supply custom_title, folder_id and fetch_interval_seconds. Null clears a field |
+| PUT /feeds/{id}/url | FeedUrl | Subscription, after finding a working feed there |
 | DELETE /feeds/{id} | | 204, also deletes articles and their state |
-| POST /feeds/{id}/refresh | | RefreshResult |
+| POST /feeds/{id}/refresh | | RefreshResult. Takes RefreshQuery parameters |
 | POST /folders/{id}/refresh | | RefreshResult[] |
 | POST /feeds/refresh | | RefreshResult[] |
 
@@ -40,12 +41,24 @@ remain selectable and use the stored display title. For `kind: "choices"`, show 
 candidates in order, including any errors. No subscription has been created yet.
 POST the chosen URL and desired folder ID to /feeds.
 
+To correct a feed's address, PUT a feed or site URL to /feeds/{id}/url. Discovery works as
+for a new subscription, including `choices` to pick from and PUT again. The address changes
+only together with a successful fetch, so a failed attempt leaves the subscription as it was.
+Articles, their state and the feed's settings stay. Another subscription's URL returns
+`conflict`, and plugin feeds return `unsupported`. If discovery leads to the feed's current
+address, this acts as a refresh of that feed, including its publisher's retry deadline. The old address can be followed again.
+
+A null fetch_interval_seconds uses the default of one hour. Changing it reschedules healthy feeds.
+
 Refresh waits for the scheduler's manual attempt. Inspect each result's error even on
 HTTP 200. A skipped rate-limited feed includes its persisted retry_at deadline.
 Batch refreshes run up to eight jobs at once, subject to the shared four-request
 limit per host. They skip gone feeds and return results in ascending feed ID order.
 A storage failure for one feed produces an internal error for that item and the
 other attempts continue. The request stays open until the batch finishes.
+To show progress, refresh feeds one by one with `batch=true`, which skips gone feeds as a batch does.
+Without it the request is a named retry and probes them. A result's `error.problem` is set only
+if a fetch failed, and null if the feed was skipped. A `gone` code can mean either.
 Disconnecting may cancel outstanding attempts. On shutdown the server stops
 starting batch jobs and cancels pending manual fetches. Cancelled attempts
 return a result with error code `busy`. Interrupted subscription discovery
@@ -114,7 +127,9 @@ whole library through that snapshot. The result counts newly read entries.
 
 Library errors return ApiError. Choice.error and RefreshResult.error use the
 same object on failure and null on success. Branch on the stable code. Display
-message only as plain text. Its wording can change. For rate_limited, a known
+message only as plain text. Its wording can change. For failed fetches, `problem` says what
+went wrong in a form to base advice on. Feed.problem does the same for last_error.
+Plugin failures other than rate limits are `other`. For rate_limited, a known
 Retry-After delay appears in retry_after_seconds, rounded up to whole seconds
 and capped at seven days like the scheduler.
 For a refresh skipped because the deadline is still active, use the result's

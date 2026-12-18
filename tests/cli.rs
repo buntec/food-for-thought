@@ -1464,6 +1464,131 @@ mod subscriptions {
         assert!(requested.load(Ordering::SeqCst));
     }
 
+    #[tokio::test]
+    async fn css_does_not_use_icon_title_as_feed_title() {
+        let tmp = tempfile::tempdir().unwrap();
+        const PAGE: &str =
+            r#"<svg><title>Menu icon</title></svg><article><a href="/story">Story</a></article>"#;
+        let site = serve_fixture(Router::new().route("/", get(|| async { PAGE }))).await;
+        let added = run(
+            tmp.path(),
+            &["add", &site, "--item", "article", "--link", "a"],
+            0,
+        )
+        .await;
+        assert_eq!(added["title"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn css_preview_and_refresh_preserve_entries_on_layout_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let changed = Arc::new(AtomicBool::new(false));
+        let flag = changed.clone();
+        let site = serve_fixture(Router::new().route(
+            "/",
+            get(move || async move {
+                if flag.load(Ordering::SeqCst) {
+                    include_str!("fixtures/listings.html")
+                } else {
+                    include_str!("fixtures/cards.html")
+                }
+            }),
+        ))
+        .await;
+        let args = [
+            "add",
+            &site,
+            "--item",
+            "article",
+            "--link",
+            "h2 a",
+            "--title",
+            "h2",
+            "--date",
+            "time",
+            "--content",
+            "section",
+        ];
+        let preview = run(root, &[&args[..], &["--preview"]].concat(), 0).await;
+        let first = &preview["entries"][0];
+        assert_eq!(first["url"], format!("{site}/archive/one"));
+        assert_eq!(first["title"], "Cats & dogs");
+        assert_eq!(first["published_at"], 1735689600);
+        assert_eq!(first["content"], "Some <b>news</b>");
+        assert_eq!(preview["warnings"].as_array().unwrap().len(), 3);
+        for (link, message) in [("[", "invalid CSS"), (".missing", "link selector")] {
+            let error = run(
+                root,
+                &["add", &site, "--item", "article", "--link", link],
+                1,
+            )
+            .await;
+            assert!(error.to_string().contains(message), "{error}");
+        }
+        assert_eq!(run(root, &["list"], 0).await, json!([]));
+        let added = run(root, &args, 0).await;
+        assert_eq!(added["created"], true);
+        assert_eq!(added["warnings"], preview["warnings"]);
+        let mut args = args;
+        args[3] = "  article ";
+        args[5] = "h2 a ";
+        args[7] = " h2";
+        assert_eq!(run(root, &args, 0).await["created"], false);
+        let original = run(root, &["entries"], 0).await;
+        assert_eq!(original.as_array().unwrap().len(), 2);
+        changed.store(true, Ordering::SeqCst);
+        let failure = run(root, &["refresh"], 3).await;
+        assert!(
+            failure[0]["error"]
+                .as_str()
+                .unwrap()
+                .contains("item selector")
+        );
+        assert_eq!(
+            run(root, &["list"], 0).await[0]["last_error"],
+            failure[0]["error"]
+        );
+        let table = run(
+            root,
+            &[
+                "add",
+                &site,
+                "--item",
+                "tr",
+                "--link",
+                "a",
+                "--date",
+                "td:last-child",
+                "--preview",
+            ],
+            0,
+        )
+        .await;
+        assert_eq!(table["entries"][0]["published_at"], 1797595200);
+        assert_eq!(table["entries"][1]["published_at"], 1797508800);
+        let bare = run(
+            root,
+            &[
+                "add",
+                &site,
+                "--item",
+                "td a",
+                "--link",
+                ":scope",
+                "--preview",
+            ],
+            0,
+        )
+        .await;
+        assert_eq!(bare["entries"][1]["title"], "Second");
+        assert_eq!(bare["entries"][1]["url"], format!("{site}/two"));
+        changed.store(false, Ordering::SeqCst);
+        assert_eq!(run(root, &["refresh", "1"], 0).await[0]["added"], 0);
+        assert_eq!(run(root, &["entries"], 0).await, original);
+        assert!(run(root, &["list"], 0).await[0]["last_error"].is_null());
+    }
+
     pub(super) async fn serve_fixture(app: Router) -> String {
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let site = format!("http://{}", socket.local_addr().unwrap());

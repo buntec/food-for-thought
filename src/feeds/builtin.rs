@@ -20,6 +20,8 @@ pub enum TemporaryError {
     Transport(#[from] HttpError),
     #[error("temporary HTTP failure: {0}")]
     Status(StatusCode),
+    #[error("{0}")]
+    Selector(String),
     #[error("feed parser failed: {0}")]
     Parser(#[from] tokio::task::JoinError),
 }
@@ -55,6 +57,12 @@ impl Source for FeedSource {
         state: &'a FetchState,
     ) -> FetchFuture<'a, Self::Error> {
         Box::pin(async move {
+            if config.source == "css" {
+                return self
+                    .fetch_css(config, state)
+                    .await
+                    .map(|(result, _)| result);
+            }
             match self.load(&config.url, state).await? {
                 Document::Feed(result) => Ok(result),
                 Document::Other(_) => Err(FetchError::NotFeed),
@@ -69,6 +77,15 @@ impl FeedSource {
     }
 
     pub(super) async fn load(&self, url: &str, old: &FetchState) -> Result<Document, FetchError> {
+        let (response, unchanged) = self.request(url, old).await?;
+        let fingerprint = old.source_state["discovery_digest"].is_string();
+        Self::document(response, unchanged.then_some(old), fingerprint).await
+    }
+    pub(super) async fn request(
+        &self,
+        url: &str,
+        old: &FetchState,
+    ) -> Result<(Response, bool), FetchError> {
         let mut target = Url::parse(old.source_state["validator_url"].as_str().unwrap_or(url))
             .map_err(|_| TemporaryError::Transport(HttpError::InvalidUrl))?;
         target.set_fragment(None);
@@ -89,15 +106,14 @@ impl FeedSource {
             .map_err(TemporaryError::from)?;
         let unchanged =
             response.status == StatusCode::NOT_MODIFIED && conditional && response.url == target;
-        let fingerprint = old.source_state["discovery_digest"].is_string();
-        Self::document(response, unchanged.then_some(old), fingerprint).await
+        Ok((response, unchanged))
     }
 
-    pub(super) async fn document(
-        response: Response,
+    pub(super) fn metadata(
+        response: &Response,
         previous: Option<&FetchState>,
         fingerprint: bool,
-    ) -> Result<Document, FetchError> {
+    ) -> Result<FetchResult, FetchError> {
         let status = response.status;
         let unchanged = previous.is_some();
         let header = |name| response.headers.get(name).and_then(|v| v.to_str().ok());
@@ -129,11 +145,20 @@ impl FeedSource {
             }
             state.source_state = metadata;
         }
-        let mut result = FetchResult {
+        let result = FetchResult {
             state,
             permanent_url: response.permanent_url.clone().map(Into::into),
             ..Default::default()
         };
+        Ok(result)
+    }
+    pub(super) async fn document(
+        response: Response,
+        previous: Option<&FetchState>,
+        fingerprint: bool,
+    ) -> Result<Document, FetchError> {
+        let mut result = Self::metadata(&response, previous, fingerprint)?;
+        let unchanged = previous.is_some();
         if unchanged {
             return Ok(Document::Feed(result));
         }
