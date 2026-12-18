@@ -1,0 +1,522 @@
+use crate::{
+    feeds::{
+        Discovery, DiscoveryError, FeedConfig, FeedSource, FetchError, Refresh, Scheduler, Skip,
+        discover,
+    },
+    http::HttpClient,
+    storage::{Storage, StorageError},
+};
+use axum::{
+    Extension, Json, Router,
+    extract::Path,
+    http::StatusCode as Status,
+    response::{IntoResponse, Response},
+    routing::{get, patch, post, put},
+};
+use futures_util::{StreamExt, stream};
+use rusqlite::params;
+use serde::{Deserialize, Serialize};
+
+mod entries;
+#[cfg(test)]
+mod tests;
+
+pub(super) fn routes() -> Router {
+    Router::new()
+        .route("/feeds", get(feeds).post(add))
+        .route("/feeds/{id}", put(edit).delete(remove))
+        .route("/feeds/{id}/refresh", post(refresh))
+        .route("/feeds/refresh", post(refresh_all))
+        .route("/folders", get(folders).post(create))
+        .route("/folders/{id}", put(rename).delete(delete_folder))
+        .route("/folders/{id}/refresh", post(refresh_folder))
+        .route("/entries", get(entries::list))
+        .route("/entries/state", patch(entries::update))
+        .route("/entries/mark-read", post(entries::mark_read))
+        .fallback(|| async { Code::NotFound })
+        .method_not_allowed_fallback(|| async { Code::MethodNotAllowed })
+        .layer(axum::middleware::map_response(normalize))
+}
+
+// Path, query, and JSON extractor rejections otherwise have text bodies.
+async fn normalize(response: Response) -> Response {
+    let status = response.status();
+    if status.is_client_error()
+        && response
+            .headers()
+            .get("content-type")
+            .is_none_or(|v| v != "application/json")
+    {
+        return (status, Json(ApiError::from(Code::InvalidRequest))).into_response();
+    }
+    response
+}
+
+#[derive(Serialize, Clone, Copy, Debug, thiserror::Error)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+enum Code {
+    #[error("Invalid request")]
+    InvalidRequest,
+    #[error("Invalid feed URL")]
+    InvalidUrl,
+    #[error("Item not found")]
+    NotFound,
+    #[error("Method not allowed")]
+    MethodNotAllowed,
+    #[error("Name already in use")]
+    Conflict,
+    #[error("Response is not a valid feed")]
+    NotFeed,
+    #[error("Feed fetch failed")]
+    FetchFailed,
+    #[error("Feed is rate limited")]
+    RateLimited,
+    #[error("Feed is gone")]
+    Gone,
+    #[error("Feed refresh is busy")]
+    Busy,
+    #[error("Feed changed during refresh")]
+    Changed,
+    #[error("Feed is disabled")]
+    Disabled,
+    #[error("Unsupported feed source")]
+    Unsupported,
+    #[error("Internal server error")]
+    Internal,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+struct ApiError {
+    code: Code,
+    message: String,
+    retry_after_seconds: Option<u64>,
+}
+impl From<Code> for ApiError {
+    fn from(code: Code) -> Self {
+        Self {
+            code,
+            message: code.to_string(),
+            retry_after_seconds: None,
+        }
+    }
+}
+impl IntoResponse for Code {
+    fn into_response(self) -> Response {
+        ApiError::from(self).into_response()
+    }
+}
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        use Code::*;
+        let status = match self.code {
+            InvalidRequest | InvalidUrl => Status::BAD_REQUEST,
+            NotFound => Status::NOT_FOUND,
+            MethodNotAllowed => Status::METHOD_NOT_ALLOWED,
+            Conflict | Busy | Changed | Disabled => Status::CONFLICT,
+            NotFeed | Unsupported => Status::UNPROCESSABLE_ENTITY,
+            Gone => Status::GONE,
+            RateLimited => Status::TOO_MANY_REQUESTS,
+            FetchFailed => Status::BAD_GATEWAY,
+            Internal => Status::INTERNAL_SERVER_ERROR,
+        };
+        (status, Json(self)).into_response()
+    }
+}
+impl From<StorageError> for Code {
+    fn from(err: StorageError) -> Self {
+        if matches!(err, StorageError::Sql(rusqlite::Error::QueryReturnedNoRows)) {
+            return Self::NotFound;
+        }
+        if let StorageError::Sql(rusqlite::Error::SqliteFailure(e, _)) = &err {
+            match e.extended_code {
+                rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE => return Self::Conflict,
+                rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY => return Self::NotFound,
+                _ => {}
+            }
+        }
+        tracing::error!(%err,"library request failed");
+        Self::Internal
+    }
+}
+impl From<StorageError> for ApiError {
+    fn from(err: StorageError) -> Self {
+        Code::from(err).into()
+    }
+}
+
+impl From<FetchError> for ApiError {
+    fn from(err: FetchError) -> Self {
+        use std::error::Error;
+        let mut message = err.to_string();
+        // reqwest omits connection diagnostics from Display.
+        if let FetchError::Temporary(crate::feeds::TemporaryError::Transport(
+            crate::http::HttpError::Request(request),
+        )) = &err
+            && request.is_connect()
+        {
+            let mut cause = request.source();
+            while let Some(e) = cause {
+                if let Some(io) = e.downcast_ref::<std::io::Error>() {
+                    message.push_str(&format!(" ({io})"));
+                    break;
+                }
+                cause = e.source();
+            }
+        }
+        let retry_after_seconds = err.retry_after_seconds();
+        let code = match err {
+            FetchError::NotFeed => Code::NotFeed,
+            FetchError::Temporary(_) => Code::FetchFailed,
+            FetchError::RateLimited { .. } => Code::RateLimited,
+            FetchError::Gone(_) => Code::Gone,
+        };
+        Self {
+            code,
+            message,
+            retry_after_seconds,
+        }
+    }
+}
+type Reply<T> = Result<Json<T>, Code>;
+type Db = Extension<Storage>;
+type Http = Extension<HttpClient>;
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+struct Feed {
+    id: i64,
+    url: String,
+    title: Option<String>,
+    custom_title: Option<String>,
+    site_url: Option<String>,
+    folder_id: Option<i64>,
+    unread: i64,
+    last_error: Option<String>,
+    last_success_at: Option<i64>,
+    retry_after_until: Option<i64>,
+    gone_at: Option<i64>,
+}
+
+async fn feeds(Extension(db): Db) -> Reply<Vec<Feed>> {
+    const SQL: &str = "SELECT f.id,f.url,f.title,f.custom_title,f.site_url,f.folder_id,
+        f.last_error,f.last_success_at,f.retry_after_until,f.gone_at,
+        (SELECT count(*) FROM entry_state WHERE feed_id=f.id AND read_at IS NULL) AS unread
+        FROM feeds f ORDER BY id";
+    let rows = db
+        .read(|db| {
+            db.prepare(SQL)?
+                .query_map([], |r| {
+                    Ok(Feed {
+                        id: r.get("id")?,
+                        url: r.get("url")?,
+                        title: r.get("title")?,
+                        custom_title: r.get("custom_title")?,
+                        site_url: r.get("site_url")?,
+                        folder_id: r.get("folder_id")?,
+                        unread: r.get("unread")?,
+                        last_error: r.get("last_error")?,
+                        last_success_at: r.get("last_success_at")?,
+                        retry_after_until: r.get("retry_after_until")?,
+                        gone_at: r.get("gone_at")?,
+                    })
+                })?
+                .collect()
+        })
+        .await?;
+    Ok(Json(rows))
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+struct Folder {
+    id: i64,
+    name: String,
+    unread: i64,
+}
+
+async fn folders(Extension(db): Db) -> Reply<Vec<Folder>> {
+    const SQL: &str = "SELECT d.id,d.name,
+        (SELECT count(*) FROM feeds f JOIN entry_state s ON s.feed_id=f.id
+         WHERE f.folder_id=d.id AND s.read_at IS NULL)
+        FROM folders d ORDER BY d.name";
+    let rows = db
+        .read(|db| {
+            db.prepare(SQL)?
+                .query_map([], |r| {
+                    Ok(Folder {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        unread: r.get(2)?,
+                    })
+                })?
+                .collect()
+        })
+        .await?;
+    Ok(Json(rows))
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+struct AddFeed {
+    url: String,
+    #[cfg_attr(test,ts(optional=nullable))]
+    folder_id: Option<i64>,
+}
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+struct Choice {
+    url: String,
+    title: Option<String>,
+    error: Option<ApiError>,
+}
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Subscription {
+    Subscribed { id: i64, created: bool },
+    Choices { choices: Vec<Choice> },
+}
+
+async fn check_folder(db: &Storage, folder: Option<i64>) -> Result<(), Code> {
+    if let Some(id) = folder {
+        let exists: bool = db
+            .read(move |db| {
+                db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM folders WHERE id=?)",
+                    [id],
+                    |r| r.get(0),
+                )
+            })
+            .await?;
+        if !exists {
+            return Err(Code::NotFound);
+        }
+    }
+    Ok(())
+}
+
+async fn add(
+    Extension(db): Db,
+    Extension(http): Http,
+    Json(input): Json<AddFeed>,
+) -> Result<Json<Subscription>, ApiError> {
+    let url = FeedConfig::parse_url(&input.url).map_err(|_| Code::InvalidUrl)?;
+    check_folder(&db, input.folder_id).await?;
+    let config = FeedConfig::builtin(url.into());
+    let mut candidates = discover(&db, http, config).await.map_err(|e| match e {
+        DiscoveryError::Fetch(err) => ApiError::from(err),
+        DiscoveryError::Storage(err) => ApiError::from(err),
+    })?;
+    if candidates.is_empty() {
+        return Err(Code::NotFeed.into());
+    }
+    if candidates.len() == 1 {
+        let c = candidates.pop().unwrap();
+        let (id, created) = db
+            .subscribe_discovered(c.config, c.result?, input.folder_id)
+            .await?;
+        return Ok(Json(Subscription::Subscribed { id, created }));
+    }
+    let mut choices = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        let (title, error) = match candidate.result {
+            Ok(Discovery::Fetched(feed)) => (feed.details.and_then(|d| d.title), None),
+            Ok(Discovery::Existing { id, .. }) => {
+                let title = db
+                    .read(move |db| {
+                        db.query_row(
+                            "SELECT coalesce(custom_title,title) FROM feeds WHERE id=?",
+                            [id],
+                            |r| r.get(0),
+                        )
+                    })
+                    .await?;
+                (title, None)
+            }
+            Err(err) => (None, Some(err.into())),
+        };
+        choices.push(Choice {
+            url: candidate.config.url,
+            title,
+            error,
+        });
+    }
+    Ok(Json(Subscription::Choices { choices }))
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+struct FeedSettings {
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    custom_title: Option<String>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    folder_id: Option<i64>,
+}
+fn changed(ok: bool) -> Result<Status, Code> {
+    ok.then_some(Status::NO_CONTENT).ok_or(Code::NotFound)
+}
+async fn edit(
+    Extension(db): Db,
+    Path(id): Path<i64>,
+    Json(settings): Json<FeedSettings>,
+) -> Result<Status, Code> {
+    let title = settings.custom_title.map(clean).transpose()?;
+    changed(
+        db.write(move |db| {
+            db.execute(
+                "UPDATE feeds SET custom_title=?,folder_id=? WHERE id=?",
+                params![title, settings.folder_id, id],
+            )
+        })
+        .await?
+            > 0,
+    )
+}
+async fn remove(Extension(db): Db, Path(id): Path<i64>) -> Result<Status, Code> {
+    changed(db.remove_feed(id).await?)
+}
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+struct FolderName {
+    name: String,
+}
+fn clean(s: String) -> Result<String, Code> {
+    let s = s.trim();
+    if s.is_empty() || s.contains('\0') {
+        return Err(Code::InvalidRequest);
+    }
+    Ok(s.to_owned())
+}
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+struct FolderId {
+    id: i64,
+}
+async fn create(Extension(db): Db, Json(input): Json<FolderName>) -> Reply<FolderId> {
+    Ok(Json(FolderId {
+        id: db.ensure_folder(clean(input.name)?).await?,
+    }))
+}
+async fn rename(
+    Extension(db): Db,
+    Path(id): Path<i64>,
+    Json(input): Json<FolderName>,
+) -> Result<Status, Code> {
+    let name = clean(input.name)?;
+    changed(
+        db.write(move |db| db.execute("UPDATE folders SET name=? WHERE id=?", params![name, id]))
+            .await?
+            > 0,
+    )
+}
+async fn delete_folder(Extension(db): Db, Path(id): Path<i64>) -> Result<Status, Code> {
+    changed(
+        db.write(move |db| db.execute("DELETE FROM folders WHERE id=?", [id]))
+            .await?
+            > 0,
+    )
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+struct RefreshResult {
+    feed_id: i64,
+    added: usize,
+    error: Option<ApiError>,
+    retry_at: Option<i64>,
+}
+fn outcome(feed_id: i64, r: Refresh) -> RefreshResult {
+    let mut result = RefreshResult {
+        feed_id,
+        added: 0,
+        error: None,
+        retry_at: None,
+    };
+    result.error = match r {
+        Refresh::Added(n) => {
+            result.added = n;
+            None
+        }
+        Refresh::Failed(e) => Some(e.into()),
+        Refresh::Skipped(reason) => Some(
+            match reason {
+                Skip::Busy | Skip::Cancelled => Code::Busy,
+                Skip::Missing => Code::NotFound,
+                Skip::Gone => Code::Gone,
+                Skip::Disabled => Code::Disabled,
+                Skip::RetryAt(t) => {
+                    result.retry_at = Some(t);
+                    Code::RateLimited
+                }
+                Skip::Changed => Code::Changed,
+                Skip::Unsupported(_) => Code::Unsupported,
+            }
+            .into(),
+        ),
+    };
+    result
+}
+async fn refresh(
+    Extension(db): Db,
+    Extension(http): Http,
+    Path(id): Path<i64>,
+) -> Reply<RefreshResult> {
+    let r = Scheduler::new(db, FeedSource::new(http))
+        .refresh(id)
+        .await?;
+    if matches!(r, Refresh::Skipped(Skip::Missing)) {
+        return Err(Code::NotFound);
+    }
+    Ok(Json(outcome(id, r)))
+}
+async fn refresh_all(Extension(db): Db, Extension(http): Http) -> Reply<Vec<RefreshResult>> {
+    batch(db, http, None).await
+}
+async fn refresh_folder(
+    Extension(db): Db,
+    Extension(http): Http,
+    Path(id): Path<i64>,
+) -> Reply<Vec<RefreshResult>> {
+    batch(db, http, Some(id)).await
+}
+async fn batch(db: Storage, http: HttpClient, folder: Option<i64>) -> Reply<Vec<RefreshResult>> {
+    check_folder(&db, folder).await?;
+    let ids = if let Some(folder) = folder {
+        db.read(move |db| {
+            db.prepare("SELECT id FROM feeds WHERE folder_id=?")?
+                .query_map([folder], |r| r.get(0))?
+                .collect()
+        })
+        .await?
+    } else {
+        db.feed_ids().await?
+    };
+    let scheduler = Scheduler::new(db, FeedSource::new(http));
+    // Refill slots as soon as any feed finishes, even if the first is slow.
+    let scheduler = &scheduler;
+    let mut results = stream::iter(ids)
+        .map(|feed_id| async move {
+            match scheduler.refresh_in_batch(feed_id).await {
+                Ok(r) => outcome(feed_id, r),
+                Err(err) => {
+                    tracing::error!(feed_id,%err,"batch refresh failed");
+                    RefreshResult {
+                        feed_id,
+                        added: 0,
+                        error: Some(Code::Internal.into()),
+                        retry_at: None,
+                    }
+                }
+            }
+        })
+        .buffer_unordered(8)
+        .collect::<Vec<_>>()
+        .await;
+    results.sort_unstable_by_key(|r| r.feed_id);
+    Ok(Json(results))
+}

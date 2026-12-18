@@ -6,11 +6,14 @@ use tokio::net::TcpListener;
 
 use crate::storage::Storage;
 mod access;
+mod api;
 pub use access::{Listener, set_password};
 use tokio::{sync::watch, task::JoinSet};
 
 #[derive(Debug, Error)]
 pub enum ServerError {
+    #[error(transparent)]
+    Http(#[from] crate::http::HttpError),
     #[error(transparent)]
     Config(#[from] crate::ConfigError),
     #[error("listener {address}: cannot read {}: {source}", path.display())]
@@ -39,6 +42,7 @@ pub enum ServerError {
 }
 
 pub async fn serve(listeners: Vec<Listener>, storage: Storage) -> Result<(), ServerError> {
+    let http = crate::http::HttpClient::new()?;
     let mut bound = Vec::new();
     for config in &listeners {
         config.validate()?;
@@ -56,6 +60,7 @@ pub async fn serve(listeners: Vec<Listener>, storage: Storage) -> Result<(), Ser
         let policy = config.policy(address, &storage.data_dir)?;
         let app = router()
             .layer(Extension(storage.clone()))
+            .layer(Extension(http.clone()))
             .layer(axum::middleware::from_fn_with_state(policy, access::guard));
         bound.push((address, listener, app));
     }
@@ -120,7 +125,7 @@ fn shutdown_signals() -> io::Result<impl AsyncFnMut()> {
 }
 
 fn router() -> Router {
-    let api = Router::new().route("/health", get(|| async { "ok" }));
+    let api = api::routes().route("/health", get(|| async { "ok" }));
     let app = Router::new().nest_service("/api", api);
     #[cfg(embed_frontend)]
     let app = app.fallback_service(get(frontend::serve));

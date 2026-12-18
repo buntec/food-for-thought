@@ -107,3 +107,7 @@ reset:
 # Install the locked frontend dependencies if they are missing or out of date
 _frontend-deps:
     @[ frontend/node_modules/.package-lock.json -nt frontend/package-lock.json ] || npm --prefix frontend ci
+
+# Regenerate the reader API contract
+api-types:
+    cargo test --locked --lib generate_api_types -- --ignored
