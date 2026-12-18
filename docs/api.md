@@ -31,7 +31,9 @@ A subscription URL identifies its source. Subscribe separately to change sources
 Submit a feed or site URL. A missing folder returns 404 before discovery.
 Both the CLI and API default bare hosts to HTTPS and remove fragments. A single match subscribes
 immediately with the first articles. An existing subscription returns its ID with
-`created: false` and keeps its current settings. For `kind: "choices"`, show the
+`created: false` and keeps its current settings. Discovery checks current and former
+subscription URLs before fetching, including on redirects. Existing subscriptions
+remain selectable and use the stored display title. For `kind: "choices"`, show the
 candidates in order, including any errors. No subscription has been created yet.
 POST the chosen URL and desired folder ID to /feeds.
 

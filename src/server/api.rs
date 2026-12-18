@@ -1,5 +1,8 @@
 use crate::{
-    feeds::{FeedConfig, FeedSource, FetchError, Refresh, Scheduler, Skip, discover},
+    feeds::{
+        Discovery, DiscoveryError, FeedConfig, FeedSource, FetchError, Refresh, Scheduler, Skip,
+        discover,
+    },
     http::HttpClient,
     storage::{Storage, StorageError},
 };
@@ -303,32 +306,44 @@ async fn add(
     let url = FeedConfig::parse_url(&input.url).map_err(|_| Code::InvalidUrl)?;
     check_folder(&db, input.folder_id).await?;
     let config = FeedConfig::builtin(url.into());
-    if let Some(id) = db.subscription_id(config.clone()).await? {
-        return Ok(Json(Subscription::Subscribed { id, created: false }));
-    }
-    let mut candidates = discover(http, config).await?;
+    let mut candidates = discover(&db, http, config).await.map_err(|e| match e {
+        DiscoveryError::Fetch(err) => ApiError::from(err),
+        DiscoveryError::Storage(err) => ApiError::from(err),
+    })?;
     if candidates.is_empty() {
         return Err(Code::NotFeed.into());
     }
     if candidates.len() == 1 {
         let c = candidates.pop().unwrap();
         let (id, created) = db
-            .subscribe_in(c.config, c.result?, input.folder_id)
+            .subscribe_discovered(c.config, c.result?, input.folder_id)
             .await?;
         return Ok(Json(Subscription::Subscribed { id, created }));
     }
-    let choices = candidates
-        .into_iter()
-        .map(|c| Choice {
-            url: c.config.url,
-            title: c
-                .result
-                .as_ref()
-                .ok()
-                .and_then(|f| f.details.as_ref()?.title.clone()),
-            error: c.result.err().map(ApiError::from),
-        })
-        .collect();
+    let mut choices = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        let (title, error) = match candidate.result {
+            Ok(Discovery::Fetched(feed)) => (feed.details.and_then(|d| d.title), None),
+            Ok(Discovery::Existing { id, .. }) => {
+                let title = db
+                    .read(move |db| {
+                        db.query_row(
+                            "SELECT coalesce(custom_title,title) FROM feeds WHERE id=?",
+                            [id],
+                            |r| r.get(0),
+                        )
+                    })
+                    .await?;
+                (title, None)
+            }
+            Err(err) => (None, Some(err.into())),
+        };
+        choices.push(Choice {
+            url: candidate.config.url,
+            title,
+            error,
+        });
+    }
     Ok(Json(Subscription::Choices { choices }))
 }
 
@@ -439,7 +454,7 @@ fn outcome(feed_id: i64, r: Refresh) -> RefreshResult {
                     Code::RateLimited
                 }
                 Skip::Changed => Code::Changed,
-                Skip::Unsupported => Code::Unsupported,
+                Skip::Unsupported(_) => Code::Unsupported,
             }
             .into(),
         ),
@@ -471,13 +486,16 @@ async fn refresh_folder(
 }
 async fn batch(db: Storage, http: HttpClient, folder: Option<i64>) -> Reply<Vec<RefreshResult>> {
     check_folder(&db, folder).await?;
-    let ids = db
-        .read(move |db| {
-            db.prepare("SELECT id FROM feeds WHERE ?1 IS NULL OR folder_id=?1")?
-                .query_map([folder], |r| r.get::<_, i64>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()
+    let ids = if let Some(folder) = folder {
+        db.read(move |db| {
+            db.prepare("SELECT id FROM feeds WHERE folder_id=?")?
+                .query_map([folder], |r| r.get(0))?
+                .collect()
         })
-        .await?;
+        .await?
+    } else {
+        db.feed_ids().await?
+    };
     let scheduler = Scheduler::new(db, FeedSource::new(http));
     // Refill slots as soon as any feed finishes, even if the first is slow.
     let scheduler = &scheduler;

@@ -3,7 +3,7 @@ pub mod opml;
 mod subscriptions;
 pub use subscriptions::{EntrySummary, FeedSummary, FeedUrlError};
 mod discovery;
-pub use discovery::{Candidate, discover};
+pub use discovery::{Candidate, Discovery, DiscoveryError, discover};
 mod builtin;
 pub use builtin::{FeedSource, FetchError, TemporaryError};
 mod identity;
@@ -31,7 +31,7 @@ pub struct FetchState {
     pub source_state: Value,
 }
 
-#[derive(Debug, Default, Clone, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq, serde::Serialize)]
 pub struct FeedDetails {
     pub title: Option<String>,
     pub site_url: Option<String>,
@@ -53,7 +53,7 @@ pub struct Feed {
     pub last_error: Option<String>,
 }
 
-#[derive(Debug, Default, Clone, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq, serde::Serialize)]
 pub struct Entry {
     /// Only an explicit publisher ID. Leave missing IDs to the host.
     pub source_id: Option<String>,
@@ -211,6 +211,16 @@ impl Storage {
         .await
     }
 
+    /// Enumerate a batch without decoding source state before taking each lock.
+    pub async fn feed_ids(&self) -> Result<Vec<i64>, StorageError> {
+        self.read(|db| {
+            db.prepare("SELECT id FROM feeds ORDER BY id")?
+                .query_map([], |row| row.get(0))?
+                .collect()
+        })
+        .await
+    }
+
     pub async fn feeds(&self) -> Result<Vec<Feed>, StorageError> {
         self.read(|db| {
             db.prepare("SELECT * FROM feeds ORDER BY id")?
@@ -268,8 +278,12 @@ impl Storage {
         .await
     }
 
-    /// Returns the number of newly inserted articles.
-    pub async fn store_fetch(&self, id: i64, result: FetchResult) -> Result<usize, StorageError> {
+    #[cfg(test)]
+    pub(crate) async fn store_fetch(
+        &self,
+        id: i64,
+        result: FetchResult,
+    ) -> Result<usize, StorageError> {
         self.write(move |db| {
             let tx = db.transaction()?;
             let now = tx.query_row("SELECT unixepoch()", [], |row| row.get(0))?;

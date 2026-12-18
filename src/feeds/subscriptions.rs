@@ -1,4 +1,4 @@
-use super::{FeedConfig, FetchResult, identity};
+use super::{Discovery, FeedConfig, FetchResult, identity};
 use crate::storage::{Storage, StorageError};
 use reqwest::Url;
 use rusqlite::{OptionalExtension, params};
@@ -102,6 +102,24 @@ impl Storage {
         self.read(move |db| existing(db, &config, None)).await
     }
 
+    /// A concurrent import may have subscribed to the original URL during discovery.
+    pub async fn remember_redirect(
+        &self,
+        id: i64,
+        config: FeedConfig,
+    ) -> Result<i64, StorageError> {
+        self.write(move |db| {
+            let tx = db.transaction()?;
+            if let Some(owner) = existing(&tx, &config, None)? {
+                return Ok(owner);
+            }
+            remember_requested_url(&tx, id, &config.url)?;
+            tx.commit()?;
+            Ok(id)
+        })
+        .await
+    }
+
     pub async fn feed_summaries(&self) -> Result<Vec<FeedSummary>, StorageError> {
         self.read(|db| {
             db.prepare(
@@ -161,7 +179,24 @@ impl Storage {
         self.subscribe_in(config, result, None).await
     }
 
-    pub(crate) async fn subscribe_in(
+    /// Commit a discovery selection without changing an existing subscription's settings.
+    pub async fn subscribe_discovered(
+        &self,
+        config: FeedConfig,
+        result: Discovery,
+        folder: Option<i64>,
+    ) -> Result<(i64, bool), StorageError> {
+        match result {
+            Discovery::Existing {
+                id,
+                permanent: true,
+            } => Ok((self.remember_redirect(id, config).await?, false)),
+            Discovery::Existing { id, .. } => Ok((id, false)),
+            Discovery::Fetched(feed) => self.subscribe_in(config, *feed, folder).await,
+        }
+    }
+
+    async fn subscribe_in(
         &self,
         config: FeedConfig,
         result: FetchResult,
@@ -202,17 +237,6 @@ impl Storage {
             identity::store(&tx, id, &result.entries)?;
             tx.commit()?;
             Ok((id, true))
-        })
-        .await
-    }
-
-    pub async fn record_fetch_error(&self, id: i64, message: String) -> Result<(), StorageError> {
-        self.write(move |db| {
-            db.execute(
-                "UPDATE feeds SET error_count=error_count+1,last_error=? WHERE id=?",
-                (message, id),
-            )?;
-            Ok(())
         })
         .await
     }

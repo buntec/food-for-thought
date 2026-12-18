@@ -1,6 +1,6 @@
 use crate::CliError;
 use fft_core::{
-    feeds::{Feed, FeedConfig, FeedSource, Source, discover},
+    feeds::{Discovery, FeedConfig, FeedSource, Refresh, Scheduler, Skip, discover},
     http::HttpClient,
     storage::Storage,
 };
@@ -8,7 +8,7 @@ use reqwest::Url;
 use serde::Serialize;
 use serde_json::json;
 use std::{
-    collections::BTreeMap,
+    collections::HashMap,
     io::{self, IsTerminal, Write},
 };
 use tokio::task::JoinSet;
@@ -222,10 +222,7 @@ async fn add(
     json: bool,
 ) -> Result<()> {
     let config = FeedConfig::builtin(parse_url(&url)?.into());
-    if let Some(id) = db.subscription_id(config.clone()).await? {
-        return added(&db, id, false, json).await;
-    }
-    let mut feeds = discover(HttpClient::new()?, config).await?;
+    let mut feeds = discover(&db, HttpClient::new()?, config).await?;
     if feeds.is_empty() {
         return Err(CliError::Message("no feeds found".into()));
     }
@@ -248,7 +245,8 @@ async fn add(
         None if interactive => {
             for (i, feed) in feeds.iter().enumerate() {
                 let label = match &feed.result {
-                    Ok(result) => plain(
+                    Ok(Discovery::Existing { id, .. }) => format!("already subscribed (feed {id})"),
+                    Ok(Discovery::Fetched(result)) => plain(
                         result
                             .details
                             .as_ref()
@@ -268,7 +266,9 @@ async fn add(
     let result = candidate
         .result
         .map_err(|e| CliError::Message(format!("{}: {e}", candidate.config.url)))?;
-    let (id, created) = db.subscribe(candidate.config, result).await?;
+    let (id, created) = db
+        .subscribe_discovered(candidate.config, result, None)
+        .await?;
     added(&db, id, created, json).await
 }
 
@@ -277,72 +277,122 @@ struct Outcome {
     id: i64,
     added: Option<usize>,
     error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    skipped: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_at: Option<i64>,
+    #[serde(skip)]
+    skip_message: Option<String>,
 }
 
-async fn fetch(db: Storage, source: FeedSource, feed: Feed) -> Result<usize> {
-    if feed.config.source != "feed" {
-        return Err(CliError::Message(format!(
-            "unsupported source {}",
-            feed.config.source
-        )));
+impl Outcome {
+    fn new(id: i64, batch: bool, result: std::result::Result<Refresh, String>) -> Self {
+        let mut row = Self {
+            id,
+            added: None,
+            error: None,
+            skipped: None,
+            retry_at: None,
+            skip_message: None,
+        };
+        match result {
+            Ok(Refresh::Added(n)) => row.added = Some(n),
+            Ok(Refresh::Failed(error)) => row.error = Some(error.to_string()),
+            Err(error) => row.error = Some(error),
+            Ok(Refresh::Skipped(reason)) => {
+                let expected = batch
+                    && matches!(
+                        reason,
+                        Skip::Busy
+                            | Skip::Gone
+                            | Skip::Disabled
+                            | Skip::RetryAt(_)
+                            | Skip::Missing
+                            | Skip::Changed
+                    );
+                let (code, message) = match reason {
+                    Skip::Busy => ("busy", "another process is fetching this feed".into()),
+                    Skip::Gone => ("gone", "feed is gone (HTTP 410)".into()),
+                    Skip::Disabled => ("disabled", "feed is disabled".into()),
+                    Skip::RetryAt(at) => {
+                        row.retry_at = Some(at);
+                        let deadline = match at {
+                            0..=253_402_300_799 => {
+                                let time = std::time::UNIX_EPOCH
+                                    + std::time::Duration::from_secs(at as u64);
+                                httpdate::fmt_http_date(time).replace("GMT", "UTC")
+                            }
+                            _ => format!("Unix time {at}"),
+                        };
+                        ("retry_at", format!("wait until {deadline}"))
+                    }
+                    Skip::Missing => ("missing", format!("unknown feed {id}")),
+                    Skip::Changed => ("changed", "subscription changed during fetch".into()),
+                    Skip::Unsupported(source) => (
+                        "unsupported",
+                        format!("unsupported source {}", plain(&source)),
+                    ),
+                    Skip::Cancelled => ("cancelled", "scheduler shut down".into()),
+                };
+                row.skipped = Some(code);
+                if !expected {
+                    row.error = Some(message.clone());
+                }
+                row.skip_message = Some(message);
+            }
+        }
+        row
     }
-    match source.fetch(&feed.config, &feed.state).await {
-        Ok(result) => Ok(db.store_fetch(feed.id, result).await?),
-        Err(error) => {
-            db.record_fetch_error(feed.id, error.to_string()).await?;
-            Err(error.into())
+
+    fn text(&self) -> String {
+        let id = self.id;
+        if let Some(message) = &self.skip_message {
+            format!("{id}  skipped: {message}")
+        } else if let Some(error) = &self.error {
+            format!("{id}  error: {error}")
+        } else {
+            format!("{id}  {} new", self.added.unwrap())
         }
     }
 }
 
-async fn refresh(db: Storage, ids: Vec<i64>, json: bool) -> Result<()> {
-    let source = FeedSource::new(HttpClient::new()?);
-    let feeds = db.feeds().await?;
-    let mut selected: BTreeMap<_, _> = ids.iter().map(|&id| (id, None)).collect();
-    for feed in feeds {
-        if ids.is_empty() || selected.contains_key(&feed.id) {
-            selected.insert(feed.id, Some(feed));
-        }
+async fn refresh(db: Storage, mut ids: Vec<i64>, json: bool) -> Result<()> {
+    let batch = ids.is_empty();
+    if batch {
+        ids = db.feed_ids().await?;
+    } else {
+        ids.sort_unstable();
+        ids.dedup();
     }
-    let mut queue = selected.into_iter();
+    let scheduler = Scheduler::new(db, FeedSource::new(HttpClient::new()?));
+    let mut queue = ids.into_iter();
     let mut jobs = JoinSet::new();
+    let mut pending = HashMap::new();
     let mut outcomes = Vec::new();
     loop {
         while jobs.len() < 8 {
-            let Some((id, feed)) = queue.next() else {
-                break;
-            };
-            let db = db.clone();
-            let source = source.clone();
-            jobs.spawn(async move {
-                let result = match feed {
-                    Some(feed) => fetch(db, source, feed).await,
-                    None => Err(CliError::Message(format!("unknown feed {id}"))),
-                };
-                match result {
-                    Ok(n) => Outcome {
-                        id,
-                        added: Some(n),
-                        error: None,
-                    },
-                    Err(e) => Outcome {
-                        id,
-                        added: None,
-                        error: Some(e.to_string()),
-                    },
+            let Some(id) = queue.next() else { break };
+            let scheduler = scheduler.clone();
+            let job = jobs.spawn(async move {
+                if batch {
+                    scheduler.refresh_in_batch(id).await
+                } else {
+                    scheduler.refresh(id).await
                 }
             });
+            pending.insert(job.id(), id);
         }
-        let Some(job) = jobs.join_next().await else {
+        let Some(job) = jobs.join_next_with_id().await else {
             break;
         };
-        outcomes.push(job.map_err(|e| CliError::Message(e.to_string()))?);
+        let (task, result) = match job {
+            Ok((task, result)) => (task, result.map_err(|e| e.to_string())),
+            Err(error) => (error.id(), Err(error.to_string())),
+        };
+        outcomes.push(Outcome::new(pending.remove(&task).unwrap(), batch, result));
     }
     outcomes.sort_by_key(|o| o.id);
-    let output = print_rows(json, &outcomes, |o| match &o.error {
-        Some(error) => format!("{}  error: {error}", o.id),
-        None => format!("{}  {} new", o.id, o.added.unwrap()),
-    });
+    let output = print_rows(json, &outcomes, Outcome::text);
     // A closed stdout pipe must not mask a failed refresh in scripts.
     if outcomes.iter().any(|o| o.error.is_some()) {
         return Err(CliError::Refresh);
@@ -353,6 +403,38 @@ async fn refresh(db: Storage, ids: Vec<i64>, json: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skip_reporting_depends_on_refresh_mode() {
+        for batch in [true, false] {
+            for (reason, code, expected_in_batch, deadline) in [
+                (Skip::Busy, "busy", true, None),
+                (Skip::Disabled, "disabled", true, None),
+                (Skip::Gone, "gone", true, None),
+                (Skip::RetryAt(3600), "retry_at", true, Some(3600)),
+                (Skip::Missing, "missing", true, None),
+                (Skip::Changed, "changed", true, None),
+                (
+                    Skip::Unsupported("plugin".into()),
+                    "unsupported",
+                    false,
+                    None,
+                ),
+                (Skip::Cancelled, "cancelled", false, None),
+            ] {
+                let row = Outcome::new(1, batch, Ok(Refresh::Skipped(reason)));
+                assert_eq!(row.skipped, Some(code));
+                assert_eq!(row.retry_at, deadline);
+                assert_eq!(row.error.is_some(), !batch || !expected_in_batch, "{code}");
+                if code == "unsupported" {
+                    assert_eq!(row.error.as_deref(), Some("unsupported source plugin"));
+                }
+                if code == "retry_at" {
+                    assert!(row.text().contains("01 Jan 1970 01:00:00 UTC"));
+                }
+            }
+        }
+    }
 
     #[test]
     fn confirmation_requires_an_explicit_yes() {

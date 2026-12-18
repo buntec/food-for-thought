@@ -91,6 +91,24 @@ impl HttpClient {
         url: &str,
         scoped: Option<(&Url, HeaderMap)>,
     ) -> Result<Response, HttpError> {
+        match self
+            .get_until(url, scoped, |_, _| {
+                std::future::ready(None::<std::convert::Infallible>)
+            })
+            .await?
+        {
+            std::ops::ControlFlow::Continue(response) => Ok(response),
+            std::ops::ControlFlow::Break(never) => match never {},
+        }
+    }
+
+    /// Check each URL before sending. The flag marks an uninterrupted permanent redirect.
+    pub(crate) async fn get_until<T, F: Future<Output = Option<T>>>(
+        &self,
+        url: &str,
+        scoped: Option<(&Url, HeaderMap)>,
+        stop: impl Fn(&Url, bool) -> F,
+    ) -> Result<std::ops::ControlFlow<T, Response>, HttpError> {
         let mut remaining = self.timeout;
         let mut url = Url::parse(url).map_err(|_| HttpError::InvalidUrl)?;
         let mut permanent_url = None;
@@ -102,6 +120,9 @@ impl HttpClient {
                 || url.password().is_some()
             {
                 return Err(HttpError::InvalidUrl);
+            }
+            if let Some(value) = stop(&url, permanent && permanent_url.is_some()).await {
+                return Ok(std::ops::ControlFlow::Break(value));
             }
             let limit = self.limit(url.host_str().ok_or(HttpError::InvalidUrl)?);
             let _permit = limit.acquire().await.expect("host semaphore never closed");
@@ -149,13 +170,13 @@ impl HttpClient {
                     body.extend_from_slice(&chunk);
                 }
             }
-            return Ok(Response {
+            return Ok(std::ops::ControlFlow::Continue(Response {
                 url,
                 permanent_url,
                 status,
                 headers,
                 body,
-            });
+            }));
         }
         Err(HttpError::Redirect)
     }

@@ -18,9 +18,13 @@ fn fallback(entry: &Entry) -> String {
         None
     };
     let data = serde_json::json!([title, entry.published_at, content]);
-    let digest = Sha256::digest(data.to_string());
+    format!("hash:{}", digest_hex(data.to_string()))
+}
+
+pub(super) fn digest_hex(data: impl AsRef<[u8]>) -> String {
     use std::fmt::Write;
-    let mut key = String::from("hash:");
+    let digest = Sha256::digest(data);
+    let mut key = String::with_capacity(64);
     for byte in digest {
         write!(key, "{byte:02x}").unwrap();
     }

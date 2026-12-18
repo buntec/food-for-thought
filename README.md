@@ -22,12 +22,16 @@ fft remove 1
 HTTPS. Use an explicit `http://` for plain HTTP. Embedded credentials are unsupported.
 Discovery checks page links, then common paths under the page directory, then
 the site root. Identical feeds at guessed paths count as one choice.
+Discovery keeps existing subscriptions in the choices without fetching
+their current or former URLs again. Other feeds at the same site remain
+selectable.
 
 If several candidates remain, choose one at the prompt or pass `--select` with
 its URL or one-based number. A temporarily unavailable advertised feed stays
 in the choices with its error so another feed is never selected by accident.
-The first articles are available immediately. Adding the same subscription
-again leaves it unchanged. Both outcomes show the stored URL and title.
+The first articles are available immediately. The next scheduled fetch is
+due one hour later. Adding the same subscription again leaves it unchanged.
+Both outcomes show the stored URL and title.
 
 `fft import subscriptions.opml` reads OPML locally. A byte order mark takes
 precedence over the XML encoding declaration. UTF-8 is the default. Import
@@ -61,6 +65,26 @@ and an `invalid` array of objects with `line`, `outline`, nullable `title` and
 file or broken XML structure fails the command without importing subscriptions.
 
 Use the IDs from `list` to refresh specific feeds or omit IDs for all feeds.
+Both modes bypass the normal schedule and local error backoff. They respect
+the publisher's Retry-After deadline and skip feeds already being fetched.
+HTTP 410 marks a feed gone. Name its ID to try again and restore scheduling
+on success. Refresh runs up to eight jobs at once and reports each distinct
+ID in order, even when another feed fails.
+
+Each JSON row has `id`, `added` (new article count or null) and `error`
+(message or null). Skipped rows also have `skipped`, with these possible values.
+
+- `busy` (another fetch holds the lock), `retry_at` (publisher deadline),
+  `disabled` and `gone` are normal skips when refreshing all feeds. So are
+  `missing` (removed before fetching) and `changed` (changed or removed
+  during the fetch). Both `added` and `error` are null for normal skips.
+- `unsupported` (source unavailable) and `cancelled` (scheduler shutdown)
+  count as failures. So does any skip for an explicitly named ID.
+  Failures include an `error` message and cause exit 3.
+
+For `retry_at`, text output and error messages show the deadline in UTC.
+The JSON row also includes `retry_at` in Unix seconds.
+
 `entries` shows the latest 20 by default, ordered by publication time with
 update and fetch time as fallbacks. Text output shows UTC dates, feed names
 (or URLs), read status and stars. JSON includes `feed_title`, `feed_url` and
@@ -76,7 +100,7 @@ With `--json`, commands skip prompts. Results go to stdout and errors to stderr.
 | 0 | Success, including an existing subscription |
 | 1 | Operational failure or unconfirmed deletion |
 | 2 | Invalid arguments or selection needed. For ambiguous feeds, stderr includes `choices` |
-| 3 | Some or all refreshes failed. stdout still includes each ID with its new article count or error |
+| 3 | Some or all refreshes failed. stdout still includes each ID with its new article count, skip reason or error |
 
 ## Development
 

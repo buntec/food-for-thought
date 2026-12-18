@@ -240,10 +240,28 @@ async fn invalid_requests_return_codes() {
 async fn discovery_subscription_and_management() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    let site=Router::new()
- .route("/",get(||async{axum::response::Html(r#"<link rel="alternate" type="application/rss+xml" href="/rss"><link rel="alternate" type="application/rss+xml" href="/broken">"#)}))
- .route("/rss",get(||async{r#"<rss version="2.0"><channel><title>Sample</title><item><title>Article</title><description>&lt;script&gt;unsafe&lt;/script&gt;</description></item></channel></rss>"#}))
- .route("/broken",get(||async{Status::INTERNAL_SERVER_ERROR}));
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let hits = Arc::new(AtomicUsize::new(0));
+    let rss_hits = hits.clone();
+    const SITE: &str = r#"<link rel="alternate" type="application/rss+xml" href="/rss"><link rel="alternate" type="application/rss+xml" href="/broken">"#;
+    const RSS: &str = r#"<rss version="2.0"><channel><title>Sample</title><item><title>Article</title><description>&lt;script&gt;unsafe&lt;/script&gt;</description></item></channel></rss>"#;
+    let site = Router::new()
+        .route("/", get(|| async { axum::response::Html(SITE) }))
+        .route(
+            "/rss",
+            get(move || {
+                rss_hits.fetch_add(1, Ordering::Relaxed);
+                async { RSS }
+            }),
+        )
+        .route(
+            "/old",
+            get(|| async { axum::response::Redirect::permanent("/rss") }),
+        )
+        .route("/broken", get(|| async { Status::INTERNAL_SERVER_ERROR }));
     let server = tokio::spawn(async move { axum::serve(listener, site).await.unwrap() });
     let dir = tempfile::tempdir().unwrap();
     let db = Storage::open(dir.path()).await.unwrap();
@@ -307,6 +325,21 @@ async fn discovery_subscription_and_management() {
         204,
     )
     .await;
+    // Discovery must stop before fetching an existing feed, including when
+    // following an advertised link or a permanent redirect.
+    let choices = request(&app, "POST", "feeds", json!({"url":origin}), 200).await;
+    assert_eq!(choices["choices"][0]["title"], "Mine");
+    let old = format!("{origin}/old");
+    let result = request(&app, "POST", "feeds", json!({"url":old}), 200).await;
+    assert_eq!(result, json!({"kind":"subscribed","id":1,"created":false}));
+    assert_eq!(
+        db.subscription_id(FeedConfig::builtin(old)).await.unwrap(),
+        Some(1)
+    );
+    assert_eq!(hits.load(Ordering::Relaxed), 2);
+    let existing = db.feed(1).await.unwrap();
+    assert_eq!(existing.folder_id, Some(1));
+    assert_eq!(existing.next_fetch_at, feed.next_fetch_at);
     assert_eq!(
         request(&app, "POST", "folders/1/refresh", Value::Null, 200).await[0]["added"],
         0

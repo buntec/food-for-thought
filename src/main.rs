@@ -63,7 +63,7 @@ enum CliError {
     #[error(transparent)]
     Http(#[from] fft_core::http::HttpError),
     #[error(transparent)]
-    Fetch(#[from] fft_core::feeds::FetchError),
+    Discovery(#[from] fft_core::feeds::DiscoveryError),
     #[error("{0}")]
     Message(String),
     #[error("{failures}choose a feed with --select <URL>: {urls:?}")]
