@@ -91,16 +91,7 @@ impl HttpClient {
         url: &str,
         scoped: Option<(&Url, HeaderMap)>,
     ) -> Result<Response, HttpError> {
-        tokio::time::timeout(self.timeout, self.follow(url, scoped))
-            .await
-            .map_err(|_| HttpError::Timeout)?
-    }
-
-    async fn follow(
-        &self,
-        url: &str,
-        scoped: Option<(&Url, HeaderMap)>,
-    ) -> Result<Response, HttpError> {
+        let mut remaining = self.timeout;
         let mut url = Url::parse(url).map_err(|_| HttpError::InvalidUrl)?;
         let mut permanent_url = None;
         let mut permanent = true;
@@ -114,7 +105,9 @@ impl HttpClient {
             }
             let limit = self.limit(url.host_str().ok_or(HttpError::InvalidUrl)?);
             let _permit = limit.acquire().await.expect("host semaphore never closed");
-            let mut request = self.client.get(url.clone());
+            // Only charge network time, including earlier redirect hops.
+            let started = tokio::time::Instant::now();
+            let mut request = self.client.get(url.clone()).timeout(remaining);
             if let Some((target, headers)) = &scoped
                 && *target == &url
             {
@@ -124,6 +117,9 @@ impl HttpClient {
             let status = response.status();
             let headers = response.headers();
             if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
+                remaining = remaining
+                    .checked_sub(started.elapsed())
+                    .ok_or(HttpError::Timeout)?;
                 let location = headers
                     .get(LOCATION)
                     .and_then(|v| v.to_str().ok())
@@ -202,19 +198,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn clones_share_host_budget_and_queue_time_counts_toward_timeout() {
+    async fn clones_share_host_budget_without_charging_queue_time() {
         let url = serve(Router::new().route("/", get(|| async { "ok" }))).await;
         let client = HttpClient::new().unwrap();
         let limit = client.limit("127.0.0.1");
         let permits = limit.acquire_many(PER_HOST as u32).await.unwrap();
         let mut clone = client.clone();
-        clone.timeout = Duration::from_millis(50);
-        assert!(matches!(
-            clone.get(&url, None).await,
-            Err(HttpError::Timeout)
-        ));
+        clone.timeout = Duration::from_millis(200);
+        let queued = clone.get(&url, None);
+        tokio::pin!(queued);
+        // Wait longer than the entire request budget with every permit held.
+        assert!(
+            tokio::time::timeout(clone.timeout * 2, &mut queued)
+                .await
+                .is_err()
+        );
         drop(permits);
-        assert_eq!(client.get(&url, None).await.unwrap().body, b"ok");
+        assert_eq!(queued.await.unwrap().body, b"ok");
     }
 
     #[tokio::test]
