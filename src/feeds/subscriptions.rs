@@ -72,6 +72,11 @@ impl Storage {
         self.read(move |db| existing(db, &config, None)).await
     }
 
+    pub async fn remember_redirect(&self, id: i64, url: String) -> Result<(), StorageError> {
+        self.write(move |db| remember_requested_url(db, id, &url))
+            .await
+    }
+
     pub async fn feed_summaries(&self) -> Result<Vec<FeedSummary>, StorageError> {
         self.read(|db| {
             db.prepare(
@@ -141,8 +146,8 @@ impl Storage {
             let state = result.state;
             let id = tx.query_row(
                 "INSERT INTO feeds(url,source,config,title,site_url,etag,last_modified,
-                    source_state,last_success_at)
-                 VALUES(?,?,?,?,?,?,?,?,unixepoch()) RETURNING id",
+                    source_state,last_success_at,next_fetch_at)
+                 VALUES(?,?,?,?,?,?,?,?,unixepoch(),unixepoch()+?) RETURNING id",
                 params![
                     result.permanent_url.as_deref().unwrap_or(&config.url),
                     config.source,
@@ -152,6 +157,7 @@ impl Storage {
                     state.etag,
                     state.last_modified,
                     state.source_state.to_string(),
+                    super::scheduler::DEFAULT_INTERVAL,
                 ],
                 |row| row.get(0),
             )?;

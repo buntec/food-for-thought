@@ -28,7 +28,7 @@ pub enum Skip {
     RetryAt(i64),
     Missing,
     Changed,
-    Unsupported,
+    Unsupported(String),
     Cancelled,
 }
 
@@ -238,6 +238,22 @@ impl Scheduler {
     }
 
     async fn claim(&self, id: i64, mode: Mode) -> Result<Claim, StorageError> {
+        // Never create a permanent lock file for a typo. Batch and scheduled
+        // IDs already came from the database. Recheck every mode under lock.
+        if mode == Mode::Explicit
+            && !self
+                .db
+                .read(move |db| {
+                    db.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM feeds WHERE id=?)",
+                        [id],
+                        |row| row.get::<_, bool>(0),
+                    )
+                })
+                .await?
+        {
+            return Ok(Claim::Skipped(Skip::Missing));
+        }
         // No lease timeout can safely cover a suspended process. The OS releases
         // this lock on crash. Never unlink a lock file while others can open it.
         let path = self.db.data_dir.join(format!("fetch-{id}.lock"));
@@ -269,7 +285,7 @@ impl Scheduler {
             return Ok(Claim::Skipped(Skip::Missing));
         };
         if current.config.source != "feed" {
-            return Ok(Claim::Skipped(Skip::Unsupported));
+            return Ok(Claim::Skipped(Skip::Unsupported(current.config.source)));
         }
         if current.gone_at.is_some() {
             if mode != Mode::Explicit {

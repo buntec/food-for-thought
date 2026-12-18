@@ -88,8 +88,17 @@ impl FeedSource {
             .get(url, Some((&target, headers)))
             .await
             .map_err(TemporaryError::from)?;
+        let unchanged =
+            response.status == StatusCode::NOT_MODIFIED && conditional && response.url == target;
+        Self::document(response, unchanged.then_some(old)).await
+    }
+
+    pub(super) async fn document(
+        response: Response,
+        previous: Option<&FetchState>,
+    ) -> Result<Document, FetchError> {
         let status = response.status;
-        let unchanged = status == StatusCode::NOT_MODIFIED && conditional && response.url == target;
+        let unchanged = previous.is_some();
         let header = |name| response.headers.get(name).and_then(|v| v.to_str().ok());
         match (status, header(RETRY_AFTER)) {
             (StatusCode::NOT_MODIFIED, _) if unchanged => (),
@@ -103,11 +112,7 @@ impl FeedSource {
             }
             _ => return Err(TemporaryError::Status(status).into()),
         }
-        let mut state = if unchanged {
-            old.clone()
-        } else {
-            FetchState::default()
-        };
+        let mut state = previous.cloned().unwrap_or_default();
         if let Some(value) = header(ETAG) {
             state.etag = Some(value.into());
         }

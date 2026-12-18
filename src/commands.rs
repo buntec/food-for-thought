@@ -1,6 +1,6 @@
 use crate::CliError;
 use fft_core::{
-    feeds::{FeedConfig, FeedSource, Refresh, Scheduler, Skip, discover},
+    feeds::{Discovery, FeedConfig, FeedSource, Refresh, Scheduler, Skip, discover},
     http::HttpClient,
     storage::Storage,
 };
@@ -240,10 +240,7 @@ async fn add(
     json: bool,
 ) -> Result<()> {
     let config = FeedConfig::builtin(parse_url(&url)?.into());
-    if let Some(id) = db.subscription_id(config.clone()).await? {
-        return added(&db, id, false, json).await;
-    }
-    let mut feeds = discover(HttpClient::new()?, config).await?;
+    let mut feeds = discover(&db, HttpClient::new()?, config).await?;
     if feeds.is_empty() {
         return Err(CliError::Message("no feeds found".into()));
     }
@@ -266,7 +263,8 @@ async fn add(
         None if interactive => {
             for (i, feed) in feeds.iter().enumerate() {
                 let label = match &feed.result {
-                    Ok(result) => plain(
+                    Ok(Discovery::Existing { id, .. }) => format!("already subscribed (feed {id})"),
+                    Ok(Discovery::Fetched(result)) => plain(
                         result
                             .details
                             .as_ref()
@@ -286,7 +284,15 @@ async fn add(
     let result = candidate
         .result
         .map_err(|e| CliError::Message(format!("{}: {e}", candidate.config.url)))?;
-    let (id, created) = db.subscribe(candidate.config, result).await?;
+    let (id, created) = match result {
+        Discovery::Existing { id, permanent } => {
+            if permanent {
+                db.remember_redirect(id, candidate.config.url).await?;
+            }
+            (id, false)
+        }
+        Discovery::Fetched(feed) => db.subscribe(candidate.config, *feed).await?,
+    };
     added(&db, id, created, json).await
 }
 
@@ -321,7 +327,12 @@ impl Outcome {
                 let expected = batch
                     && matches!(
                         reason,
-                        Skip::Busy | Skip::Gone | Skip::Disabled | Skip::RetryAt(_)
+                        Skip::Busy
+                            | Skip::Gone
+                            | Skip::Disabled
+                            | Skip::RetryAt(_)
+                            | Skip::Missing
+                            | Skip::Changed
                     );
                 let (code, message) = match reason {
                     Skip::Busy => ("busy", "another process is fetching this feed".into()),
@@ -329,11 +340,22 @@ impl Outcome {
                     Skip::Disabled => ("disabled", "feed is disabled".into()),
                     Skip::RetryAt(at) => {
                         row.retry_at = Some(at);
-                        ("retry_at", format!("wait until Unix time {at}"))
+                        let deadline = match at {
+                            0..=253_402_300_799 => {
+                                let time = std::time::UNIX_EPOCH
+                                    + std::time::Duration::from_secs(at as u64);
+                                httpdate::fmt_http_date(time).replace("GMT", "UTC")
+                            }
+                            _ => format!("Unix time {at}"),
+                        };
+                        ("retry_at", format!("wait until {deadline}"))
                     }
                     Skip::Missing => ("missing", format!("unknown feed {id}")),
                     Skip::Changed => ("changed", "subscription changed during fetch".into()),
-                    Skip::Unsupported => ("unsupported", "unsupported source".into()),
+                    Skip::Unsupported(source) => (
+                        "unsupported",
+                        format!("unsupported source {}", plain(&source)),
+                    ),
                     Skip::Cancelled => ("cancelled", "scheduler shut down".into()),
                 };
                 row.skipped = Some(code);
@@ -405,6 +427,38 @@ async fn refresh(db: Storage, mut ids: Vec<i64>, json: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skip_reporting_depends_on_refresh_mode() {
+        for batch in [true, false] {
+            for (reason, code, expected_in_batch, deadline) in [
+                (Skip::Busy, "busy", true, None),
+                (Skip::Disabled, "disabled", true, None),
+                (Skip::Gone, "gone", true, None),
+                (Skip::RetryAt(3600), "retry_at", true, Some(3600)),
+                (Skip::Missing, "missing", true, None),
+                (Skip::Changed, "changed", true, None),
+                (
+                    Skip::Unsupported("plugin".into()),
+                    "unsupported",
+                    false,
+                    None,
+                ),
+                (Skip::Cancelled, "cancelled", false, None),
+            ] {
+                let row = Outcome::new(1, batch, Ok(Refresh::Skipped(reason)));
+                assert_eq!(row.skipped, Some(code));
+                assert_eq!(row.retry_at, deadline);
+                assert_eq!(row.error.is_some(), !batch || !expected_in_batch, "{code}");
+                if code == "unsupported" {
+                    assert_eq!(row.error.as_deref(), Some("unsupported source plugin"));
+                }
+                if code == "retry_at" {
+                    assert!(row.text().contains("01 Jan 1970 01:00:00 UTC"));
+                }
+            }
+        }
+    }
 
     #[test]
     fn confirmation_requires_an_explicit_yes() {

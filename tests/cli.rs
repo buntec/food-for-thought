@@ -385,6 +385,113 @@ mod subscriptions {
     const JSON: &str = r#"{"version":"https://jsonfeed.org/version/1","title":"Notes","items":[{"id":"1","title":"Note","content_text":"Hello","date_published":"2025-01-01T00:00:00Z"}]}"#;
 
     #[tokio::test]
+    async fn discovery_reuses_current_and_former_urls_without_probing_them() {
+        use std::sync::atomic::AtomicUsize;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let old = requests.clone();
+        let current = requests.clone();
+        let site = serve_fixture(
+            Router::new()
+                .route(
+                    "/feed",
+                    get(move || async move {
+                        old.fetch_add(1, Ordering::SeqCst);
+                        axum::response::Redirect::permanent("/current")
+                    }),
+                )
+                .route(
+                    "/current",
+                    get(move || async move {
+                        if current.fetch_add(1, Ordering::SeqCst) == 1 {
+                            Ok(RSS)
+                        } else {
+                            Err((StatusCode::TOO_MANY_REQUESTS, [("retry-after", "600")]))
+                        }
+                    }),
+                )
+                .route("/", get(|| async { r#"<a href="/current">RSS</a>"# }))
+                .route(
+                    "/choices",
+                    get(|| async { r#"<a href="/other">Atom</a><a href="/feed">RSS</a>"# }),
+                )
+                .route(
+                    "/alias",
+                    get(|| async { axum::response::Redirect::permanent("/current") }),
+                )
+                .route("/other", get(|| async { JSON }))
+                .route("/blank", get(|| async { "<html>No links</html>" })),
+        )
+        .await;
+        let former = format!("{site}/feed");
+        run(root, &["add", &former], 0).await;
+        let db = fft_core::storage::Storage::open(&root.join("data"))
+            .await
+            .unwrap();
+        let feed = db.feed(1).await.unwrap();
+        assert_eq!(
+            feed.next_fetch_at,
+            Some(feed.last_success_at.unwrap() + 3600)
+        );
+        assert!(
+            run(root, &["refresh"], 3).await[0]["error"]
+                .as_str()
+                .unwrap()
+                .contains("429")
+        );
+        let existing = run(root, &["add", &site], 0).await;
+        assert_eq!(existing["id"], 1);
+        assert_eq!(existing["created"], false);
+        let choices = format!("{site}/choices");
+        assert_eq!(
+            run(root, &["add", &choices], 2).await["choices"],
+            json!([format!("{site}/other"), former])
+        );
+        assert_eq!(
+            run(root, &["add", &choices, "--select", &former], 0).await,
+            existing
+        );
+        assert_eq!(
+            run(root, &["add", &format!("{site}/blank")], 0).await,
+            existing
+        );
+        let alias = format!("{site}/alias");
+        assert_eq!(run(root, &["add", &alias], 0).await, existing);
+        assert_eq!(
+            db.subscription_id(fft_core::feeds::FeedConfig::builtin(alias))
+                .await
+                .unwrap(),
+            Some(1)
+        );
+        assert_eq!(requests.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn removal_during_refresh_all_is_a_normal_skip() {
+        use fft_core::{feeds::FeedConfig, storage::Storage};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let db = Storage::open(&root.join("data")).await.unwrap();
+        let writer = db.clone();
+        let site = serve_fixture(Router::new().route(
+            "/",
+            get(move || async move {
+                assert!(writer.remove_feed(1).await.unwrap());
+                RSS
+            }),
+        ))
+        .await;
+        db.add_feed(FeedConfig::builtin(format!("{site}/")), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            run(root, &["refresh"], 0).await,
+            json!([{"id":1, "added":null, "error":null, "skipped":"changed"}])
+        );
+    }
+
+    #[tokio::test]
     async fn refresh_reports_locked_and_deferred_feeds_without_fetching() {
         use fft_core::{feeds::FeedConfig, storage::Storage};
         use std::sync::atomic::AtomicUsize;
@@ -429,10 +536,13 @@ mod subscriptions {
         let missing = run(root, &["refresh", "99"], 3).await;
         assert_eq!(missing[0]["skipped"], "missing");
         assert_eq!(missing[0]["error"], "unknown feed 99");
+        assert!(!root.join("data/fetch-99.lock").exists());
 
         let text = super::success(super::fft(root).arg("refresh"));
         assert!(text.contains("1  skipped: another process"));
-        assert!(text.contains(&format!("2  skipped: wait until Unix time {until}")));
+        let message = rows[1]["error"].as_str().unwrap();
+        assert!(message.starts_with("wait until ") && message.ends_with(" UTC"));
+        assert!(text.contains(&format!("2  skipped: {message}")));
         assert_eq!(requests.load(Ordering::SeqCst), 1);
     }
 

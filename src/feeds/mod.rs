@@ -3,7 +3,7 @@ pub mod opml;
 mod subscriptions;
 pub use subscriptions::{EntrySummary, FeedSummary};
 mod discovery;
-pub use discovery::{Candidate, discover};
+pub use discovery::{Candidate, Discovery, DiscoveryError, discover};
 mod builtin;
 pub use builtin::{FeedSource, FetchError, TemporaryError};
 mod identity;
