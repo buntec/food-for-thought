@@ -1,4 +1,4 @@
-use std::{io, net::Ipv4Addr};
+use std::{io, net::Ipv4Addr, time::Duration};
 
 use axum::{Router, routing::get};
 use thiserror::Error;
@@ -21,20 +21,36 @@ pub async fn serve(port: u16) -> Result<(), ServerError> {
         .await
         .map_err(|source| ServerError::Bind { port, source })?;
     let address = listener.local_addr().map_err(ServerError::Address)?;
-    let shutdown = shutdown_signal().map_err(ServerError::Signal)?;
+    let mut signal = shutdown_signals().map_err(ServerError::Signal)?;
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let server = axum::serve(listener, router())
+        .with_graceful_shutdown(async {
+            let _ = stopped.await;
+        })
+        .into_future();
+    tokio::pin!(server);
     tracing::info!(%address, "listening");
-    axum::serve(listener, router())
-        .with_graceful_shutdown(shutdown)
-        .await
-        .map_err(ServerError::Serve)
+    tokio::select! {
+        result = &mut server => return result.map_err(ServerError::Serve),
+        _ = signal() => {}
+    }
+    tracing::info!("draining connections");
+    let _ = stop.send(());
+    tokio::select! {
+        result = server => return result.map_err(ServerError::Serve),
+        _ = signal() => tracing::warn!("second signal interrupted shutdown"),
+        _ = tokio::time::sleep(Duration::from_secs(5)) => tracing::warn!("shutdown timed out"),
+    }
+    // Returning drops the CLI's Tokio runtime and cancels remaining connections.
+    Ok(())
 }
 
 #[cfg(unix)]
-fn shutdown_signal() -> io::Result<impl Future<Output = ()>> {
+fn shutdown_signals() -> io::Result<impl AsyncFnMut()> {
     use tokio::signal::unix::{SignalKind, signal};
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
-    Ok(async move {
+    Ok(async move || {
         tokio::select! {
             _ = interrupt.recv() => {},
             _ = terminate.recv() => {},
@@ -43,8 +59,8 @@ fn shutdown_signal() -> io::Result<impl Future<Output = ()>> {
 }
 
 #[cfg(not(unix))]
-fn shutdown_signal() -> io::Result<impl Future<Output = ()>> {
-    Ok(async {
+fn shutdown_signals() -> io::Result<impl AsyncFnMut()> {
+    Ok(async || {
         if let Err(error) = tokio::signal::ctrl_c().await {
             tracing::error!(%error, "cannot listen for Ctrl-C");
         }
@@ -52,7 +68,8 @@ fn shutdown_signal() -> io::Result<impl Future<Output = ()>> {
 }
 
 fn router() -> Router {
-    let app = Router::new().route("/api/health", get(|| async { "ok" }));
+    let api = Router::new().route("/health", get(|| async { "ok" }));
+    let app = Router::new().nest_service("/api", api);
     #[cfg(embed_frontend)]
     let app = app.fallback_service(get(frontend::serve));
     app
@@ -73,9 +90,6 @@ mod frontend {
 
     pub async fn serve(uri: Uri) -> Result<impl IntoResponse, StatusCode> {
         let path = uri.path().trim_start_matches('/');
-        if path == "api" || path.starts_with("api/") {
-            return Err(StatusCode::NOT_FOUND);
-        }
         let (name, file) = match Assets::get(path) {
             Some(file) => (path, file),
             None if client_route(path) => ("index.html", Assets::get("index.html").unwrap()),
@@ -109,20 +123,33 @@ mod frontend {
     }
 }
 
-#[cfg(all(test, embed_frontend))]
+#[cfg(test)]
 mod tests {
-    use axum::body::{Body, to_bytes};
-    use axum::http::{Request, StatusCode, header};
+    use axum::body::Body;
+    use axum::http::{Method, Request, StatusCode};
     use axum::response::Response;
+    #[cfg(embed_frontend)]
+    use axum::{body::to_bytes, http::header};
     use tower::ServiceExt;
 
-    async fn get(path: &str) -> Response {
+    async fn request(method: Method, path: &str) -> Response {
         super::router()
-            .oneshot(Request::get(path).body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap()
     }
 
+    async fn get(path: &str) -> Response {
+        request(Method::GET, path).await
+    }
+
+    #[cfg(embed_frontend)]
     async fn html(path: &str) -> String {
         let response = get(path).await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -132,6 +159,7 @@ mod tests {
         String::from_utf8(bytes.to_vec()).unwrap()
     }
 
+    #[cfg(embed_frontend)]
     #[tokio::test]
     async fn embedded_app_and_fingerprinted_assets() {
         let index = html("/").await;
@@ -159,14 +187,20 @@ mod tests {
     #[tokio::test]
     async fn no_spa_fallback_for_api_or_missing_files() {
         assert_eq!(get("/api/health").await.status(), StatusCode::OK);
-        for path in [
-            "/api",
-            "/api/missing",
-            "/assets",
-            "/assets/missing",
-            "/missing.js",
-            "/favicon.ico",
-        ] {
+        assert_eq!(
+            request(Method::POST, "/api/health").await.status(),
+            StatusCode::METHOD_NOT_ALLOWED
+        );
+        for path in ["/api", "/api/", "/api/missing"] {
+            for method in [Method::GET, Method::HEAD, Method::POST, Method::DELETE] {
+                assert_eq!(
+                    request(method.clone(), path).await.status(),
+                    StatusCode::NOT_FOUND,
+                    "{method} {path}"
+                );
+            }
+        }
+        for path in ["/assets", "/assets/missing", "/missing.js", "/favicon.ico"] {
             assert_eq!(get(path).await.status(), StatusCode::NOT_FOUND, "{path}");
         }
     }

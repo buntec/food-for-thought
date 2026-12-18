@@ -37,7 +37,9 @@ npm --prefix frontend run dev
 Open the URL printed by Vite (normally http://127.0.0.1:5173). It reloads
 React changes and proxies `/api` to the backend. Try `/api/health` to check
 the connection. The debug server serves only the API. Restart it after
-Rust changes. Use Ctrl-C to stop each process.
+Rust changes. Use Ctrl-C to stop each process. The backend gives active requests
+up to five seconds to finish. Press Ctrl-C again to stop waiting. On Unix,
+SIGTERM works the same way.
 
 The backend binds only to 127.0.0.1. Set `port` in config.toml (default 3000)
 or override it with `cargo run -- serve --port 4000`. For that example start
