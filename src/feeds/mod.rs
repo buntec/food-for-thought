@@ -2,7 +2,7 @@
 mod subscriptions;
 pub use subscriptions::{EntrySummary, FeedSummary};
 mod discovery;
-pub use discovery::discover;
+pub use discovery::{Candidate, discover};
 mod builtin;
 pub use builtin::{FeedSource, FetchError, TemporaryError};
 mod identity;

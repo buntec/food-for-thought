@@ -57,8 +57,8 @@ enum CliError {
     Fetch(#[from] fft_core::feeds::FetchError),
     #[error("{0}")]
     Message(String),
-    #[error("choose a feed with --select <URL>: {0:?}")]
-    Choices(Vec<String>),
+    #[error("{failures}choose a feed with --select <URL>: {urls:?}")]
+    Choices { urls: Vec<String>, failures: String },
     #[error("one or more feeds failed to refresh")]
     Refresh,
     #[error("terminal I/O failed: {0}")]
@@ -129,7 +129,7 @@ fn main() -> ExitCode {
             // Preserve the original failure even when the diagnostic pipe is closed.
             if json {
                 let mut diagnostic = serde_json::json!({"error":error.to_string()});
-                if let CliError::Choices(urls) = &error {
+                if let CliError::Choices { urls, .. } = &error {
                     diagnostic["choices"] = serde_json::json!(urls);
                 }
                 let _ = writeln!(io::stderr().lock(), "{diagnostic}");
@@ -137,7 +137,7 @@ fn main() -> ExitCode {
                 let _ = writeln!(io::stderr().lock(), "fft: {error}");
             }
             match error {
-                CliError::Choices(_) => ExitCode::from(2),
+                CliError::Choices { .. } => ExitCode::from(2),
                 CliError::Refresh => ExitCode::from(3),
                 _ => ExitCode::FAILURE,
             }

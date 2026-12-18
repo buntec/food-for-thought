@@ -1,6 +1,7 @@
 use super::{FeedConfig, FeedSource, FetchError, FetchResult, Source, TemporaryError};
 use crate::http::HttpClient;
-use reqwest::Url;
+use quick_xml::{Reader, events::Event};
+use reqwest::{StatusCode, Url};
 use scraper::{Html, Selector};
 use tokio::task::JoinSet;
 
@@ -17,8 +18,8 @@ const PATHS: &[&str] = &[
     "/rss2.xml",
 ];
 
-fn links(page: &Url, body: &[u8]) -> Vec<Url> {
-    let html = Html::parse_document(&String::from_utf8_lossy(body));
+fn links(page: &Url, body: &str) -> Vec<Url> {
+    let html = Html::parse_document(body);
     let base = html
         .select(&Selector::parse("base[href]").unwrap())
         .next()
@@ -64,6 +65,8 @@ fn links(page: &Url, body: &[u8]) -> Vec<Url> {
         if (typed || hinted)
             && url != *page
             && !urls.contains(&url)
+            && url.username().is_empty()
+            && url.password().is_none()
             && matches!(url.scheme(), "http" | "https")
         {
             urls.push(url);
@@ -75,11 +78,28 @@ fn links(page: &Url, body: &[u8]) -> Vec<Url> {
     urls
 }
 
+pub struct Candidate {
+    pub config: FeedConfig,
+    pub result: Result<FetchResult, FetchError>,
+}
+
+impl Candidate {
+    fn duplicates(&self, other: &Self, guessed: bool) -> bool {
+        let (Ok(a), Ok(b)) = (&self.result, &other.result) else {
+            return false;
+        };
+        a.permanent_url.as_ref().unwrap_or(&self.config.url)
+            == b.permanent_url.as_ref().unwrap_or(&other.config.url)
+            || (guessed && a.details == b.details && a.entries == b.entries)
+    }
+}
+
 async fn verified(
     source: &FeedSource,
     urls: &[Url],
-) -> Result<Vec<(FeedConfig, FetchResult)>, FetchError> {
-    let mut valid = Vec::new();
+    guessed: bool,
+) -> Result<Vec<Candidate>, FetchError> {
+    let mut candidates = Vec::new();
     for chunk in urls.chunks(4) {
         let mut jobs = JoinSet::new();
         for (index, url) in chunk.iter().enumerate() {
@@ -93,31 +113,53 @@ async fn verified(
         let mut results = Vec::new();
         while let Some(job) = jobs.join_next().await {
             let (index, config, result) = job.map_err(TemporaryError::from)?;
-            if let Ok(result) = result {
-                results.push((index, config, result));
+            match &result {
+                Err(
+                    FetchError::NotFeed
+                    | FetchError::Gone(_)
+                    | FetchError::Temporary(TemporaryError::Status(StatusCode::NOT_FOUND)),
+                ) => continue,
+                Err(_) if guessed => continue,
+                _ => results.push((index, Candidate { config, result })),
             }
         }
         results.sort_by_key(|r| r.0);
-        for (_, config, result) in results {
-            let target = result.permanent_url.as_ref().unwrap_or(&config.url);
-            if !valid.iter().any(|(c, r): &(FeedConfig, FetchResult)| {
-                r.permanent_url.as_ref().unwrap_or(&c.url) == target
-            }) {
-                valid.push((config, result));
+        for (_, candidate) in results {
+            if !candidates
+                .iter()
+                .any(|other| candidate.duplicates(other, guessed))
+            {
+                candidates.push(candidate);
             }
         }
     }
-    Ok(valid)
+    Ok(candidates)
+}
+
+// A broken feed is not a site. Never silently substitute a different subscription.
+fn feed_document(body: &str) -> bool {
+    let mut reader = Reader::from_str(body);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(tag) | Event::Empty(tag)) => {
+                return matches!(tag.local_name().as_ref(), b"rss" | b"feed" | b"RDF");
+            }
+            Ok(Event::Eof) | Err(_) => return false,
+            _ => (),
+        }
+    }
 }
 
 /// Try a feed first, then advertised links in document order, then conventional paths.
-pub async fn discover(
-    http: HttpClient,
-    config: FeedConfig,
-) -> Result<Vec<(FeedConfig, FetchResult)>, FetchError> {
+pub async fn discover(http: HttpClient, config: FeedConfig) -> Result<Vec<Candidate>, FetchError> {
     let source = FeedSource::new(http.clone());
     match source.fetch(&config, &Default::default()).await {
-        Ok(result) => return Ok(vec![(config, result)]),
+        Ok(result) => {
+            return Ok(vec![Candidate {
+                config,
+                result: Ok(result),
+            }]);
+        }
         Err(FetchError::NotFeed) => (),
         Err(e) => return Err(e),
     }
@@ -128,15 +170,35 @@ pub async fn discover(
     if !page.status.is_success() {
         return Err(TemporaryError::Status(page.status).into());
     }
-    let advertised = links(&page.url, &page.body);
-    let found = verified(&source, &advertised).await?;
+    let body = super::builtin::decode(&page);
+    if feed_document(&body) {
+        return Err(FetchError::NotFeed);
+    }
+    let advertised = links(&page.url, &body);
+    let found = verified(&source, &advertised, false).await?;
     if !found.is_empty() {
         return Ok(found);
     }
-    let guesses: Vec<_> = PATHS
-        .iter()
-        .filter_map(|path| page.url.join(path).ok())
-        .filter(|url| url != &page.url && !advertised.contains(url))
-        .collect();
-    verified(&source, &guesses).await
+    let mut directory = page.url.clone();
+    if !directory.path().ends_with('/') {
+        let last = directory.path().rsplit('/').next().unwrap();
+        if last.contains('.') {
+            directory = directory.join(".").expect("HTTP URL");
+        } else {
+            directory.path_segments_mut().expect("HTTP URL").push("");
+        }
+    }
+    let root = page.url.join("/").expect("HTTP URL");
+    for base in [&directory, &root] {
+        let guesses: Vec<_> = PATHS
+            .iter()
+            .filter_map(|path| base.join(&path[1..]).ok())
+            .filter(|url| url != &page.url && !advertised.contains(url))
+            .collect();
+        let found = verified(&source, &guesses, true).await?;
+        if !found.is_empty() || base.path() == "/" {
+            return Ok(found);
+        }
+    }
+    Ok(Vec::new())
 }

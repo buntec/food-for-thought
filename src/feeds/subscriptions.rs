@@ -16,6 +16,10 @@ pub struct FeedSummary {
 pub struct EntrySummary {
     pub id: i64,
     pub feed_id: i64,
+    pub feed_title: Option<String>,
+    pub feed_url: String,
+    #[serde(skip)]
+    pub date_utc: Option<String>,
     pub title: Option<String>,
     pub url: Option<String>,
     pub date: i64,
@@ -77,8 +81,9 @@ impl Storage {
             db.prepare(
                 "SELECT e.id,e.feed_id,e.title,e.url,
             coalesce(e.published_at,e.updated_at,e.fetched_at) AS date,
-            s.read_at IS NOT NULL,s.starred_at IS NOT NULL
-            FROM entries e JOIN entry_state s ON s.entry_id=e.id
+            s.read_at IS NOT NULL,s.starred_at IS NOT NULL,
+            f.title,f.url,datetime(coalesce(e.published_at,e.updated_at,e.fetched_at),'unixepoch')
+            FROM entries e JOIN entry_state s ON s.entry_id=e.id JOIN feeds f ON f.id=e.feed_id
             ORDER BY date DESC,e.id DESC LIMIT ?",
             )?
             .query_map([limit], |row| {
@@ -90,6 +95,9 @@ impl Storage {
                     date: row.get(4)?,
                     read: row.get(5)?,
                     starred: row.get(6)?,
+                    feed_title: row.get(7)?,
+                    feed_url: row.get(8)?,
+                    date_utc: row.get(9)?,
                 })
             })?
             .collect()

@@ -17,19 +17,27 @@ fft refresh --json
 fft remove 1
 ```
 
-`add` accepts RSS, Atom, JSON Feed or a site URL. It checks page links and falls
-back to common paths. If several feeds work, choose one at the prompt or pass
-`--select` with its URL or one-based number. The first articles are available
-immediately. Adding the same subscription again leaves it unchanged.
+`add` accepts RSS, Atom, JSON Feed or a site URL. URLs without a scheme use
+HTTPS. Use an explicit `http://` for plain HTTP. Embedded credentials are unsupported.
+Discovery checks page links, then common paths under the page directory, then
+the site root. Identical feeds at guessed paths count as one choice.
+
+If several candidates remain, choose one at the prompt or pass `--select` with
+its URL or one-based number. A temporarily unavailable advertised feed stays
+in the choices with its error so another feed is never selected by accident.
+The first articles are available immediately. Adding the same subscription
+again leaves it unchanged. Both outcomes show the stored URL and title.
 
 Use the IDs from `list` to refresh specific feeds or omit IDs for all feeds.
 `entries` shows the latest 20 by default, ordered by publication time with
-update and fetch time as fallbacks. Dates are Unix seconds. Removing a feed
+update and fetch time as fallbacks. Text output shows UTC dates, feed names
+(or URLs), read status and stars. JSON includes `feed_title`, `feed_url` and
+`date` in Unix seconds. Removing a feed
 deletes all its articles, including starred ones. Use `--yes` to confirm in scripts.
 
 With `--json`, commands skip prompts. Results go to stdout and errors to stderr.
-`list`, `entries` and `refresh` return arrays. `add` returns an object with `id`
-and `created`, and `remove` returns the deleted ID in `removed`.
+`list`, `entries` and `refresh` return arrays. `add` returns an object with `id`,
+`created`, `url` and the nullable `title`. `remove` returns the deleted ID in `removed`.
 
 | Exit | Meaning |
 | --- | --- |

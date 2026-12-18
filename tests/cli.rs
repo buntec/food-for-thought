@@ -422,9 +422,7 @@ mod subscriptions {
                 "/alias",
                 get(|| async { axum::response::Redirect::permanent("/rss.xml") }),
             );
-        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let site = format!("http://{}", socket.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        let site = serve_fixture(app).await;
         let notes = format!("{site}/blog/notes");
         let rss = format!("{site}/rss.xml");
         assert_eq!(
@@ -434,7 +432,7 @@ mod subscriptions {
         assert_eq!(run(root, &["list"], 0).await, json!([]));
         assert_eq!(
             run(root, &["add", &site, "--select", &notes], 0).await,
-            json!({"id":1,"created":true})
+            json!({"id":1,"created":true,"title":"Notes","url":notes})
         );
         assert_eq!(
             run(root, &["add", &format!("{site}/blank")], 0).await["id"],
@@ -442,7 +440,7 @@ mod subscriptions {
         );
         assert_eq!(
             run(root, &["add", &format!("{site}/alias")], 0).await,
-            json!({"id":2,"created":false})
+            json!({"id":2,"created":false,"title":"News","url":rss})
         );
         assert_eq!(run(root, &["list"], 0).await[1]["unread"], 2);
         let entries = run(root, &["entries", "--limit", "1"], 0).await;
@@ -454,6 +452,15 @@ mod subscriptions {
         db.set_entry_state(entries[0]["id"].as_i64().unwrap(), Some(true), Some(true))
             .await
             .unwrap();
+
+        assert_eq!(entries[0]["feed_title"], "News");
+        assert!(entries[0]["date"].is_i64());
+        let text = super::success(super::fft(root).arg("entries"));
+        assert!(
+            text.contains("2026-12-18 12:00:00 UTC  News  read starred  New"),
+            "{text}"
+        );
+        assert!(text.contains("News  unread  Old"));
 
         refreshing.store(true, Ordering::SeqCst);
         let rows = run(root, &["refresh"], 3).await;
@@ -488,5 +495,110 @@ mod subscriptions {
             run(root, &["entries"], 0).await.as_array().unwrap().len(),
             1
         );
+    }
+
+    async fn serve_fixture(app: Router) -> String {
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let site = format!("http://{}", socket.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        site
+    }
+
+    #[tokio::test]
+    async fn unavailable_advertised_feed_requires_an_explicit_choice() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let site = serve_fixture(
+            Router::new()
+                .route(
+                    "/",
+                    get(|| async {
+                        r#"<link rel="alternate" type="application/rss+xml" href="/posts">
+                <link rel="alternate" type="application/rss+xml" href="/comments">"#
+                    }),
+                )
+                .route(
+                    "/only",
+                    get(|| async {
+                        r#"<link rel="alternate" type="application/rss+xml" href="/posts">"#
+                    }),
+                )
+                .route("/posts", get(|| async { StatusCode::SERVICE_UNAVAILABLE }))
+                .route("/comments", get(|| async { RSS }))
+                .route("/feed", get(|| async { JSON })),
+        )
+        .await;
+        let posts = format!("{site}/posts");
+        let comments = format!("{site}/comments");
+        let ambiguous = run(root, &["add", &site], 2).await;
+        assert_eq!(ambiguous["choices"], json!([posts, comments]));
+        for response in [
+            ambiguous,
+            run(root, &["add", &site, "--select", &posts], 1).await,
+            run(root, &["add", &format!("{site}/only")], 1).await,
+        ] {
+            let message = response["error"].as_str().unwrap();
+            assert!(
+                message.contains(&posts) && message.contains("503"),
+                "{message}"
+            );
+        }
+        assert_eq!(run(root, &["list"], 0).await, json!([]));
+        assert_eq!(
+            run(
+                root,
+                &["add", &site, "--select", &format!("{comments}#part")],
+                0
+            )
+            .await["url"],
+            comments
+        );
+    }
+
+    #[tokio::test]
+    async fn prefers_local_paths_and_collapses_identical_guesses() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let site = serve_fixture(
+            Router::new()
+                .route("/blog", get(|| async { "<html></html>" }))
+                .route("/blog/", get(|| async { "<html></html>" }))
+                .route("/blog/feed", get(|| async { RSS }))
+                .route("/blog/feed/", get(|| async { RSS }))
+                .route(
+                    "/blog/rss.xml",
+                    get(|| async { axum::response::Redirect::temporary("/blog/feed") }),
+                )
+                .route("/feed", get(|| async { JSON }))
+                .route(
+                    "/broken.xml",
+                    get(|| async { r#"<?xml version="1.0"?><rss><channel><title>Truncated"# }),
+                ),
+        )
+        .await;
+        let error = run(root, &["add", &format!("{site}/broken.xml")], 1).await;
+        assert!(
+            error["error"]
+                .as_str()
+                .unwrap()
+                .contains("not a valid feed")
+        );
+        for (suffix, created) in [("/blog", true), ("/blog/", false)] {
+            let result = run(root, &["add", &format!("{site}{suffix}")], 0).await;
+            assert_eq!(
+                result,
+                json!({"id":1,"created":created,"title":"News","url":format!("{site}/blog/feed")})
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn unsupported_urls_do_not_expose_credentials() {
+        let tmp = tempfile::tempdir().unwrap();
+        let result = run(tmp.path(), &["add", "https://user:secret@example.org"], 1).await;
+        let message = result["error"].as_str().unwrap();
+        assert!(message.contains("credentials") && !message.contains("secret"));
+        let result = run(tmp.path(), &["add", "ftp://example.org"], 1).await;
+        assert!(result["error"].as_str().unwrap().contains("HTTP and HTTPS"));
     }
 }

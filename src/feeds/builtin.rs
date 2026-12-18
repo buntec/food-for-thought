@@ -136,7 +136,7 @@ fn retry_after(value: &str) -> Option<Duration> {
 
 // Decode once. In particular, a stale XML declaration must not override a BOM
 // or cause feed-rs to decode the resulting UTF-8 a second time.
-fn decode(response: &Response) -> Cow<'_, str> {
+pub(super) fn decode(response: &Response) -> Cow<'_, str> {
     let bytes = response.body.trim_ascii_start();
     let encoding = Encoding::for_bom(bytes)
         .map(|(encoding, _)| encoding)
