@@ -22,6 +22,7 @@ React changes show up without a reload. Rust changes rebuild and restart the bac
 | `just fmt` | Format the Rust code |
 | `just api-types` | Regenerate the frontend's API types after changing the Rust ones |
 | `just lint` | Check formatting, lints and types |
+| `just audit` | Check dependencies for known problems, as CI does on every change and weekly. Needs [cargo-deny](https://embarkstudios.github.io/cargo-deny/) |
 | `just ci` | Run what CI checks, including the release build but not `just test-browser`. Run both before pushing |
 | `just build` | Build the standalone binary |
 | `just serve` | Build and run the standalone binary |
@@ -73,7 +74,13 @@ cause in `Display` and print only `Display` at the CLI to avoid repeating it.
 CLI commands send results to stdout and readable errors to stderr with a failing exit code.
 At server startup call `fft_core::init_server_logging` once and use `tracing`
 events with named fields. The subscriber writes JSON lines to stderr at the
-configured `log_level` (default `info`).
+configured `log_level` (default `info`). Logs of libraries stay at `info` or less, as more
+would include addresses, headers and pages. Never log a feed's address or a plugin's options, which can hold secrets.
+
+## Security
+
+[SECURITY.md](../SECURITY.md) lists what fft protects against and the risks it accepts. Update it with any change to them.
+Explain ignored advisories in `deny.toml`. Cover new routes in `tests/access.rs`, which reads their paths from the source.
 
 ## More
 

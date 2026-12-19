@@ -61,6 +61,7 @@ The server only accepts connections from your own computer unless you
 | [Architecture](docs/architecture.md) | How fft is built, and why |
 | [Feed ingestion](docs/ingestion.md) | Fetching, scheduling and recognizing articles |
 | [Development](docs/development.md) | Setup, recipes and conventions |
+| [Security](SECURITY.md) | Reporting a problem, what fft protects against and known risks |
 
 ## Development
 
