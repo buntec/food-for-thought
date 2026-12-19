@@ -5,13 +5,16 @@ import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { Center } from '@astryxdesign/core/Center'
 import { Button } from '@astryxdesign/core/Button'
 import { EmptyState } from '@astryxdesign/core/EmptyState'
+import { Icon } from '@astryxdesign/core/Icon'
 import { Text } from '@astryxdesign/core/Text'
 import { RequestError } from './reading'
 import { App } from './App'
+import { Refresh } from './icons'
 
 const SignIn = lazy(() => import('./SignIn'))
 
 const modes = ['system', 'light', 'dark'] as const
+export type Mode = typeof modes[number]
 
 export function Reader() {
   const [mode, setMode] = useState(() => {
@@ -43,7 +46,7 @@ export function Reader() {
   </Theme>
 }
 
-function Session({ mode, cycle }: { mode: string, cycle: () => void }) {
+function Session({ mode, cycle }: { mode: Mode, cycle: () => void }) {
   const [status, setStatus] = useState<'checking' | 'ready' | 'login' | 'error'>('checking')
   const expire = useCallback(() => setStatus('login'), [])
 
@@ -86,9 +89,9 @@ function Session({ mode, cycle }: { mode: string, cycle: () => void }) {
     <Center role="main" height="100dvh" padding={6}>
       {status === 'checking' ? <Text>Opening reader…</Text>
         // An app on the home screen has no browser button to reload.
-        : <EmptyState role="alert" headingLevel={1} title="Unable to open the reader"
+        : <EmptyState role="alert" headingLevel={1} title="Unable to open the reader" icon={<Icon icon="warning" size="lg" />}
           description="Check that fft is running and that you can reach it from here."
-          actions={<Button label="Try again" onClick={() => location.reload()} />} />}
+          actions={<Button label="Try again" icon={<Icon icon={Refresh} />} onClick={() => location.reload()} />} />}
     </Center>
   )
 }

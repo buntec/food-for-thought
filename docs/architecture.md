@@ -15,6 +15,7 @@ Every food-for-thought epic holds a copy of this file. Epic E26 commits it to th
 - A web app manifest lets the reader be added to a home screen. There is no service worker, as reading needs the server.
 - TanStack Query for server state, with [Reader API](api.md) types generated from Rust using ts-rs and checked by the test suite.
 - Keyboard shortcuts are defined once in `frontend/src/shortcuts.ts`, which also generates the `?` overlay. They use plain keys without Ctrl, Alt or Cmd, and users can turn them off. Every action is also available without them.
+- Icons come from [Lucide](https://lucide.dev), as the theme's own do, through `frontend/src/icons.tsx`, so that only those in use are in the bundle. Names built into Astryx come first. A button with only an icon has an accessible name and a tooltip that names its shortcut.
 - The app's own files, fonts and icons included, never load from other servers. Only feed content may, such as images in articles.
 
 ## Backend

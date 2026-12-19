@@ -18,6 +18,7 @@ import { Heading, Text } from '@astryxdesign/core/Text'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import type { AddFeed, Choice, Feed, FeedSettings, FeedUrl, Folder, FolderId, FolderName, Subscription } from './api.generated'
 import { FolderForm, Transfer } from './ManageLibrary'
+import { Address, Edit, FolderPlus, Refresh as RefreshIcon, Remove, Retention } from './icons'
 import { advice, explain, name, reload, trouble, type useRefresh } from './management'
 import { RequestError, send } from './reading'
 import { RetentionForm } from './Retention'
@@ -324,15 +325,15 @@ export const FeedMenu = memo(function FeedMenu({ feed, manage, refresh, isBusy, 
   return <DropdownMenu alignment="end" hasChevron={false}
     button={{
       label: 'Actions for ' + name(feed), isIconOnly: true, variant: 'ghost', size: 'sm',
-      icon: <Icon icon="moreHorizontal" />, isLoading: isRefreshing,
+      tooltip: 'Actions for ' + name(feed), icon: <Icon icon="moreHorizontal" />, isLoading: isRefreshing,
     }}
     items={[
-      { label: 'Refresh', isDisabled: isBusy, onClick: () => refresh(feed) },
-      { label: 'Edit…', onClick: () => manage({ action: 'edit', feed }) },
-      { label: 'Retention…', onClick: () => manage({ action: 'retention', feed }) },
+      { label: 'Refresh', icon: RefreshIcon, isDisabled: isBusy, onClick: () => refresh(feed) },
+      { label: 'Edit…', icon: Edit, onClick: () => manage({ action: 'edit', feed }) },
+      { label: 'Retention…', icon: Retention, onClick: () => manage({ action: 'retention', feed }) },
       // A plugin's address is part of its options.
-      ...(feed.source === 'feed' ? [{ label: 'Change address…', onClick: () => manage({ action: 'url', feed }) }] : []),
-      { label: 'Remove…', variant: 'destructive' as const, onClick: () => manage({ action: 'remove', feed }) },
+      ...(feed.source === 'feed' ? [{ label: 'Change address…', icon: Address, onClick: () => manage({ action: 'url', feed }) }] : []),
+      { label: 'Remove…', icon: Remove, variant: 'destructive' as const, onClick: () => manage({ action: 'remove', feed }) },
     ]} />
 })
 
@@ -351,11 +352,11 @@ function TroubleDetails({ feed, hasHelp = false }: { feed: Feed, hasHelp?: boole
 
 function TroubleActions({ feed, manage, refresh }: { feed: Feed, manage: Manage, refresh: Refresh }) {
   return <HStack gap={2} wrap="wrap">
-    <Button size="sm" variant="secondary" label="Retry" isLoading={refresh.has(feed)}
+    <Button size="sm" variant="secondary" label="Retry" icon={<Icon icon={RefreshIcon} />} isLoading={refresh.has(feed)}
       isDisabled={refresh.isPending && !refresh.has(feed)} onClick={() => refresh.one(feed)} />
-    {feed.source === 'feed' && <Button size="sm" variant="secondary" label="Change address"
+    {feed.source === 'feed' && <Button size="sm" variant="secondary" label="Change address" icon={<Icon icon={Address} />}
       onClick={() => manage({ action: 'url', feed })} />}
-    <Button size="sm" variant="ghost" label="Remove feed" onClick={() => manage({ action: 'remove', feed })} />
+    <Button size="sm" variant="ghost" label="Remove feed" icon={<Icon icon={Remove} />} onClick={() => manage({ action: 'remove', feed })} />
   </HStack>
 }
 
@@ -397,8 +398,8 @@ export function Welcome({ folders, manage, onAdded }: { folders: Folder[], manag
       <AddFeedForm folders={folders} onAdded={onAdded} />
       <Text color="secondary">Coming from another reader? Export your feeds there as OPML, then import the file here.</Text>
       <HStack gap={2} wrap="wrap">
-        <Button label="Import feeds" variant="secondary" onClick={() => manage({ action: 'transfer' })} />
-        <Button label="New folder" variant="secondary" onClick={() => manage({ action: 'folder' })} />
+        <Button label="Import feeds" icon={<Icon icon="upload" />} variant="secondary" onClick={() => manage({ action: 'transfer' })} />
+        <Button label="New folder" icon={<Icon icon={FolderPlus} />} variant="secondary" onClick={() => manage({ action: 'folder' })} />
       </HStack>
     </VStack>
   </Center>

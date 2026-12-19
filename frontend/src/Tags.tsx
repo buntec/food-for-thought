@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog'
 import { Layout, LayoutContent, VStack, HStack } from '@astryxdesign/core/Layout'
 import { Button } from '@astryxdesign/core/Button'
+import { Icon } from '@astryxdesign/core/Icon'
 import { MultiSelector } from '@astryxdesign/core/MultiSelector'
 import { Selector } from '@astryxdesign/core/Selector'
 import { TextInput } from '@astryxdesign/core/TextInput'
@@ -10,6 +11,7 @@ import { Text } from '@astryxdesign/core/Text'
 import type { Entry, EntryLookup, Tag, TagChange } from './api.generated'
 import { useAnnounce } from '@astryxdesign/core/hooks'
 import { useFirstField } from './ManageFeeds'
+import { Add, Edit, Merge, Remove, TakeAway } from './icons'
 import { syncLibrary } from './live'
 import { go, parse } from './navigation'
 import { limited, RequestError, send } from './reading'
@@ -106,12 +108,12 @@ export function Tags({ editing, tags, close, inform }: {
             </>}
             {manage ? tag && <>
               {deleting ? <Text wordBreak="break-word">Delete “{tag.name}” from all {tag.count} entries?</Text>
-                : <Button label={target ? 'Merge tags' : 'Rename tag'} type="submit" isDisabled={!canRename} />}
-              <Button type="button" label={deleting ? 'Confirm deletion' : 'Delete tag…'} variant="secondary" isDisabled={save.isPending}
+                : <Button label={target ? 'Merge tags' : 'Rename tag'} icon={<Icon icon={target ? Merge : Edit} />} type="submit" isDisabled={!canRename} />}
+              <Button type="button" label={deleting ? 'Confirm deletion' : 'Delete tag…'} icon={<Icon icon={Remove} />} variant="secondary" isDisabled={save.isPending}
                 onClick={() => deleting ? submit({ action: 'delete', id: tag.id }) : confirmDelete(true)} />
             </> : <HStack gap={2}>
-              <Button type="submit" label="Add tag" isDisabled={disabled} />
-              <Button type="button" label="Remove tag" variant="secondary" isDisabled={disabled || !target}
+              <Button type="submit" label="Add tag" icon={<Icon icon={Add} />} isDisabled={disabled} />
+              <Button type="button" label="Remove tag" icon={<Icon icon={TakeAway} />} variant="secondary" isDisabled={disabled || !target}
                 onClick={() => submit({ action: 'remove', name, ids })} />
             </HStack>}
             {save.isError && <Text role="alert">{save.error instanceof RequestError && save.error.detail?.message

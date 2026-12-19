@@ -7,9 +7,10 @@ import { Icon } from '@astryxdesign/core/Icon'
 import { IconButton } from '@astryxdesign/core/IconButton'
 import { Heading, Text } from '@astryxdesign/core/Text'
 import type { Entry, EntryDetail, Tag } from './api.generated'
-import { Envelope, EnvelopeOpen, Star, StarFilled } from './icons'
+import { Envelope, EnvelopeOpen, Missing, Refresh, Star, StarFilled, Tag as TagIcon } from './icons'
 import { useReadingPosition } from './position'
 import { api, RequestError, type useReading } from './reading'
+import { hint } from './shortcuts'
 
 export function date(entry: Entry) {
   return new Date((entry.published_at ?? entry.fetched_at) * 1000).toLocaleDateString(undefined,
@@ -83,8 +84,8 @@ type Alone = {
   failed?: 1 | -1,
 }
 
-export function Article({ tags, edit, id, reading, scroller, alone }: {
-  tags: Tag[], edit: (entry: Entry) => void,
+export function Article({ tags, edit, id, reading, scroller, alone, hasShortcuts }: {
+  hasShortcuts: boolean, tags: Tag[], edit: (entry: Entry) => void,
   id: number, reading: ReturnType<typeof useReading>, scroller: RefObject<HTMLDivElement | null>, alone?: Alone,
 }) {
   const detail = useQuery({
@@ -125,33 +126,30 @@ export function Article({ tags, edit, id, reading, scroller, alone }: {
   useReadingPosition(scroller, isShown)
 
   const original = isShown ? originalUrl(entry) : undefined
-  const toggleRead = isShown && {
-    label: entry.read ? 'Mark unread' : 'Mark read',
-    onClick: () => mutate({ entry, patch: { read: !entry.read } }),
-  }
-  const toggleStar = isShown && {
-    label: entry.starred ? 'Unstar' : 'Star',
-    onClick: () => mutate({ entry, patch: { starred: !entry.starred } }),
-  }
-  const header = alone ? <LayoutHeader hasDivider padding={2}>
+  const readLabel = entry?.read ? 'Mark unread' : 'Mark read'
+  const starLabel = entry?.starred ? 'Unstar' : 'Star'
+  const header = (alone || isShown) && <LayoutHeader hasDivider padding={alone ? 2 : 4}>
     <HStack gap={1} vAlign="center">
-      <IconButton variant="ghost" label="Back to list" icon={<Icon icon="chevronLeft" />} onClick={alone.close} />
-      <StackItem size="fill" />
-      {toggleRead && <IconButton variant="ghost" {...toggleRead} icon={<Icon icon={entry?.read ? EnvelopeOpen : Envelope} />} />}
-      {toggleStar && <IconButton variant="ghost" {...toggleStar} icon={<Icon icon={entry?.starred ? StarFilled : Star} />} />}
+      {alone && <>
+        <IconButton variant="ghost" label="Back to list" tooltip="Back to list" icon={<Icon icon="chevronLeft" />} onClick={alone.close} />
+        <StackItem size="fill" />
+      </>}
+      {isShown && <>
+        <IconButton variant="ghost" label={readLabel} tooltip={hint(readLabel, 'read', hasShortcuts)}
+          icon={<Icon icon={entry.read ? EnvelopeOpen : Envelope} />}
+          onClick={() => mutate({ entry, patch: { read: !entry.read } })} />
+        <IconButton variant="ghost" label={starLabel} tooltip={hint(starLabel, 'star', hasShortcuts)}
+          icon={<Icon icon={entry.starred ? StarFilled : Star} />}
+          onClick={() => mutate({ entry, patch: { starred: !entry.starred } })} />
+      </>}
       {original && <IconButton variant="ghost" href={original} target="_blank" rel="noopener noreferrer"
-        label="Open original" icon={<Icon icon="externalLink" />} />}
-      <IconButton variant="ghost" label="Previous article" icon={<Icon icon="arrowUp" />}
-        isDisabled={alone.isFirst} isLoading={alone.waiting === -1} onClick={() => alone.step(-1)} />
-      <IconButton variant="ghost" label="Next article" icon={<Icon icon="arrowDown" />}
-        isDisabled={alone.isLast} isLoading={alone.waiting === 1} onClick={() => alone.step(1)} />
-    </HStack>
-  </LayoutHeader> : isShown && <LayoutHeader hasDivider padding={4}>
-    <HStack gap={2} wrap="wrap">
-      {toggleRead && <Button variant="secondary" {...toggleRead} />}
-      {toggleStar && <Button variant="secondary" {...toggleStar} />}
-      {original && <Button variant="ghost" href={original} target="_blank" rel="noopener noreferrer"
-        label="Open original" endContent={<Icon icon="externalLink" size="sm" />} />}
+        label="Open original" tooltip={hint('Open original', 'original', hasShortcuts)} icon={<Icon icon="externalLink" />} />}
+      {alone && <>
+        <IconButton variant="ghost" label="Previous article" tooltip={hint('Previous article', 'previous', hasShortcuts)}
+          icon={<Icon icon="arrowUp" />} isDisabled={alone.isFirst} isLoading={alone.waiting === -1} onClick={() => alone.step(-1)} />
+        <IconButton variant="ghost" label="Next article" tooltip={hint('Next article', 'next', hasShortcuts)}
+          icon={<Icon icon="arrowDown" />} isDisabled={alone.isLast} isLoading={alone.waiting === 1} onClick={() => alone.step(1)} />
+      </>}
     </HStack>
   </LayoutHeader>
 
@@ -163,7 +161,7 @@ export function Article({ tags, edit, id, reading, scroller, alone }: {
     <VStack gap={2} hAlign="center">
       {failed && <HStack gap={2} vAlign="center" hAlign="center" wrap="wrap">
         <Text>Couldn’t load more entries.</Text>
-        <Button variant="secondary" label="Retry" isLoading={waiting === failed} onClick={() => step?.(failed)} />
+        <Button variant="secondary" label="Retry" icon={<Icon icon={Refresh} />} isLoading={waiting === failed} onClick={() => step?.(failed)} />
       </HStack>}
       {edited && <Button variant="primary" label="Show updated article" onClick={() => {
         scroller.current?.focus({ preventScroll: true })
@@ -174,8 +172,8 @@ export function Article({ tags, edit, id, reading, scroller, alone }: {
 
   if (!isShown) return <Layout header={header} footer={footer} content={<LayoutContent padding={6}>
     <EmptyState headingLevel={alone ? 1 : 2} role={detail.isError ? 'alert' : undefined}
-      title={heading}
-      actions={detail.isError && !missing && <Button label="Retry" onClick={() => detail.refetch()} />}
+      title={heading} icon={missing ? <Icon icon={Missing} size="lg" /> : detail.isError && <Icon icon="warning" size="lg" />}
+      actions={detail.isError && !missing && <Button label="Retry" icon={<Icon icon={Refresh} />} onClick={() => detail.refetch()} />}
     />
   </LayoutContent>} />
 
@@ -187,7 +185,7 @@ export function Article({ tags, edit, id, reading, scroller, alone }: {
         <Heading level={1} accessibilityLevel={alone ? 1 : 2} wordBreak="break-word">{heading}</Heading>
         <Text color="secondary" wordBreak="break-word">{[author, date(entry)].filter(Boolean).join(' · ')}</Text>
         <HStack gap={2} vAlign="center">
-          <Button label="Edit tags" size="sm" variant="secondary" onClick={() => edit(entry)} />
+          <Button label="Edit tags" size="sm" variant="secondary" icon={<Icon icon={TagIcon} />} onClick={() => edit(entry)} />
           <Text wordBreak="break-word">{tags.filter(t => entry.tag_ids.includes(t.id)).map(t => t.name).join(' · ')}</Text>
         </HStack>
         {content_html
