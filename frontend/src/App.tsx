@@ -463,6 +463,17 @@ export function App({ mode, cycle, onExpired }: { mode: Mode, cycle: () => void,
     if (wasManaging.current && !isManaging) leaveDialog()
     wasManaging.current = isManaging
   }, [isManaging])
+  // Removing the current feed closes its dialog and the drawer together. If the drawer is gone first,
+  // the dialog still returns the focus to a button in it, where it would be lost.
+  const leaveClosed = useEffectEvent(() => {
+    if (document.activeElement?.closest('dialog:not([open])')) focusTab()
+  })
+  useEffect(() => {
+    // Astryx may try several elements in a row. Wait for the last one.
+    const check = () => queueMicrotask(() => leaveClosed())
+    document.addEventListener('focusin', check)
+    return () => document.removeEventListener('focusin', check)
+  }, [])
   function open() {
     const target = cursor ?? entries[0]?.id
     if (target !== undefined) select(target, true)
