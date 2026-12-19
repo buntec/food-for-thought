@@ -24,13 +24,14 @@ version=$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)
 commit=$(git rev-parse HEAD)
 name=fft-v$version-$platform
 mkdir -p target/packages
-work=$(mktemp -d)
+dist=$PWD/frontend/dist
+work=$(mktemp -d "$PWD/target/package.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/$name"
 cp target/release/fft LICENSE "$work/$name/"
 cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$work/$name/"
 python3 scripts/notices.py > "$work/$name/THIRD-PARTY.txt"
-archive=target/packages/$name.tar.gz
+archive=$work/$name.tar.gz
 COPYFILE_DISABLE=1 tar -czf "$archive" -C "$work" "$name"
 
 # Test the actual archive away from the source tree.
@@ -53,10 +54,16 @@ tar -xzf "$archive" -C "$work/check"
     done
     cat server.log
     test -n "$address"
-    curl -fsS "http://$address/" > index.html
+    curl -fsS --max-time 10 "http://$address/" > index.html
+    cmp index.html "$dist/index.html"
     grep -Eo '/assets/[^"]+\.js"' index.html | while read -r path; do
-        curl -fsS "http://$address${path%\"}" > entry.js
-        test -s entry.js
-        ! grep -q '<!doctype html>' entry.js || exit 1
+        test -s "$dist${path%\"}"
+    done
+    for asset in "$dist"/assets/*; do
+        [[ -f $asset && $asset != *.gz ]] || continue
+        curl -fsS --max-time 10 "http://$address/assets/${asset##*/}" > response
+        cmp response "$asset"
     done
 )
+# Only replace a previous archive once the new one has passed every check.
+mv "$archive" target/packages/
