@@ -268,7 +268,7 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
   // Live arrivals in this list have their own notice beside the tabs. Offer
   // another list only if this one doesn't have all the new articles.
   const updated = feeds.filter(feed => refresh.updated.includes(feed.id))
-  const isElsewhere = updated.length > 0 && (problems || filter === 'starred' || !updated.every(feed =>
+  const isElsewhere = updated.length > 0 && (problems || !!q || filter === 'starred' || !updated.every(feed =>
     (!constraints.feed_id || feed.id === scopeId) && (!constraints.folder_id || feed.folder_id === scopeId)))
   function showUpdated() {
     dismissRefresh()
@@ -328,7 +328,7 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
     if (isAlone && id) replace(at)
     else go(at)
   }
-  // A live update can remove the open result, e.g. after marking it read.
+  // A live update can remove the open result when an article is deleted.
   // Continue from its previous position in the ranked list.
   const resultIndex = q ? entries.findIndex(entry => entry.id === cursor) : -1
   const [lastResult, setLastResult] = useState<{ url: string, cursor?: number, index: number }>()

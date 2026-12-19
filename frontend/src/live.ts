@@ -48,6 +48,39 @@ export function merge(data: List, current: Map<number, Entry>, matching: Set<num
   return merged
 }
 
+// Keep surviving rows that fell out of the search at their old positions.
+// Lookup supplies current metadata but no excerpt. Leave the fresh page
+// boundaries and their score/ID cursors attached to the server's matches.
+export function mergeRanked(previous: List, fresh: List, current: Map<number, Entry>, matching: Set<number>): List {
+  const retained = new Map<number, Entry>()
+  const seen = new Set<number>()
+  let index = 0
+  for (const page of previous.pages) {
+    for (const old of page.entries) {
+      if (seen.has(old.id)) continue
+      seen.add(old.id)
+      const entry = current.get(old.id)
+      if (entry && !matching.has(old.id)) retained.set(index, { ...entry, excerpt: old.excerpt })
+      index++
+    }
+  }
+  let position = 0
+  const pages = fresh.pages.map(page => {
+    const entries: Entry[] = []
+    for (const entry of page.entries) {
+      while (retained.has(position)) {
+        entries.push(retained.get(position)!)
+        retained.delete(position++)
+      }
+      entries.push(entry)
+      position++
+    }
+    return { ...page, entries }
+  })
+  for (const entry of retained.values()) pages.at(-1)!.entries.push(entry)
+  return { ...fresh, pages }
+}
+
 function synchronizer(client: QueryClient, onExpired: () => void) {
   const cache = client.getQueryCache()
   const pending = new Set<Part>()
@@ -141,7 +174,9 @@ function synchronizer(client: QueryClient, onExpired: () => void) {
       // newer than these answers, and a running fetch would overwrite them.
       if (query.state.data !== data || query.state.fetchStatus !== 'idle' || writes.committed !== committed) continue
 
-      client.setQueryData<List>(query.queryKey, ranked ?? merge(data, current, matching, cursor))
+      client.setQueryData<List>(query.queryKey, ranked
+        ? mergeRanked(data, ranked, current, matching)
+        : merge(data, current, matching, cursor))
       client.setQueriesData<EntryDetail>({
         queryKey: ['entry'], predicate: q => q.state.status === 'success',
       }, old => {
