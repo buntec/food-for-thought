@@ -41,6 +41,7 @@ the listener address and reason for policy rejections.
 * `password` is required outside loopback. Run `fft set-password` to set or rotate the password
   interactively or pipe one line on stdin. The data directory holds only a salted Argon2id hash
   in `password.phc`. Rotation and restarts end all sessions. Sessions expire after 12 hours.
+  Sign out at the bottom of the sidebar to end the one in this browser sooner.
   Each listener limits failed and pending sign-ins to five per socket peer IP and
   fifteen in total in a rolling minute. Successful checks free their slots. Clients
   behind the same proxy or NAT share a peer limit. Repeated failures can keep that
@@ -52,6 +53,32 @@ the listener address and reason for policy rejections.
   that identity, so use this mode only on a trusted host.
 
 `local` and `proxy` listeners refuse requests from Tailscale Funnel.
+
+### Connection limits
+
+These apply to every listener and can't be changed:
+
+| Limit | Value |
+| --- | --- |
+| Time for complete request headers, and for staying open between requests | 10 seconds |
+| Time for the password when signing in | 10 seconds |
+| Time without any progress in an upload | 30 seconds |
+| Time without any progress in sending a response | 2 minutes |
+| Open connections of a listener. More wait until one closes | 128 |
+| Open connections from one address, or one /64 network with IPv6. More are closed | 64 |
+
+Uploads and downloads may take as long as they need while data keeps moving, and live updates stay open.
+
+The limit for one address doesn't apply to connections from a loopback address (`127.0.0.0/8` or `::1`), such as those of
+`tailscale serve` or a reverse proxy that connects to `127.0.0.1`. One client of such a proxy could use all 128. Any other
+address has the limit, also one of this machine, and all clients behind the same proxy or router share it. fft can't tell
+the clients of a proxy apart, so set limits for each client in the proxy if people you don't trust can reach it.
+
+Each listener counts its own connections, but all share the open files that the system allows fft, often 256 on macOS.
+Raise that limit (`ulimit -n`) if you expect several busy listeners.
+
+fft logs a warning, at most once a minute, when a listener reaches one of the last two limits. If that happens in normal use
+with a proxy, check that it closes connections that it no longer needs.
 
 ## Feeds on your own network
 

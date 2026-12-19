@@ -1,12 +1,13 @@
-use std::{io, net::SocketAddr, time::Duration};
+use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 
-use axum::{Extension, Router, routing::get};
+use axum::{Extension, Json, Router, routing::get};
 use thiserror::Error;
 use tokio::net::TcpListener;
 
 use crate::storage::Storage;
 mod access;
 mod api;
+mod connections;
 mod events;
 mod tailscale;
 pub(crate) use access::valid_identity;
@@ -43,8 +44,6 @@ pub enum ServerError {
     Address(#[source] io::Error),
     #[error("cannot install shutdown handler: {0}")]
     Signal(#[source] io::Error),
-    #[error("HTTP server failed: {0}")]
-    Serve(#[source] io::Error),
 }
 
 pub async fn serve(
@@ -82,7 +81,7 @@ pub async fn serve(
             http.clone(),
         );
         let access = access.clone();
-        move |policy: std::sync::Arc<access::Policy>, stopped: watch::Receiver<()>| {
+        move |policy: Arc<access::Policy>, stopped: watch::Receiver<()>| {
             router()
                 .layer(Extension(storage.clone()))
                 .layer(Extension(events.clone()))
@@ -111,17 +110,10 @@ pub async fn serve(
     let initial = events::Counters::read(&storage).await?;
     let mut servers = JoinSet::new();
     for (address, listener, app) in bound {
-        let mut stopped = stopped.clone();
+        let stopped = stopped.clone();
         servers.spawn(async move {
-            axum::serve(
-                listener,
-                app.into_make_service_with_connect_info::<SocketAddr>(),
-            )
-            .with_graceful_shutdown(async move {
-                let _ = stopped.changed().await;
-            })
-            .await
-            .map_err(ServerError::Serve)
+            connections::serve(listener, app, stopped, connections::LIMITS).await;
+            Ok(())
         });
         tracing::info!(%address, "listening");
     }
@@ -210,10 +202,24 @@ pub(crate) fn shutdown_signals() -> io::Result<impl AsyncFnMut()> {
     })
 }
 
+/// Tells whoever may use this listener what it offers.
+#[derive(serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct Health {
+    /// Whether this listener uses a password, so that the reader can sign out.
+    password: bool,
+}
+
+async fn health(Extension(policy): Extension<Arc<access::Policy>>) -> Json<Health> {
+    Json(Health {
+        password: policy.has_password(),
+    })
+}
+
 fn router() -> Router {
     let api = api::routes()
         .route("/events", get(events::subscribe))
-        .route("/health", get(|| async { "ok" }));
+        .route("/health", get(health));
     let app = Router::new().nest_service("/api", api);
     #[cfg(embed_frontend)]
     let app = app.fallback_service(get(frontend::serve));
@@ -309,7 +315,11 @@ mod tests {
     use tower::ServiceExt;
 
     async fn request(method: Method, path: &str) -> Response {
+        let listener = super::Listener::local(3000);
+        let address = listener.bind;
+        let policy = listener.policy(address, std::path::Path::new(".")).unwrap();
         super::router()
+            .layer(super::Extension(policy))
             .oneshot(
                 Request::builder()
                     .method(method)

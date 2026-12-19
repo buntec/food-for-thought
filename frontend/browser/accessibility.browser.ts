@@ -78,6 +78,7 @@ const screens: Record<string, { hash?: string, library?: Parameters<typeof serve
   'feeds with problems': { hash: 'problems', open: page => expect(page.getByRole('button', { name: 'Retry' })).toHaveCount(2) },
   'the first run': { library: { feeds: 0 } },
   'sign-in': { library: { isSignedIn: false } },
+  'the feeds with a password': { library: { hasPassword: true }, open: openFeeds },
   'the feeds': { open: openFeeds },
   'a feed menu': { async open(page) {
     await openFeeds(page)

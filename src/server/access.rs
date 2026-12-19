@@ -18,11 +18,16 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
-use tokio::{task::spawn_blocking, time::Instant};
+use tokio::{
+    task::spawn_blocking,
+    time::{Instant, timeout},
+};
 
 const FILE: &str = "password.phc";
 const SET_PASSWORD: &str = "password required or invalid, run `fft set-password` first";
 const LIFETIME: Duration = Duration::from_secs(12 * 3600);
+/// For the whole password, as nobody has signed in yet.
+const LOGIN_BODY: Duration = Duration::from_secs(10);
 
 // PHC parsing alone accepts parameters, versions and salts that Argon2 rejects.
 fn parse_hash(encoded: &str) -> Option<PasswordHash<'_>> {
@@ -367,15 +372,19 @@ impl Policy {
             })
     }
 
-    async fn authenticated(&self, headers: &HeaderMap) -> Result<bool, StatusCode> {
-        let Some(token) = headers
+    /// The session cookies of this listener. Normally there is at most one.
+    fn tokens<'a>(&'a self, headers: &'a HeaderMap) -> impl Iterator<Item = &'a str> {
+        headers
             .get_all(header::COOKIE)
             .iter()
             .filter_map(|v| v.to_str().ok())
             .flat_map(|s| s.split(';'))
             .filter_map(|s| s.trim().split_once('='))
-            .find_map(|(name, value)| (name == self.cookie).then_some(value))
-        else {
+            .filter_map(|(name, value)| (name == self.cookie).then_some(value))
+    }
+
+    async fn authenticated(&self, headers: &HeaderMap) -> Result<bool, StatusCode> {
+        let Some(token) = self.tokens(headers).next() else {
             return Ok(false);
         };
         let (hash, issued) = {
@@ -393,7 +402,38 @@ impl Policy {
     }
 
     pub(super) async fn still_allowed(&self, headers: &HeaderMap) -> bool {
-        self.config.auth != Auth::Password || matches!(self.authenticated(headers).await, Ok(true))
+        !self.has_password() || matches!(self.authenticated(headers).await, Ok(true))
+    }
+
+    pub(super) fn has_password(&self) -> bool {
+        self.config.auth == Auth::Password
+    }
+
+    /// Works without a valid session too, so that the cookie always goes away.
+    /// Streams of the session end at their next check, within a second.
+    fn logout(&self, req: &Request) -> Response {
+        if req.method() != Method::POST {
+            return StatusCode::METHOD_NOT_ALLOWED.into_response();
+        }
+        let mut sessions = self.sessions.lock().unwrap();
+        for token in self.tokens(req.headers()) {
+            sessions.remove(token);
+        }
+        let cookie = self.set_cookie("", Duration::ZERO);
+        (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response()
+    }
+
+    fn set_cookie(&self, token: &str, lifetime: Duration) -> String {
+        let secure = if self.origins[0].starts_with("https://") {
+            "; Secure"
+        } else {
+            ""
+        };
+        format!(
+            "{}={token}; HttpOnly; SameSite=Strict; Path=/api; Max-Age={}{secure}",
+            self.cookie,
+            lifetime.as_secs()
+        )
     }
 
     async fn login(&self, req: Request) -> Response {
@@ -403,8 +443,13 @@ impl Policy {
         let Some(&ConnectInfo(peer)) = req.extensions().get::<ConnectInfo<SocketAddr>>() else {
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         };
-        let Ok(password) = to_bytes(req.into_body(), 1024).await else {
-            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        let password = match timeout(LOGIN_BODY, to_bytes(req.into_body(), 1024)).await {
+            Ok(Ok(password)) => password,
+            Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+            Err(_) => {
+                let close = [(header::CONNECTION, "close")];
+                return (StatusCode::REQUEST_TIMEOUT, close).into_response();
+            }
         };
         let Some(slot) = self.attempts.reserve(peer.ip().to_canonical()) else {
             return (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, "60")]).into_response();
@@ -459,16 +504,7 @@ impl Policy {
                 hash,
             },
         );
-        let secure = if self.origins[0].starts_with("https://") {
-            "; Secure"
-        } else {
-            ""
-        };
-        let cookie = format!(
-            "{}={token}; HttpOnly; SameSite=Strict; Path=/api; Max-Age={}{secure}",
-            self.cookie,
-            LIFETIME.as_secs()
-        );
+        let cookie = self.set_cookie(&token, LIFETIME);
         (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response()
     }
 
@@ -519,9 +555,11 @@ impl Policy {
         }
         req.headers_mut().remove(identity);
         let path = req.uri().path();
-        if self.config.auth == Auth::Password && api_path(path) {
-            if path == "/api/login" {
-                return self.login(req).await;
+        if self.has_password() && api_path(path) {
+            match path {
+                "/api/login" => return self.login(req).await,
+                "/api/logout" => return self.logout(&req),
+                _ => {}
             }
             match self.authenticated(req.headers()).await {
                 Ok(true) => {}
@@ -674,6 +712,40 @@ mod tests {
         assert_eq!(policy.login(login()).await.status(), 503);
         save_password(dir.path(), "example").unwrap();
         assert_eq!(policy.login(login()).await.status(), 204);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn login_gives_up_on_slow_bodies() {
+        use futures_util::stream;
+
+        let dir = tempfile::tempdir().unwrap();
+        save_password(dir.path(), "example").unwrap();
+        let config: Listener = toml::from_str("bind='127.0.0.1:3000'\nauth='password'").unwrap();
+        let policy = config
+            .policy(([127, 0, 0, 1], 3000).into(), dir.path())
+            .unwrap();
+        let login = |body| {
+            Request::builder()
+                .method("POST")
+                .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 4567))))
+                .body(body)
+                .unwrap()
+        };
+        // One byte at a time is progress, but doesn't extend the limit.
+        for _ in 0..20 {
+            let bytes = stream::unfold((), async |()| {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                Some((Ok::<_, io::Error>("a"), ()))
+            });
+            let started = Instant::now();
+            let response = policy.login(login(Body::from_stream(bytes))).await;
+            assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+            assert_eq!(response.headers()[header::CONNECTION], "close");
+            assert!(started.elapsed() < Duration::from_secs(11));
+        }
+        // They don't count as wrong passwords.
+        let response = policy.login(login(Body::from("example"))).await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
     }
 
     #[tokio::test(start_paused = true)]
