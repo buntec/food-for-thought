@@ -17,7 +17,7 @@ class Library {
   server!: Server
 
   entry(id: number) {
-    return { id, title: 'Story ' + id, feed_id: 1, read: false, starred: false, fetched_at: 1700000000 }
+    return { id, tag_ids: [] as number[], title: 'Story ' + id, feed_id: 1, read: false, starred: false, fetched_at: 1700000000 }
   }
 
   async start(context: BrowserContext) {
@@ -49,6 +49,7 @@ class Library {
     switch (path) {
       case 'health': return {}
       case 'feeds': return [{ ...this.feed, unread: this.entries.filter(e => !e.read).length }]
+      case 'tags': return []
       case 'folders': return [{ id: 2, name: 'Science', unread: 0 }]
       case 'entries': {
         const snapshot = Number(params.get('snapshot') ?? this.entries[0].id)
@@ -534,6 +535,51 @@ test('the selection moves on when another tab deletes its row', async ({ page })
   library.send({ type: 'entries', added: 0 })
   await expect(row(page, 99)).toHaveCount(0)
   await expect(row(page, 98)).toBeFocused()
+})
+
+test('a delayed tag save does not close the next editor', async ({ page }) => {
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/tags', async route => {
+    if (route.request().method() !== 'PATCH') return route.fulfill({ json: [] })
+    await gate
+    await route.fulfill({ status: 204 })
+  })
+  await row(page, 100).click()
+  const edit = page.getByRole('button', { name: 'Edit tags' })
+  await edit.click()
+  const input = page.getByLabel('Tag name')
+  await input.fill('First')
+  const sent = page.waitForRequest(request => request.method() === 'PATCH' && request.url().endsWith('/api/tags'))
+  await input.press('Enter')
+  await sent
+  await page.keyboard.press('Escape')
+  await edit.click()
+  await input.fill('Second')
+  const synced = page.waitForResponse(response => response.request().method() === 'GET' && response.url().endsWith('/api/tags'))
+  release()
+  await synced
+  await expect(input).toHaveValue('Second')
+})
+
+test('an open tag editor follows assignments made elsewhere', async ({ page }) => {
+  await page.route('**/api/tags', route => route.fulfill({ json: [{ id: 7, name: 'Local', count: 1 }] }))
+  await row(page, 100).click()
+  await page.getByRole('button', { name: 'Edit tags' }).click()
+  const editor = page.getByRole('dialog', { name: 'Edit tags' })
+  await expect(editor.getByText('No tags yet')).toBeVisible()
+  await page.getByLabel('Tag name').fill('Draft')
+  library.entries[0].tag_ids = [7]
+  library.send({ type: 'entries', added: 0 })
+  await expect(editor.getByText('Local', { exact: true }).filter({ visible: true })).toBeVisible()
+  library.entries[0].tag_ids = []
+  library.send({ type: 'entries', added: 0 })
+  await expect(editor.getByText('No tags yet')).toBeVisible()
+  await expect(page.getByLabel('Tag name')).toHaveValue('Draft')
+  library.entries.shift()
+  library.send({ type: 'entries', added: 0 })
+  await expect(editor.getByRole('alert')).toHaveText('This entry no longer exists.')
+  await expect(editor.getByRole('button', { name: 'Add tag' })).toBeDisabled()
 })
 
 test('an opened unread search result keeps its position and excerpt after lookup', async ({ page }) => {

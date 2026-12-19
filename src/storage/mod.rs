@@ -26,6 +26,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/009_live_updates.sql"),
     include_str!("../../migrations/010_transforms.sql"),
     include_str!("../../migrations/011_search.sql"),
+    include_str!("../../migrations/012_tags.sql"),
 ];
 const TEMP_PREFIX: &str = ".fft-backup-";
 const KEEP_BACKUPS: usize = 3;

@@ -392,10 +392,16 @@ pub(super) fn store(
             [key],
         )?;
         for (name, origin) in item.tags {
-            tx.prepare_cached("INSERT INTO tags(name) VALUES(?) ON CONFLICT DO NOTHING")?
+            tx.prepare_cached("INSERT INTO tags(name) SELECT ?1 WHERE NOT EXISTS (SELECT 1 FROM transform_tag_names WHERE name=?1)")?
                 .execute([&name])?;
-            tx.prepare_cached("INSERT INTO entry_tags(entry_id,tag_id,origin)
-                SELECT e.id,t.id,? FROM entries e,tags t WHERE e.id=? AND t.name=? ON CONFLICT DO NOTHING")?.execute((origin,key,name))?;
+            tx.prepare_cached(
+                "INSERT INTO entry_tags(entry_id,tag_id,origin)
+                SELECT e.id,t.tag_id,? FROM entries e,transform_tag_names t
+                WHERE e.id=? AND t.name=? AND t.tag_id IS NOT NULL
+                AND NOT EXISTS (SELECT 1 FROM removed_tags WHERE entry_id=e.id AND tag_id=t.tag_id)
+                ON CONFLICT DO NOTHING",
+            )?
+            .execute((origin, key, name))?;
         }
     }
     Ok(added)

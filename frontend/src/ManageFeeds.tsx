@@ -31,7 +31,7 @@ function Failure({ error }: { error: Error | null }) {
 }
 
 // Dialogs focus their title on opening, after a field's own autofocus.
-function useFirstField() {
+export function useFirstField() {
   const ref = useRef<HTMLInputElement>(null)
   useEffect(() => {
     const frame = requestAnimationFrame(() => ref.current?.focus())

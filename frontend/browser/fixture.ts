@@ -19,7 +19,7 @@ export async function serve(page: Page, { feeds: count = 12, entries: total = 12
   })
   const entries = Array.from({ length: total }, (_, i) => ({
     id: total - i, title: i % 3 === 1 ? longTitle : 'Story ' + (total - i), feed_id: 1 + i % 2, author: 'Someone',
-    read: i % 4 === 3, starred: i % 5 === 4, published_at: null, fetched_at: 1700000000, url: 'https://example.org/article',
+    tag_ids: [] as number[], read: i % 4 === 3, starred: i % 5 === 4, published_at: null, fetched_at: 1700000000, url: 'https://example.org/article',
   }) as Entry)
   const content_html = '<h2>Section</h2><p>Text with <a href="https://example.org">a link</a> and <code>code</code>.</p>'
     + `<pre>${'wide code '.repeat(30)}</pre><pre>short</pre><table><tr><th>Head</th><td>${'long'.repeat(100)}</td></tr></table>`
@@ -42,9 +42,11 @@ export async function serve(page: Page, { feeds: count = 12, entries: total = 12
       switch (path) {
         case 'health': return {}
         case 'feeds': return feeds
+        case 'tags': return []
         case 'folders': return count ? [{ id: 1, name: 'Science', unread: 0 }, { id: 2, name: longTitle, unread: 0 }] : []
         case 'entries': {
           const found = entries.filter(entry => entry.id < Number(params.get('before') ?? Infinity)
+            && (!params.has('tag_id') || entry.tag_ids.includes(Number(params.get('tag_id'))))
             && (!params.has('feed_id') || entry.feed_id === Number(params.get('feed_id')))
             && !(params.has('unread') && entry.read) && !(params.has('starred') && !entry.starred))
           const page = found.slice(0, 50).map(entry => params.has('q')

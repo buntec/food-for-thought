@@ -14,6 +14,7 @@ test.beforeEach(async ({ page }) => {
     switch (pathname) {
       case '/api/health': json = {}; break
       case '/api/feeds': json = [{ id: 1, title: 'Journal', folder_id: 2, unread }]; break
+      case '/api/tags': json = []; break
       case '/api/folders': json = [{ id: 2, name: 'Science', unread }]; break
       case '/api/entries': {
         if (params.has('q')) {

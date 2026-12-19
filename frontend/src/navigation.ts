@@ -1,4 +1,4 @@
-const route = /^#(library|feed-\d+|folder-\d+)\/(unread|all|starred)(\/(best|date)\/([^/]+))?(?:\/(\d+))?$/
+const route = /^#(library|tag-\d+|feed-\d+|folder-\d+)\/(unread|all|starred)(\/(best|date)\/([^/]+))?(?:\/(\d+))?$/
 
 /** The list and open article of an address. Anything else is the unread library. */
 export function parse(hash: string) {

@@ -120,6 +120,7 @@ function inScope(feed: Feed, list: MarkRead) {
 export function apply(entry: Entry, change: Change): Entry {
   if ('entry' in change) return entry.id === change.entry.id ? { ...entry, ...change.patch } : entry
   const { list, feeds } = change
+  if (list.tag_id !== undefined && !entry.tag_ids.includes(list.tag_id)) return entry
   if (entry.read || entry.id > list.snapshot || (list.starred && !entry.starred)) return entry
   return feeds.some(feed => feed.id === entry.feed_id && inScope(feed, list))
     ? { ...entry, read: true } : entry
@@ -132,7 +133,7 @@ function counts(feeds: Feed[], change: Change) {
       if (change.entry.feed_id !== feed.id || !('read' in change.patch)) return feed
       unread += Number(change.entry.read) - Number(change.patch.read)
     } else if (inScope(feed, change.list)) {
-      unread = change.list.starred
+      unread = change.list.starred || change.list.tag_id
         ? unread - change.entries.filter(e => e.feed_id === feed.id && !e.read).length
         : 0
     }
@@ -202,9 +203,9 @@ export function useReading() {
       })
       if ('list' in change) {
         // A bulk action finishes the unread queue, including unseen pages.
-        const { feed_id, folder_id, starred } = change.list
+        const { feed_id, folder_id, tag_id, starred } = change.list
         if (!starred) void client.invalidateQueries({
-          queryKey: ['entries', { feed_id, folder_id, unread: true }], exact: true,
+          queryKey: ['entries', { feed_id, folder_id, tag_id, unread: true }], exact: true,
         }, { cancelRefetch: false })
       }
     },

@@ -21,6 +21,7 @@ test.beforeEach(async ({ page }) => {
       case '/api/feeds': json = [
         { id: 1, title: 'Journal', folder_id: 2, unread }, { id: 3, title: 'Notes', folder_id: null, unread: 0 },
       ]; break
+      case '/api/tags': json = []; break
       case '/api/folders': json = [{ id: 2, name: 'Science', unread }]; break
       case '/api/entries': {
         const snapshot = Number(params.get('snapshot') ?? entries[0].id)

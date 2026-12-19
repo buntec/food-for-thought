@@ -686,3 +686,41 @@ async fn search_highlights_long_phrases() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn tag_upgrade_keeps_search_and_existing_transform_assignments() {
+    let dir = tempdir().unwrap();
+    let old = Storage::initialize(dir.path(), &MIGRATIONS[..11]).unwrap();
+    old.write(|db| {
+        db.execute_batch(
+            "INSERT INTO feeds(id,url,source,config) VALUES(1,'https://a','feed','null');
+             INSERT INTO entry_identities(id,feed_id) VALUES(1,1);
+             INSERT INTO entries(id,feed_id,title) VALUES(1,1,'Railway');
+             INSERT INTO entry_state VALUES(1,1,NULL,NULL);
+             INSERT INTO tags VALUES(7,'Local');
+             INSERT INTO entry_tags VALUES(1,7,'transform:news');",
+        )
+    })
+    .await
+    .unwrap();
+    drop(old);
+    let db = Storage::open(dir.path()).await.unwrap();
+    assert_eq!(db.tags().await.unwrap()[0].count, 1);
+    db.read(|db| {
+        let id: i64 = db.query_row(
+            "SELECT tag_id FROM transform_tag_names WHERE name='Local'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(id, 7);
+        let search = crate::search::Search {
+            query: "railway".into(),
+            tag_id: Some(id),
+            ..Default::default()
+        };
+        assert_eq!(search.page(db, 1, None, 10)?[0].id, 1);
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
