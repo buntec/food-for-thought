@@ -253,7 +253,13 @@ impl Command {
                 if !change.valid() {
                     return Err(CliError::Message("expected a nonblank name, distinct merge IDs and 1–1000 entries for assignment".into()));
                 }
-                db.change_tags(change).await?;
+                db.change_tags(change).await.map_err(|error| {
+                    let mut message = plain(&error.to_string());
+                    if matches!(error, fft_core::tags::TagError::Duplicate(_)) {
+                        message.push_str(". Use fft tag merge");
+                    }
+                    CliError::Message(message)
+                })?;
                 if json {
                     println!("{{}}")
                 }

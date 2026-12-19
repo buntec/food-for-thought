@@ -1210,6 +1210,41 @@ mod subscriptions {
     }
 
     #[tokio::test]
+    async fn tag_errors_identify_the_missing_item_or_name_conflict() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let db = fft_core::storage::Storage::open(root.join("data"))
+            .await
+            .unwrap();
+        db.write(|conn| conn.execute_batch("INSERT INTO tags(name) VALUES ('Local'),('News')"))
+            .await
+            .unwrap();
+        for (args, message) in [
+            (&["tag", "remove", "nope", "1"][..], "unknown tag nope"),
+            (&["tag", "delete", "99"], "unknown tag 99"),
+            (&["tag", "merge", "1", "99"], "unknown tag 99"),
+            (&["tag", "merge", "99", "2"], "unknown tag 99"),
+            (&["tag", "add", "y", "999"], "unknown entry 999"),
+            (
+                &["tag", "rename", "1", "News"],
+                "a tag named News already exists. Use fft tag merge",
+            ),
+        ] {
+            assert_eq!(run(root, args, 1).await["error"], message);
+            let result = Command::from(super::fft(root))
+                .args(args)
+                .output()
+                .await
+                .unwrap();
+            assert_eq!(result.status.code(), Some(1));
+            assert_eq!(
+                String::from_utf8(result.stderr).unwrap().trim(),
+                format!("fft: {message}")
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn transforms_follow_publisher_changes_and_preserve_manual_tags() {
         use fft_core::storage::Storage;
         use std::fs;

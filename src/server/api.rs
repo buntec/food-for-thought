@@ -18,7 +18,7 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 
-use crate::tags::{Tag, TagChange};
+use crate::tags::{Tag, TagChange, TagError};
 
 async fn tags(Extension(db): Db) -> Reply<Vec<Tag>> {
     Ok(Json(db.tags().await?))
@@ -27,7 +27,11 @@ async fn change_tags(Extension(db): Db, Json(change): Json<TagChange>) -> Result
     if !change.valid() {
         return Err(Code::InvalidRequest);
     }
-    db.change_tags(change).await?;
+    db.change_tags(change).await.map_err(|error| match error {
+        TagError::UnknownTag(_) | TagError::UnknownEntry(_) => Code::NotFound,
+        TagError::Duplicate(_) => Code::Conflict,
+        TagError::Storage(error) => Code::from(error),
+    })?;
     Ok(Status::NO_CONTENT)
 }
 

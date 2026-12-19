@@ -1,6 +1,6 @@
 //! Manual edits and transform contributions share one visible tag per entry.
 use crate::storage::{Storage, StorageError};
-use rusqlite::{Error::QueryReturnedNoRows, TransactionBehavior};
+use rusqlite::{OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize)]
@@ -49,6 +49,24 @@ impl TagChange {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum TagError {
+    #[error("unknown tag {0}")]
+    UnknownTag(String),
+    #[error("unknown entry {0}")]
+    UnknownEntry(i64),
+    #[error("a tag named {0} already exists")]
+    Duplicate(String),
+    #[error(transparent)]
+    Storage(#[from] StorageError),
+}
+
+impl From<rusqlite::Error> for TagError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Storage(StorageError::Sql(error))
+    }
+}
+
 impl Storage {
     pub async fn tags(&self) -> Result<Vec<Tag>, StorageError> {
         self.read(|db| {
@@ -68,20 +86,23 @@ impl Storage {
         .await
     }
 
-    pub async fn change_tags(&self, change: TagChange) -> Result<(), StorageError> {
+    pub async fn change_tags(&self, change: TagChange) -> Result<(), TagError> {
         self.write(move |db| {
             if !change.valid() {
                 return Err(rusqlite::Error::InvalidQuery);
             }
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            apply(&tx, change)?;
-            tx.commit()
+            let result = apply(&tx, change);
+            if result.is_ok() {
+                tx.commit()?;
+            }
+            Ok(result)
         })
-        .await
+        .await?
     }
 }
 
-fn apply(tx: &rusqlite::Transaction<'_>, change: TagChange) -> rusqlite::Result<()> {
+fn apply(tx: &rusqlite::Transaction<'_>, change: TagChange) -> Result<(), TagError> {
     use TagChange::*;
     let add = matches!(change, Add { .. });
     match change {
@@ -93,9 +114,17 @@ fn apply(tx: &rusqlite::Transaction<'_>, change: TagChange) -> rusqlite::Result<
                     [name],
                 )?;
             }
-            let tag: i64 =
-                tx.query_row("SELECT id FROM tags WHERE name=?", [name], |r| r.get(0))?;
+            let tag: i64 = tx
+                .query_row("SELECT id FROM tags WHERE name=?", [name], |r| r.get(0))
+                .optional()?
+                .ok_or_else(|| TagError::UnknownTag(name.into()))?;
             for entry in ids {
+                if !tx
+                    .prepare_cached("SELECT 1 FROM entries WHERE id=?")?
+                    .exists([entry])?
+                {
+                    return Err(TagError::UnknownEntry(entry));
+                }
                 if add {
                     tx.prepare_cached("DELETE FROM removed_tags WHERE entry_id=? AND tag_id=?")?
                         .execute((entry, tag))?;
@@ -113,12 +142,24 @@ fn apply(tx: &rusqlite::Transaction<'_>, change: TagChange) -> rusqlite::Result<
             }
         }
         Rename { id, name } => {
-            if tx.execute("UPDATE tags SET name=? WHERE id=?", (name.trim(), id))? == 0 {
-                return Err(QueryReturnedNoRows);
+            match tx.execute("UPDATE tags SET name=? WHERE id=?", (name.trim(), id)) {
+                Ok(0) => return Err(TagError::UnknownTag(id.to_string())),
+                Err(rusqlite::Error::SqliteFailure(e, _))
+                    if e.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE =>
+                {
+                    return Err(TagError::Duplicate(name.trim().into()));
+                }
+                Err(error) => return Err(error.into()),
+                Ok(_) => {}
             }
         }
         Merge { id, into } => {
-            tx.query_row("SELECT id FROM tags WHERE id=?", [into], |_| Ok(()))?;
+            if !tx
+                .prepare("SELECT 1 FROM tags WHERE id=?")?
+                .exists([into])?
+            {
+                return Err(TagError::UnknownTag(into.to_string()));
+            }
             tx.execute(
                 "UPDATE transform_tag_names SET tag_id=? WHERE tag_id=?",
                 (into, id),
@@ -151,9 +192,9 @@ fn apply(tx: &rusqlite::Transaction<'_>, change: TagChange) -> rusqlite::Result<
     Ok(())
 }
 
-fn delete(tx: &rusqlite::Transaction<'_>, id: i64) -> rusqlite::Result<()> {
+fn delete(tx: &rusqlite::Transaction<'_>, id: i64) -> Result<(), TagError> {
     if tx.execute("DELETE FROM tags WHERE id=?", [id])? == 0 {
-        return Err(QueryReturnedNoRows);
+        return Err(TagError::UnknownTag(id.to_string()));
     }
     Ok(())
 }
