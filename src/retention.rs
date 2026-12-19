@@ -341,7 +341,15 @@ impl Storage {
             work.last_scan = Some(Instant::now());
         }
         for (feed, after) in std::mem::take(&mut work.pending) {
-            let (count, next) = self.cleanup_page(feed, after).await?;
+            // A failed transaction leaves this feed for the next scan. Keep
+            // servicing the rest, including reclaiming pages after a disk error.
+            let (count, next) = match self.cleanup_page(feed, after).await {
+                Ok(batch) => batch,
+                Err(error) => {
+                    tracing::warn!(feed, %error, "Retention failed for feed");
+                    continue;
+                }
+            };
             if let Some(cursor) = next {
                 work.pending.insert(feed, Some(cursor));
             }
@@ -434,6 +442,32 @@ mod tests {
             let live = db.entries(1).await.unwrap();
             assert_eq!(live.iter().map(|e| e.id).collect::<Vec<_>>(), [2, 3]);
         }
+    }
+
+    #[tokio::test]
+    async fn failed_feed_rolls_back_and_does_not_starve_other_feeds() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Storage::open(dir.path()).await.unwrap();
+        db.write(|db| db.execute_batch(
+            "INSERT INTO feeds(id,url,source,config) VALUES(1,'https://a','feed','null'),(2,'https://b','feed','null');
+             INSERT INTO entry_identities(id,feed_id) VALUES(1,1),(2,1),(3,2);
+             INSERT INTO entries(id,feed_id,fetched_at) SELECT id,feed_id,1 FROM entry_identities;
+             INSERT INTO entry_state SELECT id,feed_id,1,NULL FROM entries;
+             UPDATE retention SET policy='days:1';
+             CREATE TRIGGER fail BEFORE DELETE ON entries WHEN OLD.id=2
+             BEGIN SELECT raise(ABORT,'cannot delete'); END;"
+        )).await.unwrap();
+        let mut work = Maintenance::default();
+        let result = db.sweep(&mut work).await;
+        assert_eq!(db.entries(1).await.unwrap().len(), 2);
+        assert!(db.entries(2).await.unwrap().is_empty());
+        result.unwrap();
+        db.write(|db| db.execute_batch("DROP TRIGGER fail"))
+            .await
+            .unwrap();
+        work.last_scan = None;
+        db.sweep(&mut work).await.unwrap();
+        assert!(db.entries(1).await.unwrap().is_empty());
     }
 
     #[tokio::test]
