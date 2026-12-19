@@ -154,6 +154,11 @@ under the writer lock. A change skips the batch. Each transaction deletes at
 most 32 entries. State, search rows and assignments disappear with the payload.
 Age selection starts with a covering range scan of `entries_by_age` on
 feed ID and fetch time. This avoids walking article bodies on idle sweeps.
+After a full batch, resume by fetch time and ID for age rules or by ID for
+count rules. Recheck the effective policy and protections for each batch.
+Entries behind the cursor that lose protection wait for the next pass.
+Completed feeds stay out of the fast loop while other feeds or the vacuum
+still have work.
 
 Keep `entry_identities` and `entry_keys`. An identity with no payload is a tombstone. Refresh can learn more aliases for it but cannot insert another payload for that identity.
 
