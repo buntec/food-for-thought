@@ -333,8 +333,7 @@ test('reopening an article marked unread elsewhere marks it read again', async (
 
 test('search shortcut, literal highlight, sort and clear', async ({ page }) => {
   const search = page.getByLabel('Search entries', { exact: true })
-  // The field shows just before the page listens for keys.
-  await page.getByText('Story 150').waitFor()
+  await expect(search).toBeVisible()
   await page.keyboard.press('/')
   await expect(search).toBeFocused()
   await search.fill('Café "<b>"/')

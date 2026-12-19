@@ -137,7 +137,7 @@ test('shortcuts step through feeds whose drawer was never opened', async ({ page
   await expect(page).toHaveURL(/#folder-1\/unread$/)
   release()
   await expect(title(page)).toHaveText('Science')
-  for (const [key, list] of [['Shift+N', 'feed-1'], ['Shift+P', 'folder-1'], ['Shift+P', 'library']]) {
+  for (const [key, list] of [['Shift+N', 'feed-1'], ['Shift+P', 'folder-1'], ['Shift+P', 'library'], ['Shift+N', 'folder-1']]) {
     await page.keyboard.press(key)
     await expect(page).toHaveURL(new RegExp(`#${list}/unread$`))
   }
