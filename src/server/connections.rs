@@ -45,9 +45,10 @@ pub(super) struct Limits {
     per_peer: usize,
 }
 
-/// The total leaves room for feeds and the database in the 256 open files that
-/// macOS allows by default. Browsers open about six connections each. Devices can
-/// share an address behind a router, in Docker or behind a proxy on another machine.
+/// The total of one listener leaves room for feeds and the database in the 256 open
+/// files that macOS allows by default. Several full listeners can exceed that.
+/// Browsers open about six connections each. Devices can share an address behind a
+/// router, in Docker or behind a proxy on another machine.
 pub(super) const LIMITS: Limits = Limits {
     headers: Duration::from_secs(10),
     stall: Duration::from_secs(30),
@@ -118,8 +119,8 @@ async fn connection(
         let app = app.clone();
         async move { Ok::<_, Infallible>(app.oneshot(request).await.unwrap_or_else(|e| match e {})) }
     });
-    // Only HTTP/1.1, as `access` refuses HTTP/2 requests anyway. After a response,
-    // the time for headers also limits how long the connection may stay idle.
+    // Only HTTP/1.0 and 1.1, as `access` refuses HTTP/2 requests anyway. After a
+    // response, the time for headers also limits how long the connection may stay idle.
     let mut connection = pin!(
         http1::Builder::new()
             .timer(TokioTimer::new())
@@ -179,8 +180,8 @@ impl Drop for Place {
     }
 }
 
-/// The address that a connection counts for. None for this machine, where all
-/// clients of a proxy or `tailscale serve` share one.
+/// The address that a connection counts for. None for loopback, which all
+/// clients of `tailscale serve` or a proxy that connects there share.
 fn counted(ip: IpAddr) -> Option<IpAddr> {
     match ip.to_canonical() {
         ip if ip.is_loopback() => None,

@@ -65,10 +65,15 @@ These apply to every listener and can't be changed:
 | Open connections of a listener. More wait until one closes | 128 |
 | Open connections from one address, or one /64 network with IPv6. More are closed | 64 |
 
-Uploads and downloads may take as long as they need while data keeps moving, and live updates stay open. The limit for one
-address doesn't apply to connections from this machine, such as those of `tailscale serve` or a reverse proxy here. All
-clients of a proxy on another machine, or behind the same router, count as one address. Set limits for each client in the
-proxy if it's open to people you don't trust.
+Uploads and downloads may take as long as they need while data keeps moving, and live updates stay open.
+
+The limit for one address doesn't apply to connections from a loopback address (`127.0.0.0/8` or `::1`), such as those of
+`tailscale serve` or a reverse proxy that connects to `127.0.0.1`. One client of such a proxy could use all 128. Any other
+address has the limit, also one of this machine, and all clients behind the same proxy or router share it. fft can't tell
+the clients of a proxy apart, so set limits for each client in the proxy if people you don't trust can reach it.
+
+Each listener counts its own connections, but all share the open files that the system allows fft, often 256 on macOS.
+Raise that limit (`ulimit -n`) if you expect several busy listeners.
 
 fft logs a warning, at most once a minute, when a listener reaches one of the last two limits. If that happens in normal use
 with a proxy, check that it closes connections that it no longer needs.
