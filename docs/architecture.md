@@ -24,6 +24,7 @@ Every food-for-thought epic holds a copy of this file. Epic E26 commits it to th
 - SQLite triggers update a single row of library change counters in the transaction that owns each change. One server task samples that row twice a second for all clients, including changes from CLI processes. A bounded broadcast channel carries [live updates](api.md#live-updates). Reload on every connection or overflow.
 - The reader applies live updates in place and never adds new arrivals to an open list. Each visible tab holds one event stream, hidden tabs hold none.
 - Built-in feeds and plugins implement the same internal `Source` interface. [Feed ingestion](ingestion.md) has the details.
+- OPML export keeps everything that import can restore. Feeds that only fft can read are in the document's head, out of sight of other readers. [Feed ingestion](ingestion.md#opml-export-task-214) has the format.
 
 ## Persistence
 - SQLite through `rusqlite` with bundled SQLite (includes FTS5). No database abstraction layer.

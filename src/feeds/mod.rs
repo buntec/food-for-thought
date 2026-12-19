@@ -1,5 +1,8 @@
 //! Feed ingestion. All dates are Unix seconds.
 mod css;
+mod folders;
+use folders::ensure_folder;
+pub use folders::{Folder, FolderSummary};
 pub mod opml;
 mod subscriptions;
 pub use subscriptions::{EntrySummary, FeedSummary, FeedUrlError};
@@ -133,12 +136,6 @@ fn feed(row: &Row<'_>) -> rusqlite::Result<Feed> {
 }
 
 #[derive(Debug, PartialEq)]
-pub struct Folder {
-    pub id: i64,
-    pub name: String,
-}
-
-#[derive(Debug, PartialEq)]
 pub struct StoredEntry {
     pub id: i64,
     pub url: Option<String>,
@@ -152,30 +149,7 @@ pub struct StoredEntry {
     pub starred_at: Option<i64>,
 }
 
-fn ensure_folder(db: &rusqlite::Connection, name: &str) -> rusqlite::Result<i64> {
-    db.query_row(
-        "INSERT INTO folders(name) VALUES(?)
-         ON CONFLICT(name) DO UPDATE SET name=excluded.name RETURNING id",
-        [name.trim()],
-        |row| row.get(0),
-    )
-}
-
 impl Storage {
-    pub async fn folders(&self) -> Result<Vec<Folder>, StorageError> {
-        self.read(|db| {
-            db.prepare("SELECT id,name FROM folders ORDER BY name")?
-                .query_map([], |row| {
-                    Ok(Folder {
-                        id: row.get(0)?,
-                        name: row.get(1)?,
-                    })
-                })?
-                .collect()
-        })
-        .await
-    }
-
     pub async fn entries(&self, feed_id: i64) -> Result<Vec<StoredEntry>, StorageError> {
         self.read(move |db| {
             db.prepare(
@@ -199,10 +173,6 @@ impl Storage {
             .collect()
         })
         .await
-    }
-
-    pub async fn ensure_folder(&self, name: String) -> Result<i64, StorageError> {
-        self.write(move |db| ensure_folder(db, &name)).await
     }
 
     pub async fn add_feed(

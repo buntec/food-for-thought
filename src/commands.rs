@@ -68,6 +68,11 @@ pub enum Command {
     },
     /// Import subscriptions from an OPML file without fetching them
     Import { file: std::path::PathBuf },
+    /// Print all subscriptions and folders as OPML
+    Export,
+    /// List and change folders, and move feeds between them
+    #[command(subcommand)]
+    Folder(FolderCommand),
     /// Show subscriptions, unread counts and last errors
     List,
     /// List tag IDs and entry counts
@@ -111,6 +116,29 @@ pub enum Command {
         /// Confirm deletion without prompting
         #[arg(short, long)]
         yes: bool,
+    },
+}
+
+#[derive(clap::Subcommand)]
+pub enum FolderCommand {
+    /// Show folders with their feed and unread counts
+    List,
+    /// Create a folder, unless there is one with this name
+    Create { name: String },
+    /// Rename a folder
+    Rename { id: i64, name: String },
+    /// Delete a folder, keeping its feeds
+    Delete { id: i64 },
+    /// Move feeds into a folder, or out of theirs with --none
+    Move {
+        #[arg(required = true, value_name = "FEED")]
+        feeds: Vec<i64>,
+        /// ID of the folder to move the feeds to
+        #[arg(long, value_name = "FOLDER", required_unless_present = "none")]
+        to: Option<i64>,
+        /// Leave the feeds without a folder
+        #[arg(long, conflicts_with = "to")]
+        none: bool,
     },
 }
 
@@ -231,10 +259,14 @@ impl Command {
                             .as_deref()
                             .map(|s| format!(" {}", plain(s)))
                             .unwrap_or_default();
+                        let place = match issue.outline {
+                            Some(number) => format!("outline {number}"),
+                            None => "feed".into(),
+                        };
                         writeln!(
                             out,
-                            "Invalid outline {} (line {}){}: {}",
-                            issue.outline, issue.line, title, issue.reason
+                            "Invalid {place} (line {}){title}: {}",
+                            issue.line, issue.reason
                         )?;
                     }
                     writeln!(
@@ -247,9 +279,14 @@ impl Command {
                 }
                 Ok(())
             }
+            Self::Export => {
+                write!(io::stdout(), "{}", db.export_opml().await?)?;
+                Ok(())
+            }
+            Self::Folder(command) => command.run(db, json).await,
             Self::List => print_rows(json, &db.feed_summaries().await?, |f| {
                 format!(
-                    "{}  {} unread  {}  {}{}{}",
+                    "{}  {} unread  {}  {}{}{}{}",
                     f.id,
                     f.unread,
                     f.title.as_deref().unwrap_or("(untitled)"),
@@ -259,6 +296,10 @@ impl Command {
                     } else {
                         format!("  {}", f.source)
                     },
+                    f.folder
+                        .as_ref()
+                        .map(|name| format!("  folder: {name}"))
+                        .unwrap_or_default(),
                     f.last_error
                         .as_ref()
                         .map(|e| format!("  error: {e}"))
@@ -403,6 +444,106 @@ impl Command {
                 Ok(())
             }
         }
+    }
+}
+
+fn count(n: i64, noun: &str) -> String {
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
+}
+
+fn folder_name(name: String) -> Result<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(CliError::Message("folder names cannot be blank".into()));
+    }
+    Ok(name.into())
+}
+
+impl FolderCommand {
+    async fn run(self, db: Storage, json: bool) -> Result<()> {
+        let unknown = |id| CliError::Message(format!("unknown folder {id}"));
+        let code = |error: &StorageError| match error {
+            StorageError::Sql(rusqlite::Error::SqliteFailure(e, _)) => Some(e.extended_code),
+            _ => None,
+        };
+        let (result, text) = match self {
+            Self::List => {
+                return print_rows(json, &db.folder_summaries().await?, |f| {
+                    format!(
+                        "{}  {}  {}  {} unread",
+                        f.id,
+                        f.name,
+                        count(f.feeds, "feed"),
+                        f.unread
+                    )
+                });
+            }
+            Self::Create { name } => {
+                let name = folder_name(name)?;
+                let (id, created) = db.create_folder(name.clone()).await?;
+                let text = if created {
+                    format!("Created folder {id}  {name}")
+                } else {
+                    format!("Folder {id} already exists  {name}")
+                };
+                (json!({"id":id,"created":created,"name":name}), text)
+            }
+            Self::Rename { id, name } => {
+                let name = folder_name(name)?;
+                let renamed = db.rename_folder(id, name.clone()).await.map_err(|error| {
+                    if code(&error) == Some(rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE) {
+                        CliError::Message(format!("another folder is named {:?}", plain(&name)))
+                    } else {
+                        error.into()
+                    }
+                })?;
+                if !renamed {
+                    return Err(unknown(id));
+                }
+                let text = format!("Renamed folder {id}  {name}");
+                (json!({"id":id,"name":name}), text)
+            }
+            Self::Delete { id } => {
+                if !db.delete_folder(id).await? {
+                    return Err(unknown(id));
+                }
+                (
+                    json!({"deleted":id}),
+                    format!("Deleted folder {id} and kept its feeds"),
+                )
+            }
+            Self::Move { mut feeds, to, .. } => {
+                feeds.sort_unstable();
+                feeds.dedup();
+                let missing = db
+                    .move_feeds(feeds.clone(), to)
+                    .await
+                    .map_err(|error| match to {
+                        Some(id)
+                            if code(&error)
+                                == Some(rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY) =>
+                        {
+                            unknown(id)
+                        }
+                        _ => error.into(),
+                    })?;
+                if let Some(id) = missing.first() {
+                    return Err(CliError::Message(format!(
+                        "unknown feed {id}, nothing was moved"
+                    )));
+                }
+                let place = to.map_or("out of any folder".into(), |id| format!("to folder {id}"));
+                let text = format!("Moved {} {place}", count(feeds.len() as i64, "feed"));
+                (json!({"feeds":feeds,"folder_id":to}), text)
+            }
+        };
+        let text = if json {
+            result.to_string()
+        } else {
+            plain(&text)
+        };
+        writeln!(io::stdout(), "{text}")?;
+        Ok(())
     }
 }
 

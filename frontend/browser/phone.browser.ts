@@ -38,7 +38,7 @@ test('Back leads from the article to its row and from the list to the previous o
   // The row was in view or just below, so the list has hardly moved.
   expect(Math.abs(await scrollTop(page) - position)).toBeLessThan(400)
   await page.goBack()
-  await expect(page).toHaveURL(/4173\/$/)
+  await expect(page).toHaveURL(/:\d+\/$/)
   await page.goForward()
   await page.goForward()
   await expect(page).toHaveURL(/\/92$/)
@@ -127,17 +127,20 @@ test('the browser’s Back closes the drawer', async ({ page }) => {
 
 test('shortcuts step through feeds whose drawer was never opened', async ({ page }) => {
   await serve(page)
-  // The lists to step through come from these, and may load after the entries.
-  const loaded = Promise.all(['feeds', 'folders'].map(async name => (await page.waitForResponse('**/api/' + name)).finished()))
-  await page.goto('/')
-  await loaded
-  await expect(row(page, 120)).toContainText('Feed 1')
-  for (const list of ['folder-1', 'feed-1']) {
-    await page.keyboard.press('Shift+N')
-    await expect(page).toHaveURL(new RegExp(list + '/unread$'))
-  }
-  await page.keyboard.press('Shift+P')
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/folders', async route => { await gate; await route.fallback() })
+  await page.goto('/#folder-1/unread')
+  await row(page, 120).waitFor()
+  // Until the folders are known, a step could only go to the wrong feed.
+  await page.keyboard.press('Shift+N')
   await expect(page).toHaveURL(/#folder-1\/unread$/)
+  release()
+  await expect(title(page)).toHaveText('Science')
+  for (const [key, list] of [['Shift+N', 'feed-1'], ['Shift+P', 'folder-1'], ['Shift+P', 'library'], ['Shift+N', 'folder-1']]) {
+    await page.keyboard.press(key)
+    await expect(page).toHaveURL(new RegExp(`#${list}/unread$`))
+  }
 })
 
 test('a phone held sideways shows one pane', async ({ page }) => {

@@ -11,7 +11,21 @@ async function choose(page: Page) {
   await expect(page.getByRole('radio').first()).toBeChecked()
 }
 
-const screens: Record<string, { hash?: string, library?: Parameters<typeof serve>[1], open?: (page: Page) => Promise<void> }> = {
+async function editFolder(page: Page) {
+  await openFeeds(page)
+  await button(page, 'Actions for folder Science').click()
+  await page.getByRole('menuitem', { name: 'Edit…' }).click()
+  await expect(page.getByRole('dialog').getByRole('textbox', { name: 'Name' })).toBeFocused()
+}
+
+async function transfer(page: Page) {
+  await openFeeds(page)
+  await button(page, 'More actions').click()
+  await page.getByRole('menuitem', { name: 'Import and export…' }).click()
+  await expect(page.getByRole('dialog', { name: 'Import and export' })).toBeVisible()
+}
+
+const screens: Record<string, { hash?: string, library?: Parameters<typeof serve>[1], ignored?: string, open?: (page: Page) => Promise<void> }> = {
   'the list': {},
   'managing tags': { async open(page) {
     await page.route('**/api/tags', route => route.fulfill({ json: [{ id: 1, name: 'Local', count: 2 }] }))
@@ -58,6 +72,32 @@ const screens: Record<string, { hash?: string, library?: Parameters<typeof serve
     await page.getByRole('menuitem', { name: 'Remove…' }).click()
     await expect(page.getByRole('alertdialog')).toBeVisible()
   } },
+  'a folder menu': { async open(page) {
+    await openFeeds(page)
+    await button(page, 'Actions for folder Science').click()
+    await expect(page.getByRole('menuitem', { name: 'Delete…' })).toBeInViewport({ ratio: 1 })
+  } },
+  'editing a folder': { open: editFolder },
+  // The focused search field scrolls its options with the arrow keys, which axe can't tell.
+  'choosing the feeds of a folder': { ignored: 'scrollable-region-focusable', async open(page) {
+    await editFolder(page)
+    await page.getByRole('dialog').getByRole('button', { name: /^Feeds/ }).click()
+    await expect(page.getByRole('option', { name: 'Feed 1', exact: true })).toBeVisible()
+  } },
+  'deleting a folder': { async open(page) {
+    await openFeeds(page)
+    await button(page, 'Actions for folder Science').click()
+    await page.getByRole('menuitem', { name: 'Delete…' }).click()
+    await expect(page.getByRole('alertdialog')).toBeVisible()
+  } },
+  'import and export': { open: transfer },
+  'an import report': { async open(page) {
+    await transfer(page)
+    await page.locator('input[type=file]').setInputFiles({ name: 'feeds.opml', mimeType: '', buffer: Buffer.from('<opml/>') })
+    await button(page, 'Import').click()
+    await page.getByRole('button', { name: 'Added (12)' }).click()
+    await page.getByRole('button', { name: 'Skipped (1)' }).click()
+  } },
   'a choice of feeds': { async open(page) {
     await openFeeds(page)
     await button(page, 'Add feed').click()
@@ -85,7 +125,7 @@ const overflow = (page: Page) => page.evaluate(() => [...document.querySelectorA
   return node.scrollWidth > node.clientWidth + 1 && (overflowX !== 'visible' || node.matches('html, button'))
 }).map(node => `${node.scrollWidth} in ${node.clientWidth}: ${node.outerHTML.slice(0, 200)}`))
 
-for (const [name, { hash = 'library/unread', library, open }] of Object.entries(screens)) {
+for (const [name, { hash = 'library/unread', library, ignored, open }] of Object.entries(screens)) {
   test(name + ' is accessible in both color schemes', async ({ page }) => {
     await serve(page, library)
     await page.goto('/#' + hash)
@@ -98,7 +138,7 @@ for (const [name, { hash = 'library/unread', library, open }] of Object.entries(
       const { violations } = await new AxeBuilder({ page })
         .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'])
         // Takes links to lists for links within the page.
-        .disableRules('skip-link')
+        .disableRules(['skip-link', ...ignored ? [ignored] : []])
         .analyze()
       expect(violations.map(({ id, nodes }) => [id, nodes.map(node => node.failureSummary + '\n' + node.html)]), colorScheme).toEqual([])
     }
