@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog'
 import { Layout, LayoutContent, VStack, HStack } from '@astryxdesign/core/Layout'
 import { Button } from '@astryxdesign/core/Button'
@@ -7,12 +7,12 @@ import { MultiSelector } from '@astryxdesign/core/MultiSelector'
 import { Selector } from '@astryxdesign/core/Selector'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import { Text } from '@astryxdesign/core/Text'
-import type { Entry, Tag, TagChange } from './api.generated'
+import type { Entry, EntryLookup, Tag, TagChange } from './api.generated'
 import { useAnnounce } from '@astryxdesign/core/hooks'
 import { useFirstField } from './ManageFeeds'
 import { syncLibrary } from './live'
 import { go, parse } from './navigation'
-import { RequestError, send } from './reading'
+import { limited, RequestError, send } from './reading'
 
 export type Editing = { entry: Entry } | { entries: Entry[] } | { manage: true }
 
@@ -30,7 +30,19 @@ export function Tags({ editing, tags, close, inform }: {
   const tag = tags.find(t => String(t.id) === source)
   const target = tags.find(t => t.name === name)
   const entries = 'entries' in editing ? editing.entries : []
-  const ids = 'entry' in editing ? [editing.entry.id] : selected.map(Number)
+  const single = 'entry' in editing ? editing.entry : undefined
+  const ids = single ? [single.id] : selected.map(Number)
+  // Follow tag events even if the entry leaves the list or was opened by URL.
+  // Keep the draft independent of the refreshed membership.
+  const membership = useQuery({
+    queryKey: ['tags', 'entry', single?.id],
+    enabled: !!single,
+    gcTime: 0,
+    placeholderData: single ? [single] : undefined,
+    queryFn: ({ signal }) => send<Entry[]>('POST', 'entries/lookup', { ids } satisfies EntryLookup, limited(signal)),
+  })
+  const missing = !!single && membership.data?.length === 0
+  const assigned = membership.data?.[0]?.tag_ids ?? single?.tag_ids ?? []
   const save = useMutation({
     mutationFn: (change: TagChange) => send('PATCH', 'tags', change),
     onSuccess(_, change) {
@@ -62,7 +74,7 @@ export function Tags({ editing, tags, close, inform }: {
   }
   const manage = 'manage' in editing
   const options = tags.map(t => ({ label: t.name, value: String(t.id) }))
-  const disabled = save.isPending || !name || !ids.length || ids.length > 1000
+  const disabled = save.isPending || missing || !name || !ids.length || ids.length > 1000
   const canRename = !!tag && !!name && target !== tag && !save.isPending && !deleting
   return <Dialog isOpen purpose="form" onOpenChange={open => { if (!open) close() }}>
     <Layout header={<DialogHeader title={manage ? 'Manage tags' : 'Edit tags'} onOpenChange={close} />}
@@ -81,9 +93,10 @@ export function Tags({ editing, tags, close, inform }: {
               options={entries.map(e => ({ label: e.title || 'Untitled', value: String(e.id) }))}
               value={selected} onChange={select} />}
             {ids.length > 1000 && <Text role="alert">Choose up to 1,000 entries.</Text>}
-            {'entry' in editing && <Text wordBreak="break-word">
-              {tags.filter(t => editing.entry.tag_ids.includes(t.id)).map(t => t.name).join(' · ') || 'No tags yet'}
-            </Text>}
+            {single && (missing ? <Text role="alert">This entry no longer exists.</Text>
+              : <Text wordBreak="break-word">
+                {tags.filter(t => assigned.includes(t.id)).map(t => t.name).join(' · ') || 'No tags yet'}
+              </Text>)}
             {(!manage || tag) && !deleting && <>
               <TextInput ref={'entry' in editing ? field : undefined} isReadOnly={save.isPending} label={manage ? 'New name or existing tag to merge into' : 'Tag name'}
                 value={input} onChange={setInput} />

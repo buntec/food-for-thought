@@ -545,3 +545,23 @@ test('a delayed tag save does not close the next editor', async ({ page }) => {
   await synced
   await expect(input).toHaveValue('Second')
 })
+
+test('an open tag editor follows assignments made elsewhere', async ({ page }) => {
+  await page.route('**/api/tags', route => route.fulfill({ json: [{ id: 7, name: 'Local', count: 1 }] }))
+  await row(page, 100).click()
+  await page.getByRole('button', { name: 'Edit tags' }).click()
+  const editor = page.getByRole('dialog', { name: 'Edit tags' })
+  await expect(editor.getByText('No tags yet')).toBeVisible()
+  await page.getByLabel('Tag name').fill('Draft')
+  library.entries[0].tag_ids = [7]
+  library.send({ type: 'entries', added: 0 })
+  await expect(editor.getByText('Local', { exact: true }).filter({ visible: true })).toBeVisible()
+  library.entries[0].tag_ids = []
+  library.send({ type: 'entries', added: 0 })
+  await expect(editor.getByText('No tags yet')).toBeVisible()
+  await expect(page.getByLabel('Tag name')).toHaveValue('Draft')
+  library.entries.shift()
+  library.send({ type: 'entries', added: 0 })
+  await expect(editor.getByRole('alert')).toHaveText('This entry no longer exists.')
+  await expect(editor.getByRole('button', { name: 'Add tag' })).toBeDisabled()
+})
