@@ -42,6 +42,9 @@ jobs:
             system: aarch64-linux
           - runner: macos-15-intel
             system: x86_64-darwin
+            # The last version of Nix for Intel Macs.
+            install_url: https://releases.nixos.org/nix/nix-2.35.6/install
+            install_sha256: 6f7bf206efb54cd4941fb274930dbc74fdfc16fcb06757ef261c8d7d69cfd60e
           - runner: macos-15
             system: aarch64-darwin
     runs-on: ${{ matrix.runner }}
@@ -51,6 +54,10 @@ jobs:
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@v32
+        with:
+          # Empty for the action's default.
+          install_url: ${{ matrix.install_url }}
+          install_sha256: ${{ matrix.install_sha256 }}
       - name: Build and check
         if: matrix.system != 'aarch64-linux'
         run: nix flake check -L

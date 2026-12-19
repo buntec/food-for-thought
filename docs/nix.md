@@ -4,8 +4,10 @@ The flake in this repository has a package for macOS and Linux, on ARM64 and x86
 Commands here need the `nix-command` and `flakes` features. Nix builds fft from source, as there is no binary
 cache. The first build takes a while.
 
-Intel Macs use Nixpkgs 26.05, the last release for them. It gets no more updates after 2026, so the package may stop
-building there at some point. The [release binaries](releases.md) don't depend on it.
+Intel Macs need Nix 2.35 or older, as later versions have no installer for them. The flake builds fft with Nixpkgs 26.05
+there, the last release for them. It gets no more updates after 2026, so the package may stop building at some point.
+For Home Manager, use the 26.05 branches of Nixpkgs (`nixpkgs-26.05-darwin`) and Home Manager (`release-26.05`) in your own
+flake too. The [release binaries](releases.md) don't depend on any of this.
 
 ## Try or install it
 
@@ -43,7 +45,7 @@ A complete `flake.nix` for a standalone setup. Change the name, home directory, 
 
   outputs = { nixpkgs, home-manager, fft, ... }: {
     homeConfigurations.alice = home-manager.lib.homeManagerConfiguration {
-      pkgs = nixpkgs.legacyPackages.x86_64-linux; # or aarch64-linux, aarch64-darwin
+      pkgs = nixpkgs.legacyPackages.x86_64-linux; # or aarch64-linux, aarch64-darwin, x86_64-darwin
       modules = [
         fft.homeModules.default
         {
