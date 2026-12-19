@@ -127,6 +127,11 @@ fn safe_title(title: Option<&String>) -> Option<String> {
         .cloned()
 }
 
+// Exports name a feed without a title by its URL. That isn't a title, unless the user chose it.
+fn given_title(title: Option<String>, url: &str, renamed: bool) -> Option<String> {
+    title.filter(|title| renamed || title != url)
+}
+
 impl Outline {
     fn read(start: &BytesStart<'_>) -> Self {
         let mut outline = Self::default();
@@ -356,7 +361,7 @@ fn parse(xml: &str) -> Result<Plan, ImportError> {
                     };
                     match feed_url(url) {
                         Ok(url) => plan.feeds.push(Subscription {
-                            title: outline.title.filter(|title| *title != url),
+                            title: given_title(outline.title, &url, outline.renamed),
                             config: FeedConfig::builtin(url),
                             renamed: outline.renamed,
                             folder,
@@ -377,7 +382,7 @@ fn parse(xml: &str) -> Result<Plan, ImportError> {
                                 plan.folders.len() - 1
                             });
                             plan.feeds.push(Subscription {
-                                title: feed.title.filter(|title| *title != config.url),
+                                title: given_title(feed.title, &config.url, feed.renamed),
                                 config,
                                 renamed: feed.renamed,
                                 folder,

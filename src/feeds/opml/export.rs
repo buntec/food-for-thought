@@ -196,6 +196,12 @@ mod tests {
                 None,
             ),
             (
+                FeedConfig::builtin("https://named.example/".into()),
+                None,
+                Some("Publisher"),
+                Some("https://named.example/"),
+            ),
+            (
                 FeedConfig::css(page(), "li > a[href*=\"x\"]", ":scope", None, None, None),
                 nested,
                 Some("Scraped"),
@@ -208,7 +214,12 @@ mod tests {
                 None,
             ),
             (plugin(options), scraped, Some("Plugin"), None),
-            (plugin("{}"), None, None, None),
+            (
+                plugin("{}"),
+                None,
+                None,
+                Some("https://site.example/news?a=1&b=2"),
+            ),
         ] {
             let id = db.add_feed(config, folder).await.unwrap();
             db.write(move |db| {
@@ -225,19 +236,19 @@ mod tests {
         let copy = Storage::open(&dir.path().join("b")).await.unwrap();
         let report = copy.import_opml(xml.as_bytes()).await.unwrap();
         assert!(report.invalid.is_empty() && report.skipped.is_empty());
-        assert_eq!(report.added.len(), 7);
+        assert_eq!(report.added.len(), 8);
         assert_eq!(library(&copy).await, library(&db).await, "{xml}");
 
         // Nothing changes on a second import.
         let report = copy.import_opml(xml.as_bytes()).await.unwrap();
         assert!(report.added.is_empty());
-        assert_eq!(report.skipped.len(), 7);
+        assert_eq!(report.skipped.len(), 8);
         assert_eq!(library(&copy).await, library(&db).await);
 
         // Other readers look at outlines only. None may lack a feed address or look empty.
         let (_, body) = xml.split_once("<body>").unwrap();
         assert!(!body.contains("site.example") && !body.contains("Only scraped"));
-        assert_eq!(body.matches("xmlUrl=").count(), 3);
+        assert_eq!(body.matches("xmlUrl=").count(), 4);
     }
 
     #[tokio::test]
