@@ -12,6 +12,11 @@ export function plural(count: number, noun: string) {
   return `${count} ${noun}${count === 1 ? '' : 's'}`
 }
 
+/** Turns the server's wording, such as a diagnostic, into a sentence. */
+export function sentence(text: string) {
+  return text[0].toUpperCase() + text.slice(1) + '.'
+}
+
 type Advice = { title: string, help: string }
 
 const problems: Record<Problem, Advice> = {
@@ -38,17 +43,23 @@ export function trouble(feed: Feed): Advice | null {
   if (wait) {
     return { ...problems.rate_limited, help: `fft tries again after ${time(wait)}. Checking this feed less often can help.` }
   }
-  const { title, help } = feed.source.startsWith('plugin:') && (feed.problem ?? 'other') === 'other'
-    ? { title: 'The plugin for this feed failed', help: 'Check the plugin using the details, then retry.' }
-    : problems[feed.problem ?? 'other']
+  const problem = feed.problem ?? 'other'
+  const { title, help } = problem !== 'other' ? problems[problem]
+    : feed.source.startsWith('plugin:')
+      ? { title: 'The plugin for this feed failed', help: 'Check the plugin using the details, then retry.' }
+    : feed.source === 'css'
+      ? { title: 'fft couldn’t read this page', help: 'It may have changed so that its CSS selectors no longer match. If so, follow it again with new ones, then remove this feed.' }
+    : problems.other
   return { title, help: help + ' fft also keeps trying on its own.' }
 }
 
-function time(seconds: number) {
+export function time(seconds: number) {
   return new Date(seconds * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 }
 
 export function advice(error: ApiError): Advice {
+  // Also has a problem, but that only says that it's none of the others.
+  if (error.code === 'bad_selector') return { title: 'The selectors don’t work on this page', help: sentence(error.message) }
   if (error.problem) return problems[error.problem]
   switch (error.code) {
     case 'invalid_url': return { title: 'That isn’t a web address', help: 'Enter one like example.org or https://example.org/feed.' }

@@ -1,6 +1,6 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
 import { closeFeeds, isPhone, openFeeds } from './layout'
-import type { ApiError, Feed, Folder, RefreshResult, Subscription } from '../src/api.generated'
+import type { AddFeed, ApiError, CssPage, CssPreview, Feed, Folder, RefreshResult, Subscription } from '../src/api.generated'
 
 const error = (code: ApiError['code'], problem: ApiError['problem'] = null): ApiError =>
   ({ code, problem, message: 'technical', retry_after_seconds: null })
@@ -179,6 +179,171 @@ test('closing the dialog abandons a slow search', async ({ page }) => {
   await press(page, 'Add feed')
   await expect(address(page)).toHaveValue('')
   await expect(page).not.toHaveURL(/#feed/)
+})
+
+const follow = (page: Page) => button(page, 'Follow a page without a feed').click()
+const selector = (page: Page, name: string) => page.getByRole('dialog').getByLabel(name + ' selector')
+const region = (page: Page) => page.getByRole('region', { name: 'Preview' })
+
+test('follows a page without a feed after showing its matches', async ({ page }) => {
+  const { library } = await open(page, [], {
+    'POST feeds': ({ selectors }: AddFeed): Subscription | ApiError => {
+      if (!selectors) return error('not_feed')
+      library.feeds = [{ ...journal, id: 3, source: 'css', title: 'Harbour News' }]
+      return { kind: 'subscribed', id: 3, created: true }
+    },
+    'POST feeds/preview': ({ selectors }: CssPage): CssPreview => ({
+      title: 'Harbour News', count: selectors.date ? 12 : 1,
+      matches: [
+        { title: 'Lighthouse <b>opens</b>', url: 'https://harbour.test/lighthouse', published_at: selectors.date ? 1700000000 : null, excerpt: 'Climb the steps' },
+        ...selectors.date ? [{ title: null, url: 'https://harbour.test/market', published_at: null, excerpt: '' }] : [],
+      ],
+      warnings: selectors.date ? ['could not parse 1 dates; expected an HTML date'] : [],
+    }),
+    'POST folders': ({ name }: { name: string }) => {
+      library.folders.push({ id: 6, name, unread: 0 })
+      return { id: 6 }
+    },
+    'PUT feeds/3': (settings: object) => { library.feeds = [{ ...library.feeds[0], ...settings }] },
+  })
+  await page.getByRole('combobox', { name: 'Folder' }).click()
+  await page.getByRole('option', { name: 'New folder…' }).click()
+  await page.getByLabel('Folder name').fill('Local')
+  await address(page).fill('harbour.test/news')
+  await address(page).press('Enter')
+  await expect(page.getByText('No feed found')).toBeVisible()
+
+  // The form takes over what was already entered.
+  await follow(page)
+  const dialog = page.getByRole('dialog', { name: 'Follow a page' })
+  await expect(dialog.getByLabel('Page address')).toBeFocused()
+  await expect(dialog.getByLabel('Page address')).toHaveValue('harbour.test/news')
+  await expect(dialog.getByLabel('Folder name')).toHaveValue('Local')
+  await expect(button(page, 'Preview')).toBeDisabled()
+  await selector(page, 'Item').fill(' article ')
+  await selector(page, 'Content').fill('.summary')
+  await selector(page, 'Content').press('Enter')
+  await expect(region(page)).toBeFocused()
+  await expect(region(page)).toBeInViewport()
+  await expect(region(page)).toContainText('1 article')
+  await expect(region(page).getByRole('link', { name: 'Lighthouse <b>opens</b>' })).toHaveAttribute('href', 'https://harbour.test/lighthouse')
+  await expect(region(page)).toContainText('Climb the steps')
+  await expect(region(page)).not.toContainText('No date')
+  await expect(region(page)).not.toContainText('missed')
+  // Nothing happens before the matches were seen and confirmed.
+  await page.keyboard.press('Enter')
+  expect(library.requests.map(([key]) => key)).toEqual(['POST feeds', 'POST feeds/preview'])
+
+  // A change needs another preview.
+  await selector(page, 'Date').fill('time')
+  await expect(region(page)).toHaveCount(0)
+  await button(page, 'Preview').click()
+  await expect(region(page)).toContainText('12 articles, starting with these 2')
+  await expect(region(page)).toContainText('The selectors missed some details')
+  await expect(region(page)).toContainText('Could not parse 1 dates; expected an HTML date.')
+  await expect(region(page).getByRole('listitem').last()).toContainText(/Untitled.*No date.*Content without text/)
+  await expect(page.locator('[aria-live]').filter({ hasText: 'Found 12 articles. The selectors missed some details.' })).toBeAttached()
+  await button(page, 'Add feed').click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page).toHaveURL(/#feed-3\/unread$/)
+  await expect(page.getByText('Harbour News story 30')).toBeVisible()
+  const selectors = { item: 'article', link: 'a', title: null, date: 'time', content: '.summary' }
+  expect(library.requests.slice(1)).toEqual([
+    ['POST feeds/preview', { url: 'harbour.test/news', selectors: { ...selectors, date: null } }],
+    ['POST feeds/preview', { url: 'harbour.test/news', selectors }],
+    ['POST feeds', { url: 'harbour.test/news', selectors, folder_id: null }],
+    ['POST folders', { name: 'Local' }],
+    ['PUT feeds/3', { custom_title: null, folder_id: 6, fetch_interval_seconds: null }],
+  ])
+})
+
+test('explains which selector or address doesn’t work', async ({ page }) => {
+  const wrong = (selector: ApiError['selector'], message: string): ApiError => ({ ...error('bad_selector', 'other'), selector, message })
+  let hasChanged = true
+  const { library } = await open(page, [journal], {
+    'POST feeds/preview': ({ url, selectors }: CssPage): CssPreview | ApiError => {
+      if (url === 'typo.test') return error('fetch_failed', 'unreachable')
+      if (url === 'deep.test') return wrong(undefined, 'HTML nesting exceeds parser limit')
+      if (selectors.item === '.none') return wrong('item', 'item selector ".none" matched nothing on the page')
+      if (selectors.date === '[') return wrong('date', 'date selector "[": invalid CSS selector')
+      return { title: null, count: 1, warnings: [], matches: [{ title: 'One', url: 'https://a.test/1', published_at: null, excerpt: null }] }
+    },
+    'POST feeds': () => hasChanged ? wrong('item', 'item selector "li" matched nothing on the page')
+      : { kind: 'subscribed', id: 1, created: false },
+  })
+  await press(page, 'Add feed')
+  await follow(page)
+  const dialog = page.getByRole('dialog', { name: 'Follow a page' })
+  const url = dialog.getByLabel('Page address')
+  await url.fill('typo.test')
+  await selector(page, 'Item').fill('.none')
+  await button(page, 'Preview').click()
+  await expect(dialog.getByRole('alert')).toContainText('fft couldn’t reach the site')
+  await expect(dialog.getByRole('alert')).toBeInViewport({ ratio: 0.9 })
+  await url.fill('deep.test')
+  await expect(dialog.getByRole('alert')).toHaveCount(0)
+  await url.press('Enter')
+  await expect(dialog.getByRole('alert')).toContainText('The selectors don’t work on this page')
+  await expect(dialog.getByRole('alert')).toContainText('HTML nesting exceeds parser limit.')
+
+  // An error about one selector is shown there.
+  await url.fill('page.test')
+  await url.press('Enter')
+  await expect(selector(page, 'Item')).toBeFocused()
+  await expect(selector(page, 'Item')).toHaveAttribute('aria-invalid', 'true')
+  await expect(selector(page, 'Item')).toHaveAccessibleDescription(/Item selector "\.none" matched nothing on the page\./)
+  await expect(dialog.getByRole('alert')).toHaveText(['Item selector ".none" matched nothing on the page.'])
+  await selector(page, 'Item').fill('li')
+  await expect(selector(page, 'Item')).not.toHaveAttribute('aria-invalid', 'true')
+  await selector(page, 'Date').fill('[')
+  await button(page, 'Preview').click()
+  await expect(selector(page, 'Date')).toBeFocused()
+  await expect(dialog).toContainText('Date selector "[": invalid CSS selector.')
+  await selector(page, 'Date').fill('')
+  await button(page, 'Preview').click()
+  await expect(region(page)).toContainText('page.test')
+
+  // The page can change between the preview and subscribing.
+  await dialog.getByRole('button', { name: 'Add feed' }).click()
+  await expect(selector(page, 'Item')).toBeFocused()
+  await expect(region(page)).toHaveCount(0)
+  hasChanged = false
+  await button(page, 'Preview').click()
+  await expect(region(page)).toBeFocused()
+  await expect(dialog).not.toContainText('matched nothing')
+  await dialog.getByRole('button', { name: 'Add feed' }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByText('You already follow this feed. Its settings are unchanged.', { exact: true }).first()).toBeVisible()
+  expect(library.requests.filter(([key]) => key === 'POST feeds')).toHaveLength(2)
+})
+
+test('closing the dialog abandons a slow preview', async ({ page }) => {
+  let answer!: () => void
+  const gate = new Promise<void>(resolve => { answer = resolve })
+  await open(page, [journal], { 'POST feeds/preview': async () => { await gate; return { title: null, count: 0, matches: [], warnings: [] } } })
+  await press(page, 'Add feed')
+  await follow(page)
+  await page.getByLabel('Page address').fill('slow.test')
+  await selector(page, 'Item').fill('article')
+  const aborted = page.waitForEvent('requestfailed')
+  await selector(page, 'Item').press('Enter')
+  await expect(page.getByLabel('Page address')).toHaveAttribute('readonly')
+  await page.keyboard.press('Escape')
+  await aborted
+  await expect(page.getByRole('dialog', { name: 'Follow a page' })).toHaveCount(0)
+  await expect(button(page, 'Add feed')).toBeFocused()
+  answer()
+  await press(page, 'Add feed')
+  await expect(address(page)).toHaveValue('')
+})
+
+test('explains a page whose selectors no longer match', async ({ page }) => {
+  await open(page, [{ ...journal, source: 'css', title: 'Harbour News', last_error: 'item selector "article" matched nothing on the page', problem: 'other' }],
+    {}, '/#problems')
+  const problem = page.getByRole('region', { name: 'Problem with Harbour News' })
+  await expect(problem).toContainText('fft couldn’t read this page')
+  await expect(problem).toContainText('its CSS selectors no longer match')
+  await expect(problem.getByRole('button', { name: 'Change address' })).toHaveCount(0)
 })
 
 test('edits title, folder and interval', async ({ page }) => {

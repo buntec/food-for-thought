@@ -17,13 +17,14 @@ import { Selector } from '@astryxdesign/core/Selector'
 import { Heading, Text } from '@astryxdesign/core/Text'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import type { AddFeed, Choice, Feed, FeedSettings, FeedUrl, Folder, FolderId, FolderName, Subscription } from './api.generated'
+import { FollowPage } from './FollowPage'
 import { FolderForm, Transfer } from './ManageLibrary'
 import { Address, Edit, FolderPlus, Refresh as RefreshIcon, Remove, Retention } from './icons'
 import { advice, explain, name, reload, trouble, type useRefresh } from './management'
 import { RequestError, send } from './reading'
 import { RetentionForm } from './Retention'
 
-export type Managing = { action: 'add' } | { action: 'edit' | 'url' | 'problem', feed: Feed } | { action: 'remove', feed: Feed }
+export type Managing = { action: 'add' } | { action: 'css', url: string, folder: FolderChoice } | { action: 'edit' | 'url' | 'problem', feed: Feed } | { action: 'remove', feed: Feed }
   | { action: 'retention', feed?: Feed }
   | { action: 'folder', folder?: Folder } | { action: 'delete', folder: Folder } | { action: 'transfer' }
 export type Manage = (managing: Managing) => void
@@ -48,9 +49,9 @@ export function useFirstField() {
 // Folder IDs are positive, so these can't clash.
 const NONE = 'none'
 const NEW = 'new'
-type FolderChoice = { value: string, name: string }
+export type FolderChoice = { value: string, name: string }
 
-function FolderFields({ folders, choice, onChange }: {
+export function FolderFields({ folders, choice, onChange }: {
   folders: Folder[], choice: FolderChoice, onChange: (choice: FolderChoice) => void,
 }) {
   return <>
@@ -65,7 +66,7 @@ function FolderFields({ folders, choice, onChange }: {
   </>
 }
 
-const incomplete = (choice: FolderChoice) => choice.value === NEW && !choice.name.trim()
+export const incomplete = (choice: FolderChoice) => choice.value === NEW && !choice.name.trim()
 
 async function folderId({ value, name }: FolderChoice) {
   if (value === NEW) {
@@ -74,11 +75,33 @@ async function folderId({ value, name }: FolderChoice) {
   return value === NONE ? null : Number(value)
 }
 
+/** Adds a feed, and creates a new folder only once there's a feed to put in it. */
+export async function subscribe(feed: Omit<AddFeed, 'folder_id'>, folder: FolderChoice, signal: AbortSignal) {
+  const folder_id = folder.value === NEW ? null : await folderId(folder)
+  const result = await send<Subscription>('POST', 'feeds', { ...feed, folder_id } satisfies AddFeed, signal)
+  let notice: string | undefined
+  if (result.kind === 'subscribed') {
+    if (!result.created) notice = 'You already follow this feed. Its settings are unchanged.'
+    else if (folder.value === NEW) {
+      try {
+        await send('PUT', 'feeds/' + result.id, {
+          custom_title: null, folder_id: await folderId(folder), fetch_interval_seconds: null,
+        } satisfies FeedSettings)
+      } catch {
+        notice = 'The feed was added, but not to the new folder. Edit the feed to try again.'
+      }
+    }
+  }
+  return { result, notice }
+}
+
 /** Takes a feed or site address and offers a choice if the site has several feeds. */
-function FindFeed({ action, initial = '', request, onFound, onClose, isReady = true, children }: {
+function FindFeed({ action, initial = '', request, onFound, onClose, onPage, isReady = true, children }: {
   action: string, initial?: string, isReady?: boolean, children?: React.ReactNode,
   request: (url: string, signal: AbortSignal) => Promise<Subscription>,
   onFound: (id: number) => Promise<void>, onClose?: () => void,
+  /** Offers to follow the page itself if it has no feed. */
+  onPage?: (url: string) => void,
 }) {
   const [url, setUrl] = useState(initial)
   const [choices, setChoices] = useState<Choice[]>([])
@@ -127,6 +150,9 @@ function FindFeed({ action, initial = '', request, onFound, onClose, isReady = t
         </RadioList>}
         {children}
       </FormLayout>
+      {onPage && <HStack>
+        <Button label="Follow a page without a feed" variant="secondary" size="sm" isDisabled={search.isPending} onClick={() => onPage(url.trim())} />
+      </HStack>}
       <HStack gap={2} hAlign="end">
         {onClose && <Button label="Cancel" variant="secondary" onClick={onClose} />}
         <Button type="submit" variant="primary" label={choices.length ? action : 'Find feed'}
@@ -136,28 +162,17 @@ function FindFeed({ action, initial = '', request, onFound, onClose, isReady = t
   </form>
 }
 
-function AddFeedForm({ folders, onAdded, onClose }: {
-  folders: Folder[], onAdded: (notice?: string) => void, onClose?: () => void,
+function AddFeedForm({ folders, manage, onAdded, onClose }: {
+  folders: Folder[], manage: Manage, onAdded: (notice?: string) => void, onClose?: () => void,
 }) {
   const client = useQueryClient()
   const [folder, setFolder] = useState<FolderChoice>({ value: NONE, name: '' })
   const notice = useRef<string>(undefined)
   return <FindFeed action="Add feed" isReady={!incomplete(folder)} onClose={onClose}
+    onPage={url => manage({ action: 'css', url, folder })}
     request={async (url, signal) => {
-      const folder_id = folder.value === NEW ? null : await folderId(folder)
-      const result = await send<Subscription>('POST', 'feeds', { url, folder_id } satisfies AddFeed, signal)
-      if (result.kind === 'choices') return result
-      notice.current = result.created ? undefined : 'You already follow this feed. Its settings are unchanged.'
-      // Create a folder only once there's a feed to put in it.
-      if (result.created && folder.value === NEW) {
-        try {
-          await send('PUT', 'feeds/' + result.id, {
-            custom_title: null, folder_id: await folderId(folder), fetch_interval_seconds: null,
-          } satisfies FeedSettings)
-        } catch {
-          notice.current = 'The feed was added, but not to the new folder. Edit the feed to try again.'
-        }
-      }
+      const { result, notice: text } = await subscribe({ url }, folder, signal)
+      notice.current = text
       return result
     }}
     onFound={async id => {
@@ -234,6 +249,7 @@ function formTitle(form: Managing, explained?: Feed) {
   switch (form.action) {
     case 'retention': return 'Entry retention'
     case 'add': return 'Add a feed'
+    case 'css': return 'Follow a page'
     case 'edit': return 'Edit feed'
     case 'url': return 'Change feed address'
     case 'folder': return form.folder ? 'Edit folder' : 'New folder'
@@ -291,7 +307,8 @@ export function ManageDialogs({ managing, manage, feeds, refresh, folders, onClo
         title={formTitle(form, explained)}
         subtitle={'feed' in form && form.feed ? name(form.feed) : form.action === 'retention' ? 'Library default' : undefined} />}
         content={<LayoutContent>
-          {form.action === 'add' ? <AddFeedForm folders={folders} onAdded={onAdded} onClose={close} />
+          {form.action === 'add' ? <AddFeedForm folders={folders} manage={manage} onAdded={onAdded} onClose={close} />
+            : form.action === 'css' ? <FollowPage url={form.url} folder={form.folder} folders={folders} onAdded={onAdded} onClose={close} />
             : form.action === 'retention' ? <RetentionForm feed={form.feed?.id ?? null} close={close} />
             : form.action === 'edit' ? <EditFeed feed={form.feed} folders={folders} onClose={close} />
               : form.action === 'url' ? <ChangeAddress feed={form.feed} onClose={close} onFixed={onFixed} />
@@ -331,7 +348,7 @@ export const FeedMenu = memo(function FeedMenu({ feed, manage, refresh, isBusy, 
       { label: 'Refresh', icon: RefreshIcon, isDisabled: isBusy, onClick: () => refresh(feed) },
       { label: 'Edit…', icon: Edit, onClick: () => manage({ action: 'edit', feed }) },
       { label: 'Retention…', icon: Retention, onClick: () => manage({ action: 'retention', feed }) },
-      // A plugin's address is part of its options.
+      // The address of a plugin or page belongs to its options.
       ...(feed.source === 'feed' ? [{ label: 'Change address…', icon: Address, onClick: () => manage({ action: 'url', feed }) }] : []),
       { label: 'Remove…', icon: Remove, variant: 'destructive' as const, onClick: () => manage({ action: 'remove', feed }) },
     ]} />
@@ -395,7 +412,7 @@ export function Welcome({ folders, manage, onAdded }: { folders: Folder[], manag
       <Heading level={1}>Add your first feed</Heading>
       <Text>Follow a blog, news site or podcast, and its new articles show up here.
         Enter its address and fft looks for the feed.</Text>
-      <AddFeedForm folders={folders} onAdded={onAdded} />
+      <AddFeedForm folders={folders} manage={manage} onAdded={onAdded} />
       <Text color="secondary">Coming from another reader? Export your feeds there as OPML, then import the file here.</Text>
       <HStack gap={2} wrap="wrap">
         <Button label="Import feeds" icon={<Icon icon="upload" />} variant="secondary" onClick={() => manage({ action: 'transfer' })} />

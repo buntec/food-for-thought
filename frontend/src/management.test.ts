@@ -14,4 +14,6 @@ test('describes the state of a failing feed', () => {
   expect(trouble({ ...feed, problem: 'rate_limited', retry_after_until: 1 })?.help).not.toContain('tries again after')
   expect(trouble({ ...feed, source: 'plugin:news', problem: 'other' })?.title).toContain('plugin')
   expect(trouble({ ...feed, source: 'plugin:news', problem: 'other' })?.help).not.toContain('address')
+  expect(trouble({ ...feed, source: 'css', problem: 'other' })?.help).toContain('selectors')
+  expect(trouble({ ...feed, source: 'css' })?.title).toBe('The site has a problem')
 })

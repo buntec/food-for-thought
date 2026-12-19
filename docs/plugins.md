@@ -68,7 +68,7 @@ fft add http://localhost:8000/news/ --item article --link 'h2 a' \
   --date time --content .summary
 ```
 
-You're done without a plugin. The [command line guide](cli.md#follow-an-html-page-with-css-selectors) explains the options.
+You're done without a plugin. The reader can do the same under “Add feed”, “Follow a page without a feed”. The [command line guide](cli.md#follow-an-html-page-with-css-selectors) explains the options.
 
 Now try the same with http://localhost:8000/notices/:
 
