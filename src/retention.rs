@@ -73,36 +73,45 @@ fn candidates(
     limit: i64,
     mut visit: impl FnMut(i64) -> rusqlite::Result<()>,
 ) -> rusqlite::Result<()> {
-    let (days, before) = match rule {
+    // Drive age queries from the covering range index. CROSS JOIN keeps
+    // SQLite from scanning all read entries when nothing has aged out.
+    let (sql, bound) = match rule {
         Rule::Forever => return Ok(()),
-        Rule::Days(n) => (Some(n), i64::MAX),
+        Rule::Days(n) => (AGE_QUERY, i64::from(n)),
         Rule::Count(n) => {
             let boundary = db
                 .query_row(
                     "SELECT entry_id FROM entry_state WHERE feed_id=?
                  ORDER BY entry_id DESC LIMIT 1 OFFSET ?",
                     (feed, n - 1),
-                    |r| r.get(0),
+                    |r| r.get::<_, i64>(0),
                 )
                 .optional()?;
             let Some(boundary) = boundary else {
                 return Ok(());
             };
-            (None, boundary)
+            (COUNT_QUERY, boundary)
         }
     };
-    let mut stmt = db.prepare_cached(
-        "SELECT s.entry_id FROM entry_state s INDEXED BY expirable
-        WHERE s.feed_id=?1 AND s.entry_id<?2 AND s.read_at IS NOT NULL AND s.starred_at IS NULL
-        AND NOT EXISTS(SELECT 1 FROM entry_tags t WHERE t.entry_id=s.entry_id)
-        AND (?3 IS NULL OR (SELECT fetched_at FROM entries WHERE id=s.entry_id)<=unixepoch()-86400*?3)
-        ORDER BY s.entry_id LIMIT ?4",
-    )?;
-    for id in stmt.query_map((feed, before, days, limit), |r| r.get(0))? {
-        visit(id?)?
+    let mut stmt = db.prepare_cached(sql)?;
+    for id in stmt.query_map((feed, bound, limit), |r| r.get(0))? {
+        visit(id?)?;
     }
     Ok(())
 }
+
+const AGE_QUERY: &str = "SELECT e.id FROM entries e INDEXED BY entries_by_age
+    CROSS JOIN entry_state s ON s.entry_id=e.id
+    WHERE e.feed_id=?1 AND e.fetched_at<=unixepoch()-86400*?2
+    AND s.read_at<=unixepoch()-86400 AND s.starred_at IS NULL
+    AND NOT EXISTS(SELECT 1 FROM entry_tags t WHERE t.entry_id=e.id)
+    ORDER BY e.fetched_at,e.id LIMIT ?3";
+
+const COUNT_QUERY: &str = "SELECT s.entry_id FROM entry_state s INDEXED BY expirable
+    WHERE s.feed_id=?1 AND s.entry_id<?2
+    AND s.read_at<=unixepoch()-86400 AND s.starred_at IS NULL
+    AND NOT EXISTS(SELECT 1 FROM entry_tags t WHERE t.entry_id=s.entry_id)
+    ORDER BY s.entry_id LIMIT ?3";
 
 fn preview(
     db: &Connection,
@@ -290,12 +299,13 @@ impl Storage {
         }
         self.write(move |db| {
             let free: i64 = db.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
-            if free > 0 {
+            if free > 0 && db.query_row("PRAGMA auto_vacuum", [], |r| r.get::<_, i64>(0))? == 2 {
                 let mut vacuum = db.prepare("PRAGMA incremental_vacuum(128)")?;
                 let mut pages = vacuum.query([])?;
                 while pages.next()?.is_some() {}
+                return Ok(more || free > 128);
             }
-            Ok(more || free > 128)
+            Ok(more)
         })
         .await
     }
@@ -327,6 +337,58 @@ fn version(db: &Connection) -> rusqlite::Result<(i64, i64, i64, i64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn grace_period_covers_preview_and_sweep_for_both_rules() {
+        for policy in ["days:7", "count:1"] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = Storage::open(dir.path()).await.unwrap();
+            db.write(|db| {
+                db.execute_batch(
+                    "INSERT INTO feeds(id,url,source,config) VALUES(1,'https://a','feed','null');
+                 INSERT INTO entry_identities(id,feed_id) VALUES(1,1),(2,1),(3,1);
+                 INSERT INTO entries(id,feed_id,fetched_at)
+                    SELECT id,1,unixepoch()-30*86400 FROM entry_identities;
+                 INSERT INTO entry_state VALUES(1,1,unixepoch()-86401,NULL),
+                    (2,1,NULL,NULL),(3,1,NULL,NULL);",
+                )
+            })
+            .await
+            .unwrap();
+            db.set_entry_state(2, Some(true), None).await.unwrap();
+            let request = |confirm| Retention {
+                feed: None,
+                policy: Some(policy.into()),
+                confirm,
+            };
+            let preview = db.retention(request(None)).await.unwrap();
+            assert_eq!(preview.count, 1);
+            db.retention(request(Some(preview.token))).await.unwrap();
+            db.sweep().await.unwrap();
+            let live = db.entries(1).await.unwrap();
+            assert_eq!(live.iter().map(|e| e.id).collect::<Vec<_>>(), [2, 3]);
+        }
+    }
+
+    #[tokio::test]
+    async fn age_query_seeks_a_covering_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Storage::open(dir.path()).await.unwrap();
+        db.read(|db| {
+            let mut stmt = db.prepare(&format!("EXPLAIN QUERY PLAN {AGE_QUERY}"))?;
+            let plan = stmt
+                .query_map([1, 7, 32], |r| r.get::<_, String>(3))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            assert!(
+                plan[0].contains("SEARCH e USING COVERING INDEX entries_by_age"),
+                "{plan:?}"
+            );
+            assert!(plan[0].contains("fetched_at<?"), "{plan:?}");
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
 
     #[tokio::test]
     async fn sweep_bounds_deletions_and_returns_free_pages() {

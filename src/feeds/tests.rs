@@ -641,6 +641,25 @@ async fn retention_protects_state_and_expires_search_and_tombstones() {
     let live = db.entries(id).await.unwrap();
     assert_eq!(live.iter().map(|e| e.id).collect::<Vec<_>>(), [2, 3, 4, 5]);
     assert!(live[1].starred_at.is_some());
+    let age_tombstone = || {
+        db.write(|db| {
+            db.execute(
+                "UPDATE entry_identities SET last_seen_at=unixepoch()-31*86400 WHERE id=1",
+                [],
+            )
+        })
+    };
+    assert_eq!(age_tombstone().await.unwrap(), 1);
+    for _ in 0..2 {
+        fetch(&db, id, vec![]).await;
+    }
+    assert_eq!(fetch(&db, id, entries.clone()).await, 0);
+    // The match renewed the clock. Two quick partial responses cannot prune it.
+    for _ in 0..2 {
+        fetch(&db, id, missing.clone()).await;
+    }
+    assert_eq!(fetch(&db, id, entries).await, 0);
+    age_tombstone().await.unwrap();
     fetch(&db, id, missing.clone()).await;
     db.store_fetch(id, FetchResult::default()).await.unwrap();
     assert_eq!(

@@ -90,6 +90,7 @@ pub async fn serve(
         bound.push((address, listener, app));
     }
     let mut signal = shutdown_signals().map_err(ServerError::Signal)?;
+    storage.prepare_reclamation().await?;
     let initial = events::Counters::read(&storage).await?;
     let mut servers = JoinSet::new();
     for (address, listener, app) in bound {

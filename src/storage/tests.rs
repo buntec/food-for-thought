@@ -742,6 +742,43 @@ async fn retention_upgrade_keeps_old_read_articles_and_enables_incremental_vacuu
     .unwrap();
     drop(old);
     let db = Storage::open(dir.path()).await.unwrap();
+    // Simulate a failed VACUUM by denying its temporary ATTACH. Ordinary
+    // reads and writes must remain available on the upgraded connection.
+    db.write(|db| {
+        db.authorizer(Some(|ctx: AuthContext<'_>| {
+            if matches!(ctx.action, AuthAction::Attach { .. }) {
+                Authorization::Deny
+            } else {
+                Authorization::Allow
+            }
+        }))
+    })
+    .await
+    .unwrap();
+    db.prepare_reclamation().await.unwrap();
+    db.write(|db| {
+        db.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)?;
+        assert_eq!(
+            db.query_row("PRAGMA auto_vacuum", [], |r| r.get::<_, i64>(0))?,
+            0
+        );
+        db.execute("UPDATE feeds SET title='Still usable'", [])?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(db.entries(1).await.unwrap().len(), 1);
+    drop(db);
+    let db = Storage::open(dir.path()).await.unwrap();
+    assert_eq!(
+        db.read(|db| db.query_row("PRAGMA auto_vacuum", [], |r| r.get::<_, i64>(0)))
+            .await
+            .unwrap(),
+        0
+    );
+    db.prepare_reclamation().await.unwrap();
+    let wal = dir.path().join(format!("{DATABASE}-wal"));
+    assert_eq!(fs::metadata(wal).unwrap().len(), 0);
     assert_eq!(db.cleanup_batch(1).await.unwrap(), 0);
     assert_eq!(db.entries(1).await.unwrap().len(), 1);
     assert_eq!(

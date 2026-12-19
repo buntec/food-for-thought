@@ -142,21 +142,28 @@ Retention starts off on new and upgraded libraries. A feed can inherit the
 default, keep everything, keep entries for N days since first fetch, or keep
 the newest N arrivals by entry ID. The count includes protected entries.
 Unread, starred and tagged entries (including plugin tags) are always exempt
-from retention. They can become eligible when the protection ends.
+from retention. Both the preview and cleanup require at least 24 hours since
+the entry was marked read. This gives time to finish an old article or undo
+a bulk read. Removing a star or the last tag does not restart that period.
+If the entry was read more than a day ago it may expire on the next sweep.
 See [the CLI guide](cli.md#entry-retention) for preview and confirmation.
 
 While serving, fft checks once a minute when idle. It selects candidates on
 a reader, then checks the policy revision and entry edit and flag counters
 under the writer lock. A change skips the batch. Each transaction deletes at
 most 32 entries. State, search rows and assignments disappear with the payload.
+Age selection starts with a covering range scan of `entries_by_age` on
+feed ID and fetch time. This avoids walking article bodies on idle sweeps.
+
 Keep `entry_identities` and `entry_keys`. An identity with no payload is a tombstone. Refresh can learn more aliases for it but cannot insert another payload for that identity.
 
-The tombstone clock advances only on successful responses with details.
-After two consecutive such responses without a match, prune up to 64 stale
-identities per successful fetch, cascading keys. A 304 can drain the backlog.
-Errors and 304s never advance the
-clock. Sources that alternate partial pages or republish a removed item after
-this grace period may deliver it as a new arrival.
+Prune a tombstone only after **both** 30 days since deletion or its latest
+match and two consecutive misses on nonempty successful responses with
+details. Each match resets both conditions. Empty responses, errors and
+304s never count as misses. Migration 014 gives existing tombstones a fresh
+30 days. Each successful fetch may prune up to 64 eligible identities and
+their keys under the feed lock. A source that republishes a removed item
+after pruning may deliver it as a new arrival.
 
 A matching publisher ID can still suppress a deleted item. With an unknown publisher ID, a fallback match to a tombstone additionally requires a matching nonempty title/date fingerprint or matching nonempty content. This lets a new ID at a recycled URL through. With no ID, identical missing metadata also counts, so a bare link stays deleted. If both the ID and supporting evidence change, an expired article can reappear. No article text is retained in these fingerprints.
 

@@ -3033,3 +3033,36 @@ fn retention_requires_a_matching_preview() {
     );
     assert_eq!(run(&[])["current"], "days:90");
 }
+
+#[tokio::test]
+async fn retention_wording_reflects_inheritance_and_singular_counts() {
+    let tmp = tempdir().unwrap();
+    let db = fft_core::storage::Storage::open(tmp.path().join("data"))
+        .await
+        .unwrap();
+    db.write(|db| {
+        db.execute_batch(
+            "INSERT INTO feeds(id,url,source,config) VALUES(1,'https://a','feed','null');
+         INSERT INTO entry_identities(id,feed_id) VALUES(1,1);
+         INSERT INTO entries(id,feed_id,fetched_at) VALUES(1,1,0);
+         INSERT INTO entry_state VALUES(1,1,1,NULL);",
+        )
+    })
+    .await
+    .unwrap();
+    let run = |args: &[&str]| success(fft(tmp.path()).arg("retention").args(args));
+    assert!(run(&["days:7"]).contains("Would delete 1 entry."));
+    for policy in ["forever", "inherit"] {
+        let text = run(&[policy, "--feed", "1"]);
+        assert!(text.contains("No entries will expire"));
+        let token = text
+            .split_once("--confirm ")
+            .unwrap()
+            .1
+            .split_whitespace()
+            .next()
+            .unwrap();
+        let saved = run(&[policy, "--feed", "1", "--confirm", token]);
+        assert!(saved.contains("Keep everything"));
+    }
+}

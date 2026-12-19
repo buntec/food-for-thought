@@ -297,8 +297,17 @@ examples. Repeat the command with the printed token to save. Get a fresh
 preview if the selection or settings change. The default applies only to
 feeds without an override. Days start at first fetch. Counts keep the newest
 arrivals in each feed, including protected entries in that number. Unread,
-starred and tagged entries stay even outside the limit.
+starred and tagged entries stay even outside the limit. Preview and cleanup
+exclude entries marked read in the last 24 hours. Removing a star or the
+last tag does not restart the clock. An older read entry can then expire
+on the next sweep.
 
 Cleanup runs automatically during `fft serve`. Deletion is permanent. An
 entry may expire later when it ages, loses protection or falls outside the
 newest arrivals. Disk space returns gradually as SQLite frees pages.
+
+On older libraries `fft serve` may need a one-time rebuild to release disk
+space. Allow about twice the database size in free space in addition to the
+migration backup. If the rebuild fails, the server logs a warning and retries
+on its next start. Reading and cleanup still work, and SQLite can reuse
+freed pages in the meantime.

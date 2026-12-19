@@ -341,8 +341,13 @@ fn store_success(
     }
     if let Some(details) = &result.details {
         tx.execute(
-            "UPDATE feeds SET title=?,site_url=?,generation=generation+1 WHERE id=?",
-            params![details.title, details.site_url, id],
+            "UPDATE feeds SET title=?,site_url=?,generation=generation+? WHERE id=?",
+            params![
+                details.title,
+                details.site_url,
+                !result.entries.is_empty(),
+                id
+            ],
         )?;
     }
     batch.record(tx, id)?;
@@ -352,6 +357,7 @@ fn store_success(
     tx.execute(
         "DELETE FROM entry_identities WHERE id IN (
             SELECT id FROM entry_identities WHERE feed_id=?1
+            AND last_seen_at <= unixepoch()-30*86400
             AND last_seen <= (SELECT generation-2 FROM feeds WHERE id=?1)
             LIMIT 64)",
         [id],

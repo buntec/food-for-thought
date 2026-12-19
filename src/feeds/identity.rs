@@ -352,7 +352,7 @@ pub(super) fn store(
         )?.execute((item.hash,key))?;
         if item.drop_entry || existing.is_some() {
             tx.prepare_cached(
-                "UPDATE entry_identities SET last_seen=(SELECT generation FROM feeds WHERE id=?1)
+                "UPDATE entry_identities SET last_seen_at=unixepoch(), last_seen=(SELECT generation FROM feeds WHERE id=?1)
                 WHERE id=?2 AND NOT EXISTS (SELECT 1 FROM entries WHERE id=?2)",
             )?
             .execute([feed, key])?;
