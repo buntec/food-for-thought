@@ -21,6 +21,7 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 
+use super::tailscale;
 use crate::tags::{Tag, TagChange, TagError};
 
 use crate::retention::{Preview, Retention};
@@ -99,6 +100,7 @@ pub(super) fn routes() -> Router {
         .route("/folders/{id}/refresh", post(refresh_folder))
         .route("/icons/{hash}", get(icon))
         .route("/retention", post(retention))
+        .route("/tailscale", get(tailscale::status).put(tailscale::switch))
         .route("/tags", get(tags).patch(change_tags))
         .route("/entries", get(entries::list))
         .route("/entries/{id}", get(article::detail))
@@ -127,7 +129,7 @@ async fn normalize(response: Response) -> Response {
 #[derive(Serialize, Clone, Copy, Debug, thiserror::Error)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
-enum Code {
+pub(super) enum Code {
     #[error("Invalid request")]
     InvalidRequest,
     #[error("Invalid feed URL")]

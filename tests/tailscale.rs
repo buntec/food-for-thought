@@ -1,0 +1,590 @@
+//! Runs fft against a fake `tailscale` command. Never the real one: every
+//! process here gets FFT_TAILSCALE.
+#![cfg(unix)]
+use reqwest::{Client, Method, RequestBuilder, StatusCode, header};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{BufRead, BufReader},
+    os::unix::fs::PermissionsExt,
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+use tempfile::TempDir;
+
+const NAME: &str = "reader.tail1234.ts.net";
+const OWNER: &str = "owner@example.com";
+
+/// Behaves like `tailscale` 1.102 as far as fft uses it: foreground sessions
+/// live as long as their process and can't take a port in use.
+const FAKE: &str = r#"#!/bin/sh
+dir='@DIR@'
+echo "$*" >> "$dir/log"
+fail() { echo "$1" >&2; exit 1; }
+sessions() {
+  for file in "$dir"/session.*; do
+    [ -e "$file" ] || continue
+    if kill -0 "${file##*.}" 2>/dev/null; then cat "$file"; else rm -f "$file"; fi
+  done
+}
+case "$*" in
+"status --json --peers=false")
+  [ -e "$dir/status" ] || fail 'failed to connect to local Tailscale service; is Tailscale running?'
+  cat "$dir/status" ;;
+"serve status --json")
+  printf '{%s,"Foreground":{' "$(cat "$dir/background")"
+  sessions | sed '$s/,$//'
+  echo '}}' ;;
+"serve --https="*" http://127.0.0.1:"*)
+  port=${2#--https=}
+  if [ -e "$dir/consent" ]; then
+    printf '\nServe is not enabled on your tailnet.\nTo enable, visit:\n\n         https://login.tailscale.com/f/serve?node=n1\n\n'
+    while [ -e "$dir/consent" ]; do sleep 0.1; done
+  fi
+  [ -e "$dir/denied" ] && fail "Access denied: serve config denied
+
+Use 'sudo tailscale $*'."
+  if { cat "$dir/background"; sessions; } | grep -q "\"$port\":"; then
+    fail "error: listener already exists for port $port"
+  fi
+  printf '"%s":{"TCP":{"%s":{"HTTPS":true}},"Web":{"%s:%s":{"Handlers":{"/":{"Proxy":"%s"}}}}},\n' \
+    "$$" "$port" '@NAME@' "$port" "$3" > "$dir/new.$$"
+  mv "$dir/new.$$" "$dir/session.$$"
+  echo 'Available within your tailnet:'
+  while :; do sleep 0.1; done ;;
+*) fail "unexpected: $*" ;;
+esac
+"#;
+
+struct World {
+    dir: TempDir,
+}
+
+impl World {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let world = Self { dir };
+        let path = world.path("").display().to_string();
+        let fake = FAKE
+            .replace("@DIR@", path.trim_end_matches('/'))
+            .replace("@NAME@", NAME);
+        world.script("fake", &fake);
+        // The macOS app installs a script that runs the real command as a child.
+        world.script(
+            "tailscale",
+            &format!("#!/bin/sh\n'{}' \"$@\"\n", world.path("fake").display()),
+        );
+        world.write("background", r#""TCP":{},"Web":{}"#);
+        world.status(|_| {});
+        world
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        // Replace it in one step, as the fake may be reading.
+        fs::write(self.path("draft"), text).unwrap();
+        fs::rename(self.path("draft"), self.path(name)).unwrap();
+    }
+
+    fn script(&self, name: &str, text: &str) {
+        self.write(name, text);
+        fs::set_permissions(self.path(name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn remove(&self, name: &str) {
+        fs::remove_file(self.path(name)).unwrap();
+    }
+
+    fn status(&self, change: impl FnOnce(&mut Value)) {
+        let mut status = json!({
+            "Version": "1.102.3-t9329c3677",
+            "BackendState": "Running",
+            // Nothing answers at this address, which is reserved for documentation.
+            "Self": {"DNSName": format!("{NAME}."), "UserID": 7, "TailscaleIPs": ["192.0.2.1"]},
+            "User": {"7": {"LoginName": OWNER}},
+            "CertDomains": [NAME],
+        });
+        change(&mut status);
+        self.write("status", &status.to_string());
+    }
+
+    fn serve(&self, args: &[&str]) -> Server {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_fft"))
+            .args(["serve", "--port", "0"])
+            .args(args)
+            .env("FFT_CONFIG_DIR", self.dir.path())
+            .env("FFT_DATA_DIR", self.dir.path())
+            .env("FFT_TAILSCALE", self.path("tailscale"))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut logs = BufReader::new(child.stderr.take().unwrap()).lines();
+        let local = loop {
+            let line = logs.next().expect("server started").unwrap();
+            let event: Value = serde_json::from_str(&line).unwrap();
+            if let Some(address) = event["fields"]["address"].as_str() {
+                break address.to_owned();
+            }
+        };
+        // Keep the pipes open and empty.
+        std::thread::spawn(move || logs.for_each(drop));
+        let (send, output) = mpsc::channel();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        std::thread::spawn(move || {
+            for line in stdout.lines().map_while(Result::ok) {
+                let _ = send.send(line);
+            }
+        });
+        Server {
+            child,
+            local,
+            output,
+            client: Client::builder().no_proxy().build().unwrap(),
+        }
+    }
+
+    /// The ports and targets of running sessions.
+    fn sessions(&self) -> Vec<(u16, String)> {
+        let output = Command::new(self.path("fake"))
+            .args(["serve", "status", "--json"])
+            .output()
+            .unwrap();
+        let setup: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let mut sessions = Vec::new();
+        for config in setup["Foreground"].as_object().unwrap().values() {
+            for (host, web) in config["Web"].as_object().unwrap() {
+                let (name, port) = host.rsplit_once(':').unwrap();
+                assert_eq!(name, NAME);
+                let target = web["Handlers"]["/"]["Proxy"].as_str().unwrap();
+                sessions.push((port.parse().unwrap(), target.to_owned()));
+            }
+        }
+        sessions
+    }
+
+    fn wait_for_no_sessions(&self) {
+        let start = Instant::now();
+        while !self.sessions().is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(10), "still serving");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Process group of the guard, as fft recorded it.
+    fn guard(&self) -> i32 {
+        let saved = fs::read_to_string(self.path("tailscale.json")).unwrap();
+        let saved: Value = serde_json::from_str(&saved).unwrap();
+        saved["running"]["group"].as_i64().unwrap() as i32
+    }
+}
+
+struct Server {
+    child: Child,
+    /// The passwordless listener.
+    local: String,
+    output: mpsc::Receiver<String>,
+    client: Client,
+}
+
+impl Server {
+    fn line(&self) -> String {
+        self.output.recv_timeout(Duration::from_secs(20)).unwrap()
+    }
+
+    fn api(&self, method: Method) -> RequestBuilder {
+        self.client
+            .request(method, format!("http://{}/api/tailscale", self.local))
+            .header(header::ORIGIN, format!("http://{}", self.local))
+    }
+
+    async fn switch(&self, enabled: bool) -> Value {
+        let response = self
+            .api(Method::PUT)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(json!({"enabled": enabled}).to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        serde_json::from_slice(&response.bytes().await.unwrap()).unwrap()
+    }
+
+    async fn status(&self) -> Value {
+        let response = self.api(Method::GET).send().await.unwrap();
+        serde_json::from_slice(&response.bytes().await.unwrap()).unwrap()
+    }
+
+    async fn wait_for(&self, state: &str) -> Value {
+        let start = Instant::now();
+        loop {
+            let status = self.status().await;
+            if status["state"] == state {
+                return status;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20), "{status}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// A request as Tailscale proxies it to the target.
+    fn proxied(&self, target: &str, host: &str) -> RequestBuilder {
+        self.client
+            .get(format!("{target}/api/health"))
+            .header(header::HOST, host)
+    }
+
+    fn signal(&self, signal: i32) {
+        // SAFETY: a plain system call without memory arguments.
+        unsafe { libc::kill(self.child.id() as i32, signal) };
+    }
+
+    fn stop(mut self) {
+        self.signal(libc::SIGTERM);
+        assert!(self.child.wait().unwrap().success());
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[tokio::test]
+async fn only_allowed_tailscale_users_get_in() {
+    let world = World::new();
+    world.write(
+        "config.toml",
+        "[tailscale]\nallow = ['friend@example.com']\n",
+    );
+    let server = world.serve(&["--tailscale"]);
+    assert_eq!(
+        server.line(),
+        format!("Available on your tailnet: https://{NAME}")
+    );
+    let status = server.status().await;
+    assert_eq!(
+        status,
+        json!({
+            "state": "on", "url": format!("https://{NAME}"),
+            "logins": [OWNER, "friend@example.com"], "problem": null,
+        })
+    );
+    let [(443, target)] = &world.sessions()[..] else {
+        panic!("{:?}", world.sessions());
+    };
+    assert!(!target.ends_with(&server.local));
+
+    let login = "Tailscale-User-Login";
+    let funnel = "Tailscale-Funnel-Request";
+    for (headers, expected) in [
+        (vec![(login, OWNER)], 200),
+        (vec![(login, "friend@example.com")], 200),
+        (vec![(login, "stranger@example.com")], 403),
+        (vec![(login, "")], 403),
+        (vec![(login, OWNER), (login, OWNER)], 403),
+        // Tagged devices have no identity, and neither has Funnel.
+        (vec![], 403),
+        (vec![(funnel, "?1")], 403),
+        (vec![(funnel, "?1"), (login, OWNER)], 403),
+    ] {
+        let mut request = server.proxied(target, NAME);
+        for (name, value) in &headers {
+            request = request.header(*name, *value);
+        }
+        let status = request.send().await.unwrap().status();
+        assert_eq!(status, expected, "{headers:?}");
+    }
+    // Other names could belong to other websites.
+    let other = server.proxied(target, "evil.example").header(login, OWNER);
+    assert_eq!(other.send().await.unwrap().status(), 403);
+    // Even if someone pointed Tailscale at the passwordless listener.
+    let local = format!("http://{}", server.local);
+    let misdirected = server.proxied(&local, NAME).header(login, OWNER);
+    assert_eq!(
+        misdirected.send().await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    server.stop();
+    world.wait_for_no_sessions();
+}
+
+#[tokio::test]
+async fn leaves_other_setups_alone() {
+    let world = World::new();
+    let background = format!(
+        r#""TCP":{{"443":{{"HTTPS":true}},"8443":{{"TCPForward":"127.0.0.1:1"}}}},"Web":{{"{NAME}:443":{{"Handlers":{{"/":{{"Proxy":"http://127.0.0.1:9"}}}}}}}},"AllowFunnel":{{"{NAME}:8444":true}}"#
+    );
+    world.write("background", &background);
+    let server = world.serve(&["--tailscale"]);
+    assert_eq!(
+        server.line(),
+        format!("Available on your tailnet: https://{NAME}:8445")
+    );
+    let sessions = world.sessions();
+    assert_eq!(sessions[0].0, 8445);
+    let host = format!("{NAME}:8445");
+    let request = server
+        .proxied(&sessions[0].1, &host)
+        .header("Tailscale-User-Login", OWNER);
+    assert_eq!(request.send().await.unwrap().status(), 200);
+    server.stop();
+    assert!(world.sessions().is_empty());
+    assert_eq!(
+        fs::read_to_string(world.path("background")).unwrap(),
+        background
+    );
+
+    // The address stays the same once the usual port is free again.
+    world.write("background", r#""TCP":{},"Web":{}"#);
+    let server = world.serve(&["--tailscale"]);
+    assert!(server.line().ends_with(":8445"));
+    server.stop();
+
+    let log = fs::read_to_string(world.path("log")).unwrap();
+    for line in log.lines() {
+        assert!(
+            [
+                "status --json --peers=false",
+                "serve status --json",
+                "serve --https=8445 http://127.0.0.1:"
+            ]
+            .iter()
+            .any(|known| line.starts_with(known)),
+            "{line}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn can_be_switched_while_the_server_runs() {
+    let world = World::new();
+    let server = world.serve(&[]);
+    assert_eq!(server.status().await["state"], "off");
+    assert_eq!(server.switch(true).await["state"], "starting");
+    let status = server.wait_for("on").await;
+    assert_eq!(status["url"], format!("https://{NAME}"));
+    // Off and on again at once, which fft may not even notice in between.
+    server.switch(false).await;
+    server.switch(true).await;
+    server.wait_for("on").await;
+
+    // Live updates end too, or they would hold the connection open.
+    let target = world.sessions()[0].1.clone();
+    let mut events = server
+        .client
+        .get(format!("{target}/api/events"))
+        .header(header::HOST, NAME)
+        .header("Tailscale-User-Login", OWNER)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(events.status(), 200);
+    assert!(events.chunk().await.unwrap().is_some());
+    // As from a phone, which still has to get the answer.
+    let response = server
+        .client
+        .put(format!("{target}/api/tailscale"))
+        .header(header::HOST, NAME)
+        .header(header::ORIGIN, format!("https://{NAME}"))
+        .header("Tailscale-User-Login", OWNER)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(json!({"enabled": false}).to_string())
+        .send()
+        .await
+        .unwrap();
+    let status: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+    assert_eq!(status["state"], "off");
+    while events.chunk().await.unwrap().is_some() {}
+    world.wait_for_no_sessions();
+    assert!(
+        server
+            .proxied(&target, NAME)
+            .header("Tailscale-User-Login", OWNER)
+            .send()
+            .await
+            .is_err()
+    );
+    assert_eq!(server.status().await["state"], "off");
+
+    // The setting survives a restart.
+    server.switch(true).await;
+    server.wait_for("on").await;
+    server.stop();
+    assert!(world.sessions().is_empty());
+    let server = world.serve(&[]);
+    server.wait_for("on").await;
+    server.switch(false).await;
+    world.wait_for_no_sessions();
+    server.stop();
+    let server = world.serve(&[]);
+    assert_eq!(server.status().await["state"], "off");
+
+    let response = server
+        .api(Method::PUT)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(json!({"on": true}).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 422);
+}
+
+#[tokio::test]
+async fn crashes_leave_nothing_behind() {
+    let world = World::new();
+    let server = world.serve(&["--tailscale"]);
+    server.line();
+    assert_eq!(world.sessions().len(), 1);
+    server.signal(libc::SIGKILL);
+    world.wait_for_no_sessions();
+    drop(server);
+
+    // `pkill -9 fft` also kills the guard, which leaves tailscale running.
+    let server = world.serve(&["--tailscale"]);
+    server.line();
+    let guard = world.guard();
+    server.signal(libc::SIGSTOP);
+    // SAFETY: a plain system call without memory arguments.
+    unsafe { libc::kill(guard, libc::SIGKILL) };
+    server.signal(libc::SIGKILL);
+    drop(server);
+    let leftover = world.sessions();
+    assert_eq!(leftover.len(), 1);
+    // Even a run without Tailscale access cleans up.
+    let server = world.serve(&[]);
+    world.wait_for_no_sessions();
+    server.stop();
+
+    // Two servers for the same library don't end each other's setup.
+    let first = world.serve(&["--tailscale"]);
+    assert!(first.line().ends_with(NAME));
+    let second = world.serve(&["--tailscale"]);
+    assert!(second.line().ends_with(":8443"));
+    assert_eq!(world.sessions().len(), 2);
+}
+
+#[tokio::test]
+async fn explains_problems_and_recovers() {
+    let world = World::new();
+    world.remove("status");
+    let server = world.serve(&["--tailscale"]);
+    let line = server.line();
+    assert!(
+        line.starts_with("Not available on your tailnet yet: Tailscale isn't running."),
+        "{line}"
+    );
+    let expect = async |code: &str| {
+        server.switch(true).await;
+        let status = server.wait_for("problem").await;
+        assert_eq!(status["problem"]["code"], code, "{status}");
+        assert_eq!(status["url"], Value::Null);
+        assert!(world.sessions().is_empty());
+        status["problem"].clone()
+    };
+    assert!(
+        expect("stopped").await["message"]
+            .as_str()
+            .unwrap()
+            .contains("tailscale up")
+    );
+    world.status(|status| status["BackendState"] = "NeedsLogin".into());
+    expect("signed_out").await;
+    world.status(|status| status["Version"] = "1.50.0".into());
+    expect("outdated").await;
+    world.status(|status| status["Self"]["Tags"] = json!(["tag:server"]));
+    assert!(
+        expect("no_owner").await["message"]
+            .as_str()
+            .unwrap()
+            .contains("config.toml")
+    );
+    world.status(|_| {});
+    world.write("denied", "");
+    assert!(
+        expect("permission").await["message"]
+            .as_str()
+            .unwrap()
+            .contains("sudo tailscale set --operator=")
+    );
+    world.remove("denied");
+    let ports: Vec<_> = [443]
+        .into_iter()
+        .chain(8443..=8452)
+        .map(|port| format!(r#""{port}":{{"HTTPS":true}}"#))
+        .collect();
+    world.write("background", &format!(r#""TCP":{{{}}}"#, ports.join(",")));
+    expect("no_port").await;
+    world.write("background", r#""TCP":{}"#);
+
+    // Tailscale serves without certificates, but browsers couldn't connect.
+    world.status(|status| status["CertDomains"] = Value::Null);
+    server.switch(true).await;
+    let status = server.wait_for("problem").await;
+    assert_eq!(status["problem"]["code"], "https_disabled");
+    world.wait_for_no_sessions();
+    // Usually the command shows where to enable HTTPS and waits for it.
+    world.write("consent", "");
+    server.switch(true).await;
+    let problem = server.wait_for("problem").await["problem"].clone();
+    assert_eq!(
+        problem["link"],
+        "https://login.tailscale.com/f/serve?node=n1"
+    );
+    world.status(|_| {});
+    world.remove("consent");
+    server.wait_for("on").await;
+
+    // A new owner must not have to wait for a restart.
+    world.status(|status| status["User"]["7"]["LoginName"] = "new@example.com".into());
+    server.switch(true).await;
+    let start = Instant::now();
+    while server.status().await["logins"] != json!(["new@example.com"]) {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // Neither must someone who ended `tailscale serve`, such as by restarting Tailscale.
+    let target = world.sessions()[0].1.clone();
+    // SAFETY: a plain system call without memory arguments.
+    unsafe { libc::kill(world.guard(), libc::SIGTERM) };
+    let start = Instant::now();
+    while world.sessions().first().is_none_or(|s| s.1 == target) {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    server.wait_for("on").await;
+    server.stop();
+    world.wait_for_no_sessions();
+}
+
+#[tokio::test]
+async fn missing_installation() {
+    let world = World::new();
+    world.remove("tailscale");
+    let server = world.serve(&["--tailscale"]);
+    let line = server.line();
+    assert!(line.contains("https://tailscale.com/download"), "{line}");
+    assert_eq!(server.status().await["problem"]["code"], "missing");
+    server.stop();
+}
+
+#[test]
+fn rejects_unusable_logins() {
+    let world = World::new();
+    world.write("config.toml", "[tailscale]\nallow = ['a@example.com, b']\n");
+    let output = Command::new(env!("CARGO_BIN_EXE_fft"))
+        .arg("config")
+        .env("FFT_CONFIG_DIR", world.dir.path())
+        .env("FFT_DATA_DIR", world.dir.path())
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("allow"));
+}

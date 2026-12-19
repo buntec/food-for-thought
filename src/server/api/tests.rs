@@ -41,6 +41,11 @@ fn bindings() -> String {
         Updated,
         EntryLookup,
         MarkRead,
+        crate::tailscale::ProblemCode,
+        crate::tailscale::Problem,
+        crate::server::tailscale::State,
+        crate::server::tailscale::Status,
+        crate::server::tailscale::Switch,
         crate::server::events::LibraryEvent
     );
     out

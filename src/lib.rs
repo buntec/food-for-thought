@@ -14,6 +14,8 @@ pub enum ConfigError {
         address: std::net::SocketAddr,
         reason: &'static str,
     },
+    #[error("tailscale: each login in allow must be a single nonempty ASCII HTTP header value")]
+    Allow,
     #[error("cannot locate the {0} directory, specify --{0}-dir")]
     MissingDirectory(&'static str),
     #[error("cannot read {}: {source}", path.display())]
@@ -58,6 +60,7 @@ pub struct Config {
     pub listeners: Vec<server::Listener>,
     #[serde(deserialize_with = "parse_level")]
     pub log_level: LevelFilter,
+    pub tailscale: tailscale::TailscaleConfig,
 }
 
 fn parse_level<'de, D: Deserializer<'de>>(deserializer: D) -> Result<LevelFilter, D::Error> {
@@ -81,6 +84,7 @@ impl Default for Config {
             port: 3000,
             listeners: Vec::new(),
             log_level: LevelFilter::INFO,
+            tailscale: Default::default(),
         }
     }
 }
@@ -96,6 +100,14 @@ impl Config {
                 })?;
                 for listener in &config.listeners {
                     listener.validate()?;
+                }
+                if !config
+                    .tailscale
+                    .allow
+                    .iter()
+                    .all(|s| server::valid_identity(s))
+                {
+                    return Err(ConfigError::Allow);
                 }
                 Ok(config)
             }
@@ -130,3 +142,4 @@ pub mod search;
 pub mod server;
 pub mod storage;
 pub mod tags;
+pub mod tailscale;

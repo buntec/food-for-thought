@@ -53,4 +53,29 @@ export type StateChange = { ids: Array<number>, read?: boolean, starred?: boolea
 export type Updated = { updated: number, };
 export type EntryLookup = { ids: Array<number>, };
 export type MarkRead = { tag_id?: number, snapshot: number, feed_id?: number, folder_id?: number, starred?: boolean, };
+export type TailscaleProblemCode = "missing" | "outdated" | "stopped" | "signed_out" | "needs_approval" | "https_disabled" | "permission" | "no_owner" | "no_port" | "failed";
+export type TailscaleProblem = { code: TailscaleProblemCode, 
+/**
+ * What to do about it, as plain text.
+ */
+message: string, 
+/**
+ * A page that helps to solve it.
+ */
+link: string | null, };
+export type TailscaleState = "off" | "starting" | "on" | "problem";
+export type TailscaleStatus = { state: TailscaleState, 
+/**
+ * Where to open the reader, while `state` is `on`.
+ */
+url: string | null, 
+/**
+ * Tailscale logins that may use the reader, while `state` is `on`.
+ */
+logins: Array<string>, 
+/**
+ * Set while `state` is `problem`.
+ */
+problem: TailscaleProblem | null, };
+export type TailscaleSwitch = { enabled: boolean, };
 export type LibraryEvent = { "type": "reload" } | { "type": "feeds" } | { "type": "entries", added: number, } | { "type": "state" } | { "type": "fetch", feed_id: number, active: boolean, } | { "type": "refresh", completed: number, failed: number, };

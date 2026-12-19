@@ -17,8 +17,9 @@ A modern and extensible self-hosted feed reader.
 - Folders, with OPML import and export
 - Scheduled refreshes that back off when a site has problems
 - An HTTP API, and password sign-in for remote access
+- [Access from your phone](docs/configuration.md#tailscale) and other devices over Tailscale, without a password
 
-Planned next are full-text search and access over Tailscale.
+Planned next is full-text search.
 
 ## Install
 
@@ -40,6 +41,7 @@ fft import subscriptions.opml     # or bring your feeds from another reader
 fft list                          # your feeds
 fft entries                       # the latest articles
 fft serve                         # refresh feeds on schedule and serve http://127.0.0.1:3000
+fft serve --tailscale             # the same, and also for your devices on Tailscale
 ```
 
 The server only accepts connections from your own computer unless you

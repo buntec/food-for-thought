@@ -34,6 +34,11 @@ enum Command {
         name: String,
         hook: Option<fft_core::plugins::Hook>,
     },
+    #[command(hide = true)]
+    TailscaleGuard {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        command: Vec<OsString>,
+    },
     /// Create, inspect and try Luau plugins
     #[command(subcommand)]
     Plugin(plugin::Command),
@@ -48,6 +53,9 @@ enum Command {
         /// Override the configured port (0 selects an available port)
         #[arg(long)]
         port: Option<u16>,
+        /// Make the reader available to your devices on your tailnet
+        #[arg(long)]
+        tailscale: bool,
     },
 }
 
@@ -84,6 +92,9 @@ fn run(cli: Cli) -> Result<(), CliError> {
         worker_memory::enable();
         return fft_core::plugins::run_worker(&name, hook).map_err(CliError::Output);
     }
+    if let Command::TailscaleGuard { command } = cli.command {
+        return fft_core::tailscale::run_guard(&command).map_err(CliError::Output);
+    }
     // Validate paths after clap has resolved global flags over environment values.
     let paths = Paths::resolve(cli.config_dir.map(Into::into), cli.data_dir.map(Into::into))?;
     let plugins = || {
@@ -93,7 +104,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
     let config = Config::load(&file)?;
 
     match cli.command {
-        Command::PluginWorker { .. } => unreachable!(),
+        Command::PluginWorker { .. } | Command::TailscaleGuard { .. } => unreachable!(),
         Command::Plugin(command) => {
             let runtime = tokio::runtime::Runtime::new().map_err(CliError::Runtime)?;
             return runtime.block_on(command.run(&paths, plugins()?, cli.json));
@@ -105,7 +116,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 command.run(storage, cli.json, plugins()?).await
             });
         }
-        Command::Serve { port } => {
+        Command::Serve { port, tailscale } => {
             fft_core::init_server_logging(&config).map_err(CliError::Logging)?;
             let mut listeners = config.listeners;
             if listeners.is_empty() {
@@ -118,10 +129,15 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 )
                 .into());
             }
+            let tailscale = fft_core::server::TailscaleOptions {
+                enable: tailscale,
+                allow: config.tailscale.allow,
+                executable: std::env::current_exe()?,
+            };
             let runtime = tokio::runtime::Runtime::new().map_err(CliError::Runtime)?;
             return runtime.block_on(async {
                 let storage = fft_core::storage::Storage::open(&paths.data_dir).await?;
-                fft_core::server::serve(listeners, storage, plugins()?).await?;
+                fft_core::server::serve(listeners, storage, plugins()?, tailscale).await?;
                 Ok(())
             });
         }
@@ -143,6 +159,9 @@ fn run(cli: Cli) -> Result<(), CliError> {
                         serde_json::json!({"bind": listener.bind, "auth": listener.auth})
                     }).collect();
                 }
+                if !config.tailscale.allow.is_empty() {
+                    settings["tailscale"] = serde_json::json!({"allow": config.tailscale.allow});
+                }
                 writeln!(out, "{settings}")?;
                 return Ok(());
             }
@@ -153,6 +172,13 @@ fn run(cli: Cli) -> Result<(), CliError> {
             }
             for listener in config.listeners {
                 writeln!(out, "Listener: {} ({:?})", listener.bind, listener.auth)?;
+            }
+            if !config.tailscale.allow.is_empty() {
+                writeln!(
+                    out,
+                    "Also allowed on the tailnet: {}",
+                    config.tailscale.allow.join(", ")
+                )?;
             }
             writeln!(out, "Log level: {}", config.log_level)?;
         }
