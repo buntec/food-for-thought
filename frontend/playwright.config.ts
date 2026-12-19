@@ -3,6 +3,8 @@ import { defineConfig, devices } from '@playwright/test'
 export default defineConfig({
   testDir: './browser',
   testMatch: '**/*.browser.ts',
+  // Lets CI split the tests evenly, also within a file.
+  fullyParallel: true,
   // A test that only passes the second time is listed as flaky. Fix those too.
   retries: process.env.CI ? 1 : 0,
   use: { baseURL: 'http://127.0.0.1:4173' },
