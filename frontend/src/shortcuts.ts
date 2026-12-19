@@ -19,6 +19,7 @@ export const shortcuts = [
   { action: 'pageDown', group: 'Move', label: 'Scroll down, then open next entry', keys: ['space'], repeats: true },
   { action: 'pageUp', group: 'Move', label: 'Scroll up, then open previous entry', keys: ['shift+space'], repeats: true },
   { action: 'read', group: 'Entry', label: 'Mark read or unread', keys: ['m'] },
+  { action: 'tags', group: 'Entry', label: 'Edit tags', keys: ['t'] },
   { action: 'star', group: 'Entry', label: 'Star or unstar', keys: ['s'] },
   { action: 'original', group: 'Entry', label: 'Open original in a new tab', keys: ['v'] },
   { action: 'markAll', group: 'Lists', label: 'Mark all read', keys: ['shift+a'] },

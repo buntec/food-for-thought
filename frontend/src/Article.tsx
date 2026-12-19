@@ -6,7 +6,7 @@ import { Button } from '@astryxdesign/core/Button'
 import { Icon } from '@astryxdesign/core/Icon'
 import { IconButton } from '@astryxdesign/core/IconButton'
 import { Heading, Text } from '@astryxdesign/core/Text'
-import type { Entry, EntryDetail } from './api.generated'
+import type { Entry, EntryDetail, Tag } from './api.generated'
 import { Envelope, EnvelopeOpen, Star, StarFilled } from './icons'
 import { useReadingPosition } from './position'
 import { api, RequestError, type useReading } from './reading'
@@ -83,7 +83,8 @@ type Alone = {
   failed?: 1 | -1,
 }
 
-export function Article({ id, reading, scroller, alone }: {
+export function Article({ tags, edit, id, reading, scroller, alone }: {
+  tags: Tag[], edit: (entry: Entry) => void,
   id: number, reading: ReturnType<typeof useReading>, scroller: RefObject<HTMLDivElement | null>, alone?: Alone,
 }) {
   const detail = useQuery({
@@ -180,11 +181,15 @@ export function Article({ id, reading, scroller, alone }: {
 
   const { content_html, entry: { author } } = displayed!
   return <Layout contentWidth={640} header={header} footer={footer}>
-    <LayoutContent ref={scroller} label="Article" tabIndex={-1} isScrollable padding={6}>
+    <LayoutContent ref={scroller} label="Article" tabIndex={0} isScrollable padding={6}>
       <VStack gap={4}>
         {/* Beside the list, whose heading is the page's main one. */}
         <Heading level={1} accessibilityLevel={alone ? 1 : 2} wordBreak="break-word">{heading}</Heading>
         <Text color="secondary" wordBreak="break-word">{[author, date(entry)].filter(Boolean).join(' · ')}</Text>
+        <HStack gap={2} vAlign="center">
+          <Button label="Edit tags" size="sm" variant="secondary" onClick={() => edit(entry)} />
+          <Text wordBreak="break-word">{tags.filter(t => entry.tag_ids.includes(t.id)).map(t => t.name).join(' · ')}</Text>
+        </HStack>
         {content_html
           ? <Body html={content_html} />
           : <Text>No article text available.</Text>}

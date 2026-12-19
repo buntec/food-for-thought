@@ -49,6 +49,7 @@ class Library {
     switch (path) {
       case 'health': return {}
       case 'feeds': return [{ ...this.feed, unread: this.entries.filter(e => !e.read).length }]
+      case 'tags': return []
       case 'folders': return [{ id: 2, name: 'Science', unread: 0 }]
       case 'entries': {
         const snapshot = Number(params.get('snapshot') ?? this.entries[0].id)

@@ -1270,14 +1270,10 @@ mod subscriptions {
         db.set_entry_state(key, Some(true), Some(true))
             .await
             .unwrap();
-        db.write(move |conn| {
-            conn.execute(
-                "INSERT INTO entry_tags(entry_id,tag_id) SELECT ?,id FROM tags WHERE name='topic'",
-                [key],
-            )
-        })
-        .await
-        .unwrap();
+        let entry = key.to_string();
+        run(root, &["tag", "add", "topic", &entry], 0).await;
+        assert_eq!(run(root, &["tags"], 0).await[0]["count"], 1);
+        assert_eq!(run(root, &["entries", "--tag", "1"], 0).await[0]["id"], key);
         let origins = || {
             db.read(|conn| {
                 conn.prepare("SELECT origin FROM entry_tags ORDER BY origin")?
@@ -1289,6 +1285,18 @@ mod subscriptions {
             origins().await.unwrap(),
             ["manual", "transform:first", "transform:second"]
         );
+        run(root, &["tag", "remove", "topic", &entry], 0).await;
+        publish(10);
+        refresh().await;
+        assert!(origins().await.unwrap().is_empty());
+        run(root, &["tag", "rename", "1", "daily"], 0).await;
+        publish(11);
+        refresh().await;
+        assert!(origins().await.unwrap().is_empty());
+        run(root, &["tag", "add", "daily", &entry], 0).await;
+        publish(12);
+        refresh().await;
+        assert_eq!(origins().await.unwrap().len(), 3);
         second("error('broken')");
         refresh().await;
         assert_eq!(db.feed(id).await.unwrap().last_error, None);
@@ -1336,6 +1344,21 @@ mod subscriptions {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].title.as_deref(), Some("new"));
         assert_eq!(entries[0].id, key);
+        run(root, &["tag", "add", "combined", &entry], 0).await;
+        let into = db.tags().await.unwrap()[0].id.to_string();
+        run(root, &["tag", "merge", "1", &into], 0).await;
+        second("e.tags={'topic','daily'}; return e");
+        publish(5);
+        refresh().await;
+        assert_eq!(origins().await.unwrap(), ["manual", "transform:second"]);
+        assert_eq!(
+            run(root, &["entries"], 0).await[0]["tags"],
+            json!(["combined"])
+        );
+        run(root, &["tag", "delete", &into], 0).await;
+        publish(6);
+        refresh().await;
+        assert!(db.tags().await.unwrap().is_empty());
     }
 
     #[tokio::test]

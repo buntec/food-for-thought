@@ -207,7 +207,18 @@ does for the failed item. Both failed and skipped items stay as published until
 the publisher changes them. The retry deadline delays future fetches and
 does not trigger a backfill.
 
-E32 should use `tags(id,name)` and `entry_tags(entry_id,tag_id,origin)`.
-Manual assignments default to `manual`. Each plugin contributes as
-`transform:NAME`. Select distinct tags for display. Only plugin contributions
-are replaced on a publisher change.
+## Tag edits
+
+Each visible assignment has one or more origins in `entry_tags`. Count distinct
+entry IDs per tag. A publisher change replaces only `transform:NAME` origins.
+Adding a tag sets a manual origin even if already visible. Removing it clears
+all origins and records the pair in `removed_tags`. Check this table at commit,
+so even an in-flight fetch respects edits. A manual add clears the removal.
+
+Each plugin name for a tag maps to its current ID through `transform_tag_names`.
+Rename keeps the ID and maps both names to it. Merge redirects all source
+names and combines origins and removals on the destination. A manual addition
+wins over a removal, which wins over plugin contributions. Deletion leaves
+null destinations to ignore those plugin names globally. Explicitly creating
+or renaming a tag to a former name reclaims that name. Empty tags stay
+available until deleted. Deleting an entry cascades its assignments and removals.

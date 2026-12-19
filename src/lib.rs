@@ -125,3 +125,4 @@ pub mod plugins;
 mod scrape;
 pub mod server;
 pub mod storage;
+pub mod tags;

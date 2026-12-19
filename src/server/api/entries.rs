@@ -10,6 +10,7 @@ pub(super) struct EntryQuery {
     starred: Option<bool>,
     feed_id: Option<i64>,
     folder_id: Option<i64>,
+    tag_id: Option<i64>,
     before: Option<i64>,
     snapshot: Option<i64>,
     limit: Option<u16>,
@@ -27,6 +28,7 @@ pub(super) struct Entry {
     fetched_at: i64,
     read: bool,
     starred: bool,
+    tag_ids: Vec<i64>,
 }
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -42,6 +44,7 @@ fn scope(
     args: &mut Vec<i64>,
     feed: Option<i64>,
     folder: Option<i64>,
+    tag: Option<i64>,
     starred: Option<bool>,
 ) {
     if let Some(id) = feed {
@@ -50,6 +53,10 @@ fn scope(
     }
     if let Some(id) = folder {
         sql.push_str(" AND s.feed_id IN (SELECT id FROM feeds WHERE folder_id=?)");
+        args.push(id)
+    }
+    if let Some(id) = tag {
+        sql.push_str(" AND s.entry_id IN (SELECT entry_id FROM entry_tags WHERE tag_id=?)");
         args.push(id)
     }
     if let Some(flag) = starred {
@@ -66,7 +73,7 @@ fn page_sql(q: &EntryQuery, snapshot: i64, limit: u16) -> (String, Vec<i64>) {
     // Limit the state rows before looking up any article payloads.
     let mut sql = String::from(
         "SELECT e.id,e.feed_id,e.title,e.url,e.author,e.published_at,e.updated_at,e.fetched_at,
-                page.read_at IS NOT NULL,page.starred_at IS NOT NULL
+                page.read_at IS NOT NULL,page.starred_at IS NOT NULL, (SELECT json_group_array(DISTINCT tag_id) FROM entry_tags WHERE entry_id=e.id)
          FROM (SELECT s.entry_id,s.read_at,s.starred_at FROM entry_state s WHERE s.entry_id<=?",
     );
     let mut args = vec![q.before.map_or(snapshot, |b| snapshot.min(b - 1))];
@@ -77,7 +84,14 @@ fn page_sql(q: &EntryQuery, snapshot: i64, limit: u16) -> (String, Vec<i64>) {
             " AND s.read_at IS NOT NULL"
         })
     }
-    scope(&mut sql, &mut args, q.feed_id, q.folder_id, q.starred);
+    scope(
+        &mut sql,
+        &mut args,
+        q.feed_id,
+        q.folder_id,
+        q.tag_id,
+        q.starred,
+    );
     sql.push_str(
         " ORDER BY s.entry_id DESC LIMIT ?) page
                   CROSS JOIN entries e ON e.id=page.entry_id ORDER BY page.entry_id DESC",
@@ -171,7 +185,7 @@ pub(super) async fn lookup(Extension(db): Db, Json(input): Json<EntryLookup>) ->
         db.read(move |db| {
             db.prepare(
                 "SELECT e.id,e.feed_id,e.title,e.url,e.author,e.published_at,e.updated_at,e.fetched_at,
-                        s.read_at IS NOT NULL,s.starred_at IS NOT NULL
+                        s.read_at IS NOT NULL,s.starred_at IS NOT NULL, (SELECT json_group_array(DISTINCT tag_id) FROM entry_tags WHERE entry_id=e.id)
                  FROM entries e JOIN entry_state s ON s.entry_id=e.id
                  WHERE e.id IN (SELECT value FROM json_each(?)) ORDER BY e.id DESC",
             )?
@@ -186,6 +200,8 @@ pub(super) async fn lookup(Extension(db): Db, Json(input): Json<EntryLookup>) ->
 #[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
 #[serde(deny_unknown_fields)]
 pub(super) struct MarkRead {
+    #[serde(default, deserialize_with = "scope_filter")]
+    tag_id: Option<i64>,
     snapshot: i64,
     #[serde(default, deserialize_with = "scope_filter")]
     feed_id: Option<i64>,
@@ -220,6 +236,7 @@ pub(super) async fn mark_read(
         &mut args,
         input.feed_id,
         input.folder_id,
+        input.tag_id,
         input.starred,
     );
     let updated = db
@@ -314,5 +331,6 @@ pub(super) fn entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
         fetched_at: r.get(7)?,
         read: r.get(8)?,
         starred: r.get(9)?,
+        tag_ids: serde_json::from_str(&r.get::<_, String>(10)?).expect("SQLite integer array"),
     })
 }

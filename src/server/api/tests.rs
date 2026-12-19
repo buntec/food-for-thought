@@ -21,6 +21,8 @@ fn bindings() -> String {
         FolderId,
         RefreshResult,
         RefreshQuery,
+        Tag,
+        TagChange,
         EntryQuery,
         Entry,
         EntryPage,
@@ -783,4 +785,65 @@ async fn article_detail_sanitizes_only_on_read() {
         request(&app, "GET", "entries/1", Value::Null, 404).await["code"],
         "not_found"
     );
+}
+
+#[tokio::test]
+async fn tag_edits_counts_and_scoped_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Storage::open(dir.path()).await.unwrap();
+    let app = app(&db);
+    let feed = db
+        .add_feed(FeedConfig::builtin("https://a/".into()), None)
+        .await
+        .unwrap();
+    for title in ["one", "two", "three"] {
+        ingest(&db, feed, title).await
+    }
+    for (change, status) in [
+        (json!({"action":"add","name":"blank","ids":[1,99]}), 404),
+        (json!({"action":"add","name":" news ","ids":[1,2,1]}), 204),
+        (json!({"action":"add","name":"local","ids":[1]}), 204),
+        (json!({"action":"rename","id":1,"name":"local"}), 409),
+        (json!({"action":"rename","id":1,"name":"daily"}), 204),
+        (json!({"action":"merge","id":2,"into":1}), 204),
+    ] {
+        request(&app, "PATCH", "tags", change, status).await;
+    }
+    assert_eq!(
+        read(&app, "tags").await,
+        json!([{"id":1,"name":"daily","count":2}])
+    );
+    assert_eq!(
+        read(&app, "entries/1").await["entry"]["tag_ids"],
+        json!([1])
+    );
+    let page = read(&app, "entries?tag_id=1&limit=1").await;
+    assert_eq!(page["next_before"], 2);
+    let updated = request(
+        &app,
+        "POST",
+        "entries/mark-read",
+        json!({"tag_id":1,"snapshot":3}),
+        200,
+    )
+    .await;
+    assert_eq!(updated["updated"], 2);
+    request(
+        &app,
+        "PATCH",
+        "tags",
+        json!({"action":"remove","name":"daily","ids":[1,2]}),
+        204,
+    )
+    .await;
+    assert_eq!(read(&app, "entries?tag_id=1").await["entries"], json!([]));
+    request(
+        &app,
+        "PATCH",
+        "tags",
+        json!({"action":"delete","id":1}),
+        204,
+    )
+    .await;
+    assert_eq!(read(&app, "tags").await, json!([]));
 }

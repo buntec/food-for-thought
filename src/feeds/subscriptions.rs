@@ -27,6 +27,7 @@ pub struct EntrySummary {
     pub date: i64,
     pub read: bool,
     pub starred: bool,
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -144,16 +145,26 @@ impl Storage {
     }
 
     pub async fn recent_entries(&self, limit: u32) -> Result<Vec<EntrySummary>, StorageError> {
+        self.entries_by_tag(limit, None).await
+    }
+
+    pub async fn entries_by_tag(
+        &self,
+        limit: u32,
+        tag: Option<i64>,
+    ) -> Result<Vec<EntrySummary>, StorageError> {
         self.read(move |db| {
             db.prepare(
                 "SELECT e.id,e.feed_id,e.title,e.url,
             coalesce(e.published_at,e.updated_at,e.fetched_at) AS date,
             s.read_at IS NOT NULL,s.starred_at IS NOT NULL,
-            coalesce(f.custom_title,f.title),f.url,datetime(coalesce(e.published_at,e.updated_at,e.fetched_at),'unixepoch')
+            coalesce(f.custom_title,f.title),f.url,datetime(coalesce(e.published_at,e.updated_at,e.fetched_at),'unixepoch'),
+            (SELECT json_group_array(DISTINCT t.name ORDER BY t.name)
+             FROM entry_tags et JOIN tags t ON t.id=et.tag_id WHERE et.entry_id=e.id)
             FROM entries e JOIN entry_state s ON s.entry_id=e.id JOIN feeds f ON f.id=e.feed_id
-            ORDER BY date DESC,e.id DESC LIMIT ?",
+            WHERE ?1 IS NULL OR e.id IN (SELECT entry_id FROM entry_tags WHERE tag_id=?1) ORDER BY date DESC,e.id DESC LIMIT ?2",
             )?
-            .query_map([limit], |row| {
+            .query_map((tag, limit), |row| {
                 Ok(EntrySummary {
                     id: row.get(0)?,
                     feed_id: row.get(1)?,
@@ -165,6 +176,8 @@ impl Storage {
                     feed_title: row.get(7)?,
                     feed_url: row.get(8)?,
                     date_utc: row.get(9)?,
+                    tags: serde_json::from_str(&row.get::<_, String>(10)?)
+                        .expect("SQLite text array"),
                 })
             })?
             .collect()

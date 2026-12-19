@@ -48,6 +48,7 @@ async function open(page: Page, feeds: Feed[], handlers: Record<string, Handler>
     switch (key) {
       case 'GET health': return route.fulfill({ json: {} })
       case 'GET feeds': return route.fulfill({ json: library.feeds })
+      case 'GET tags': return route.fulfill({ json: [] })
       case 'GET folders': return route.fulfill({ json: library.folders })
       case 'GET entries': {
         const id = Number(searchParams.get('feed_id'))

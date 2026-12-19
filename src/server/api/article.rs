@@ -25,17 +25,17 @@ pub(super) async fn detail(Extension(db): Db, Path(id): Path<i64>) -> Reply<Entr
         .read(move |db| {
             db.query_row(
                 "SELECT e.id,e.feed_id,e.title,e.url,e.author,e.published_at,e.updated_at,e.fetched_at,
-                        s.read_at IS NOT NULL,s.starred_at IS NOT NULL,e.content,f.site_url,f.url
+                        s.read_at IS NOT NULL,s.starred_at IS NOT NULL, (SELECT json_group_array(DISTINCT tag_id) FROM entry_tags WHERE entry_id=e.id),e.content,f.site_url,f.url
                  FROM entries e JOIN entry_state s ON s.entry_id=e.id
                  JOIN feeds f ON f.id=e.feed_id WHERE e.id=?",
                 [id],
                 |r| {
                     let entry = entries::entry(r)?;
-                    let site: Option<String> = r.get(11)?;
-                    let feed: String = r.get(12)?;
+                    let site: Option<String> = r.get(12)?;
+                    let feed: String = r.get(13)?;
                     let base = [entry.url.as_deref(), site.as_deref(), Some(&feed)]
                         .into_iter().flatten().find_map(|s| web_url(s, None));
-                    Ok((entry, r.get::<_, Option<String>>(10)?, base))
+                    Ok((entry, r.get::<_, Option<String>>(11)?, base))
                 },
             )
         })

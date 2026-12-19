@@ -5,11 +5,11 @@ import { connect, type Connection } from './events'
 import { entryPage, limited, RequestError, send, supersede, writes } from './reading'
 
 type List = InfiniteData<EntryPage>
-type Part = 'feeds' | 'lists' | 'article'
+type Part = 'feeds' | 'lists' | 'article' | 'tags'
 
 const parts: Record<Exclude<LibraryEvent['type'], 'fetch'>, Part[]> = {
-  reload: ['feeds', 'lists', 'article'],
-  entries: ['feeds', 'lists', 'article'],
+  reload: ['feeds', 'lists', 'article', 'tags'],
+  entries: ['feeds', 'lists', 'article', 'tags'],
   state: ['feeds', 'lists'],
   feeds: ['feeds'],
   refresh: ['feeds'],
@@ -168,6 +168,7 @@ function synchronizer(client: QueryClient, onExpired: () => void) {
         addresses = nextAddresses
       }
       await Promise.all([
+        batch.has('tags') && refresh('tags', signal),
         batch.has('lists') && refresh('arrivals', signal),
         batch.has('lists') && Promise.all(lists().map(query => refreshList(query, signal))),
         batch.has('article') && !article && refresh('entry', signal),
