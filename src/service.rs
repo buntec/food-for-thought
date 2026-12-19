@@ -15,6 +15,13 @@ pub enum Action {
     },
     /// Stop the service and remove its definition, keeping all data
     Remove,
+    /// Check the config and password, for tools with their own definition such as Home Manager
+    #[command(hide = true)]
+    Check,
+    /// Create the private log, or fail if it isn't safe to write to. Run before loading an agent
+    #[cfg(target_os = "macos")]
+    #[command(hide = true)]
+    PrepareLog,
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -183,6 +190,18 @@ fn prepare_log() -> io::Result<String> {
 }
 
 fn executable() -> io::Result<PathBuf> {
+    let exe = find_executable()?;
+    if exe.starts_with(fft_core::NIX_STORE) {
+        return Err(io::Error::other(
+            "this fft runs from the Nix store, so the service would keep this version after an \
+             upgrade, and break once Nix deletes it. With Home Manager, set \
+             programs.fft.service.enable. Otherwise add fft to a profile and run it from there",
+        ));
+    }
+    Ok(exe)
+}
+
+fn find_executable() -> io::Result<PathBuf> {
     let exe = std::env::current_exe()?;
     // Linux resolves links into versioned Homebrew Cellar directories.
     // Keep the caller's stable path only if it names this executable.
@@ -223,7 +242,8 @@ fn managed_service(path: &Path) -> io::Result<bool> {
     };
     if !metadata.is_file() || fs::read_to_string(path)?.lines().next() != Some(header) {
         return Err(io::Error::other(format!(
-            "unmanaged service at {}",
+            "{} wasn't created by fft service install. Change it where it comes from, \
+             for example with programs.fft.service in Home Manager",
             path.display()
         )));
     }
@@ -231,6 +251,13 @@ fn managed_service(path: &Path) -> io::Result<bool> {
 }
 
 pub fn manage(action: Action, paths: &fft_core::Paths) -> io::Result<()> {
+    match action {
+        // The caller has checked the config and password.
+        Action::Check => return Ok(()),
+        #[cfg(target_os = "macos")]
+        Action::PrepareLog => return prepare_log().map(drop),
+        Action::Install { .. } | Action::Remove => (),
+    }
     let path = location()?;
     let exists = managed_service(&path)?;
     let Action::Install { tailscale } = action else {

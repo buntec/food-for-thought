@@ -7,6 +7,7 @@ Every food-for-thought epic holds a copy of this file. Epic E26 commits it to th
 - Single user, running locally or self-hosted. No accounts and no per-user tables.
 - Rust backend; React/Vite frontend in TypeScript, fully embedded in the binary.
 - [Release archives](releases.md) contain one native executable and notices. Test the extracted binary on each supported platform before preparing a draft. Publishing is manual.
+- The [Nix flake](nix.md) builds the same sources, with the bundled SQLite and AWS-LC and hashes from the lock files. Its Home Manager module keeps its service in line with `src/service.rs`, under the same name, so that only one of the two can be installed.
 - [Background services](deployment.md) run the installed executable as the current user with explicit paths. Docker packages the tested Linux archive as UID 65532. Host Tailscale Serve forwards to the published loopback port with password authentication, independent of native identity-based access.
 
 ## Frontend

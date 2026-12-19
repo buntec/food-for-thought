@@ -7,6 +7,9 @@ use serde::{Deserialize, Deserializer};
 use thiserror::Error;
 use tracing::level_filters::LevelFilter;
 
+/// Read-only. Its files change only through the Nix configuration that puts them there.
+pub const NIX_STORE: &str = "/nix/store";
+
 #[derive(Debug, Error)]
 pub enum ConfigError {
     #[error("listener {address}: {reason}")]

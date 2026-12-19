@@ -1,6 +1,7 @@
 # Running fft in the background
 
 Choose one server per library. Stop any foreground server before starting another.
+With Home Manager, use [its module](nix.md#the-service) instead of the native service below.
 Read the [backup and upgrade policy](releases.md) before upgrading.
 
 ## Native service

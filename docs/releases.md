@@ -90,6 +90,7 @@ Before 23 March move both Linux jobs to native Ubuntu 24.04 runners with
    the schema and supported plugin versions. Run `just ci`.
 2. Run **Release** manually on the candidate commit for a dry run. Changes to
    the release workflow or packaging scripts also run it on pull requests.
+   Run **Nix** too. `nix flake update` gets newer versions of Nixpkgs and Home Manager for it.
    Check the four binary archives, two Docker archives, generated formula and SHA256SUMS in the workflow artifacts.
 3. A new tag matching the package version (for example `v0.1.0`) triggers
    the same checks and prepares a GitHub draft. Review the notes, commit,

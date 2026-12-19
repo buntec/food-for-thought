@@ -70,12 +70,25 @@ fn creation_error(path: &Path, error: io::Error, hint: &str) -> CliError {
     }
 }
 
+/// Home Manager and similar tools link files from the Nix store.
+fn in_nix_store(path: &Path) -> bool {
+    path.canonicalize()
+        .is_ok_and(|path| path.starts_with(fft_core::NIX_STORE))
+}
+
 const TYPES: &str = include_str!("plugin/fft.d.luau");
 
 /// Update the definitions, which belong to fft, and add VS Code settings
 /// unless there are some. Neither counts as a plugin. Replace the directory
 /// entry, so that a linked definitions file leaves its target alone.
 fn write_types(dir: &Path) -> Result<PathBuf> {
+    if in_nix_store(dir) {
+        return Err(file_error(
+            dir,
+            "is in the read-only Nix store. Add plugins in the Nix configuration that links it \
+             here, or let that link single files instead of the directory",
+        ));
+    }
     fs::create_dir_all(dir).map_err(|e| file_error(dir, e))?;
     let path = dir.join("fft.d.luau");
     if fs::read(&path).ok().as_deref() != Some(TYPES.as_bytes()) {
@@ -126,7 +139,12 @@ impl Command {
                 fs::File::create_new(&path)
                     .and_then(|mut f| f.write_all(template.replace("NAME", &name).as_bytes()))
                     .map_err(|e| {
-                        creation_error(&path, e, "Choose another name or edit the existing plugin")
+                        let hint = if in_nix_store(&path) {
+                            "Choose another name, or change the plugin in your Nix configuration"
+                        } else {
+                            "Choose another name or edit the existing plugin"
+                        };
+                        creation_error(&path, e, hint)
                     })?;
                 if json {
                     writeln!(

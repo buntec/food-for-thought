@@ -110,7 +110,10 @@ fn run(cli: Cli) -> Result<(), CliError> {
     };
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if let Command::Service(action) = cli.command {
-        if matches!(action, service::Action::Install { .. }) {
+        if matches!(
+            action,
+            service::Action::Install { .. } | service::Action::Check
+        ) {
             for listener in Config::load(&paths.config_file())?.listeners {
                 listener.check_password(&paths.data_dir)?;
             }
