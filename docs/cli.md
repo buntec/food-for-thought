@@ -138,7 +138,8 @@ A failing transform stops the test at the first error.
 
 `--save` creates a new JSON Lines file with each requested URL and either
 the final URL and decoded body or the HTTP service error. Only your user can
-read the file, as it can contain tokens in URLs and private pages. Check it before sharing. `--replay` makes no network requests.
+read the file, as it can contain tokens in URLs and private pages. Check it
+before sharing. `--replay` makes no network requests.
 Use the same URLs in the same order and consume every record. Missing,
 mismatched, malformed and unused records fail the command, even when the
 plugin catches an HTTP call error. Diagnostics include the recording path
