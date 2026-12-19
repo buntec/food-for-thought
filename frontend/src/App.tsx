@@ -717,8 +717,11 @@ export function App({ mode, cycle, onExpired }: { mode: Mode, cycle: () => void,
             icon={<Icon icon={TagIcon} />} style={{ flexShrink: 0 }} isDisabled={!entries.length}
             onClick={() => edit({ entries })} />
           {q ? <Button size="sm" variant="secondary" label={byDate ? 'Sort by relevance' : 'Sort by date'}
-            icon={isAlone ? undefined : <Icon icon="arrowsUpDown" />} style={{ flexShrink: 0 }}
-            onClick={() => leave(searchUrl(q, !byDate))} /> : <Button size="sm" variant="secondary" label="Mark all read"
+            icon={isAlone ? undefined : <Icon icon="arrowsUpDown" />}
+            onClick={() => leave(searchUrl(q, !byDate))}>
+            {/* Shorter on phones, and may end in an ellipsis, as the heading needs some space too. */}
+            {isAlone ? byDate ? 'By relevance' : 'By date' : undefined}
+          </Button> : <Button size="sm" variant="secondary" label="Mark all read"
             icon={isAlone ? undefined : <Icon icon="checkDouble" />} isDisabled={!canMarkAll} onClick={markAll}
             style={{ flexShrink: 0 }} />}
         </HStack>

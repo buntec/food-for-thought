@@ -47,6 +47,7 @@ const screens: Record<string, { hash?: string, library?: Parameters<typeof serve
     await expect(page.getByRole('dialog')).toBeVisible()
   } },
   'search results': { hash: 'library/all/best/Story' },
+  'search results of a folder by date': { hash: 'folder-1/all/date/Story', open: page => expect(button(page, 'Sort by relevance')).toBeVisible() },
   'an article': { hash: 'library/unread/119', open: page => expect(page.getByText('The end')).toBeAttached() },
   'a missing article': { hash: 'library/unread/999', async open(page) {
     await page.route('**/entries/999', route => route.fulfill({ status: 404 }))
@@ -163,6 +164,13 @@ for (const [name, { hash = 'library/unread', library, ignored, open }] of Object
     await open?.(page)
     await settle(page)
     expect(await overflow(page)).toEqual([])
+    // The heading's row fits, and the buttons beside it leave it some space.
+    const { width } = page.viewportSize()!
+    expect(await title(page).first().evaluate(node => node.getBoundingClientRect().width)).toBeGreaterThanOrEqual(20)
+    for (const control of await page.getByRole('main').getByRole('button').all()) {
+      const box = await control.boundingBox()
+      if (box && await control.isVisible()) expect(box.x + box.width, await control.innerText()).toBeLessThanOrEqual(width)
+    }
   })
 }
 
