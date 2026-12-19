@@ -223,34 +223,62 @@ pub(crate) fn create_private_dir(dir: &Path) -> io::Result<()> {
     builder.create(dir)
 }
 
-/// SQLite would apply the umask, and gives its other files the mode of the database.
+/// Give only the owner access, or fail. SQLite would apply the umask, and gives its
+/// other files the mode of the database.
 #[cfg(unix)]
 fn restrict_database(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    File::options()
+    use std::os::unix::fs::OpenOptionsExt;
+    let created = File::options()
         .write(true)
-        .create(true)
-        .truncate(false)
+        .create_new(true)
         .mode(0o600)
-        .open(path)?;
-    // Older versions created them with the umask.
+        .open(path);
+    if let Err(error) = created
+        && error.kind() != io::ErrorKind::AlreadyExists
+    {
+        return Err(error);
+    }
     for suffix in ["", "-wal", "-shm"] {
         let mut file = path.as_os_str().to_owned();
         file.push(suffix);
-        let result = fs::metadata(&file).and_then(|found| {
-            let mode = found.permissions().mode();
-            if mode & 0o077 == 0 {
-                return Ok(());
-            }
-            fs::set_permissions(&file, fs::Permissions::from_mode(mode & 0o700))
-        });
-        if let Err(error) = result
-            && error.kind() != io::ErrorKind::NotFound
-        {
-            tracing::warn!(path = %Path::new(&file).display(), %error, "cannot restrict permissions");
-        }
+        let file = Path::new(&file);
+        restrict(file).map_err(|error| {
+            let hint = "Other users could read your library. Make sure that it's a regular file \
+                        that you own";
+            let message = format!(
+                "cannot restrict access to {}: {error}. {hint}",
+                file.display()
+            );
+            io::Error::new(error.kind(), message)
+        })?;
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn restrict(file: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let check = |found: &fs::Metadata| {
+        if !found.is_file() {
+            return Err(io::Error::other("not a regular file"));
+        }
+        Ok(found.permissions().mode())
+    };
+    let found = match fs::symlink_metadata(file) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        found => found?,
+    };
+    // Closing a database file drops all locks that this process has on it. So only
+    // open those that older versions left readable.
+    if check(&found)? & 0o077 == 0 {
+        return Ok(());
+    }
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(file)?;
+    let mode = check(&file.metadata()?)?;
+    file.set_permissions(fs::Permissions::from_mode(mode & 0o700))
 }
 
 #[cfg(not(unix))]

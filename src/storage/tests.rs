@@ -853,3 +853,48 @@ fn other_users_cannot_read_the_library_or_its_backups() {
     // The user may share the directory on purpose.
     assert_eq!(mode(""), 0o755);
 }
+
+#[cfg(unix)]
+#[test]
+fn database_files_that_cannot_be_restricted_are_refused() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = tempdir().unwrap();
+    let data = dir.path().join("data");
+    drop(Storage::initialize(&data, &["CREATE TABLE items(value)"]).unwrap());
+    let open = || {
+        let error = Storage::initialize(&data, &["CREATE TABLE items(value)"]);
+        error.err().map(|error| error.to_string())
+    };
+    let set_mode = |path: &Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let target = dir.path().join("target");
+    fs::write(&target, "other").unwrap();
+    set_mode(&target, 0o644);
+    for name in ["fft.sqlite3-wal", "fft.sqlite3-shm"] {
+        let file = data.join(name);
+        symlink(&target, &file).unwrap();
+        let error = open().unwrap();
+        assert!(
+            error.contains(name) && error.contains("regular file"),
+            "{error}"
+        );
+        assert_eq!(mode(&target), 0o644);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "other");
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        assert!(open().unwrap().contains(name));
+        fs::remove_dir(&file).unwrap();
+    }
+    // Others can read it, but its owner can't even open it to change that.
+    // SAFETY: a plain system call without arguments.
+    if unsafe { libc::geteuid() } != 0 {
+        let database = data.join("fft.sqlite3");
+        set_mode(&database, 0o044);
+        assert!(open().unwrap().contains("cannot restrict access"));
+        set_mode(&database, 0o644);
+    }
+    assert_eq!(open(), None);
+    assert_eq!(mode(&data.join("fft.sqlite3")), 0o600);
+}
