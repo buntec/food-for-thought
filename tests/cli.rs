@@ -849,7 +849,10 @@ mod serve {
         let tmp = tempfile::tempdir().unwrap();
         let (mut child, mut logs, addr) = start(tmp.path()).await;
         let mut stalled = TcpStream::connect(addr).await.unwrap();
-        stalled.write_all(b"GET / HTTP/1.1\r\nHost:").await.unwrap();
+        let head = format!(
+            "POST /api/opml HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\nContent-Length: 9\r\n\r\n"
+        );
+        stalled.write_all(head.as_bytes()).await.unwrap();
         // Complete another round trip while the first request is still incomplete.
         health(addr).await;
         signal(&child, "-TERM").await;

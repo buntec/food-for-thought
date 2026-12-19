@@ -533,3 +533,69 @@ auth="password"
         204
     );
 }
+
+#[tokio::test]
+async fn gives_up_on_slow_connections_but_not_on_live_updates() {
+    use std::time::{Duration, Instant};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpStream,
+        time::timeout,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    password(&dir, "example password");
+    fs::write(
+        dir.path().join("config.toml"),
+        "[[listeners]]\nbind='127.0.0.1:0'\nauth='local'\n[[listeners]]\nbind='127.0.0.1:0'\nauth='password'",
+    )
+    .unwrap();
+    let mut server = Server(
+        fft(&dir)
+            .arg("serve")
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut logs = BufReader::new(server.0.stderr.take().unwrap()).lines();
+    let [local, protected]: [String; 2] = std::array::from_fn(|_| {
+        let event: serde_json::Value =
+            serde_json::from_str(&logs.next().unwrap().unwrap()).unwrap();
+        event["fields"]["address"].as_str().unwrap().to_owned()
+    });
+    let client = Client::builder().no_proxy().build().unwrap();
+    let mut events = client
+        .get(format!("http://{local}/api/events"))
+        .header(header::ACCEPT, "text/event-stream")
+        .send()
+        .await
+        .unwrap();
+    assert!(events.chunk().await.unwrap().is_some());
+
+    let login = format!(
+        "POST /api/login HTTP/1.1\r\nHost: {protected}\r\nOrigin: http://{protected}\r\nContent-Length: 16\r\n\r\nexam"
+    );
+    let started = Instant::now();
+    let closed = async |sent: &str| {
+        let mut stream = TcpStream::connect(&protected).await.unwrap();
+        stream.write_all(sent.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        timeout(Duration::from_secs(25), stream.read_to_string(&mut answer))
+            .await
+            .expect("still open")
+            .unwrap();
+        assert!(started.elapsed() > Duration::from_secs(9), "{answer}");
+        answer
+    };
+    let (silent, partial, login) = tokio::join!(
+        closed(""),
+        closed("GET / HTTP/1.1\r\nHost:"),
+        closed(&login)
+    );
+    assert!(!silent.contains("200 OK") && !partial.contains("200 OK"));
+    assert!(login.starts_with("HTTP/1.1 408"), "{login}");
+    // The stream's first ping comes after 15 seconds.
+    let ping = timeout(Duration::from_secs(25), events.chunk()).await;
+    let ping = ping.unwrap().unwrap().expect("live updates ended");
+    assert!(ping.starts_with(b"event: ping"), "{ping:?}");
+}

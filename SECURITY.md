@@ -17,7 +17,7 @@ everyone else on the network are not.
 | Feeds, pages and OPML files made to exhaust memory or time | Limits on size, nesting, nodes and entries, with deadlines. External and nested XML entities are never expanded. See [limits](docs/ingestion.md#limits-on-hostile-feeds-task-222) |
 | Sites that send fft to your router or other local services | fft [refuses private addresses](docs/configuration.md#feeds-on-your-own-network) at every redirect, checked when connecting. Only a feed's own host, a plugin's declared hosts and those you list may be local |
 | Other websites using your open reader | Every request needs the right Host, and an Origin unless it only reads. Requests from other sites are refused, which also covers DNS rebinding. Session cookies are `HttpOnly` and `SameSite=Strict` |
-| Others on your network | fft listens on localhost. Any other address requires a password, stored as a salted Argon2id hash, with limited attempts |
+| Others on your network | fft listens on localhost. Any other address requires a password, stored as a salted Argon2id hash, with limited attempts. Slow and idle connections are closed, and their [number is limited](docs/configuration.md#connection-limits) |
 | Others on your tailnet | Only the machine's owner and logins you allow. Tailscale sets the identity, on a local port of its own. Traffic from Tailscale Funnel is refused |
 | Plugins | Each run is a separate process with limited memory and time, without access to files, programs or the network. fft makes its requests, only to the hosts it declares |
 | Other users reading your library | Database, backups and plugin recordings are readable only by you. fft's own log messages leave out feed addresses, cookies, passwords and the text of plugin errors |
@@ -43,7 +43,7 @@ everyone else on the network are not.
 - Browsers send cookies to every port of a host. Another web server on the same host name could receive the session cookie.
 - Somebody who keeps trying wrong passwords can lock out sign-in for that listener. Other listeners and open sessions keep working.
 - There is no sign-out yet. Sessions end after 12 hours, when fft restarts or with `fft set-password`.
-- Slow or idle connections aren't limited, so somebody who can reach the port can use up fft's connections without a password.
+- Somebody with several network addresses can still use up a listener's connections and keep others out of it. Other listeners keep working.
 - The app's own files load without a password. They contain no data.
 
 **From feeds**

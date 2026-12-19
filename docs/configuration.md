@@ -53,6 +53,26 @@ the listener address and reason for policy rejections.
 
 `local` and `proxy` listeners refuse requests from Tailscale Funnel.
 
+### Connection limits
+
+These apply to every listener and can't be changed:
+
+| Limit | Value |
+| --- | --- |
+| Time for complete request headers, and for staying open between requests | 10 seconds |
+| Time for the password when signing in | 10 seconds |
+| Time without any progress in an upload or a response | 30 seconds |
+| Open connections of a listener. More wait until one closes | 128 |
+| Open connections from one address, or one /64 network with IPv6. More are closed | 64 |
+
+Uploads and downloads may take as long as they need while data keeps moving, and live updates stay open. The limit for one
+address doesn't apply to connections from this machine, such as those of `tailscale serve` or a reverse proxy here. All
+clients of a proxy on another machine, or behind the same router, count as one address. Set limits for each client in the
+proxy if it's open to people you don't trust.
+
+fft logs a warning, at most once a minute, when a listener reaches one of the last two limits. If that happens in normal use
+with a proxy, check that it closes connections that it no longer needs.
+
 ## Feeds on your own network
 
 A site can try to send fft to your router or another service that trusts your network, with a redirect or a link. So fft

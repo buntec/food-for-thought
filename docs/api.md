@@ -283,7 +283,8 @@ An idle stream carries a named `ping` event every 15 seconds. It does not reach
 `onmessage`. Replace the stream after about 40 seconds without any event, since
 a connection lost to sleep or a network change may never report an error.
 
-The usual listener rules apply. Password streams recheck the session before
+The usual listener rules and [connection limits](configuration.md#connection-limits) apply. The pings keep
+an idle stream open. Password streams recheck the session before
 sending updates and every second while idle. Disable response buffering on
 any reverse proxy.
 

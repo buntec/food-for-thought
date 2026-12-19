@@ -19,7 +19,7 @@ use tokio::{
     time::{Instant, sleep, timeout},
 };
 
-use super::{Listener, access::Policy, api::Code};
+use super::{Listener, access::Policy, api::Code, connections};
 use crate::{
     qr,
     tailscale::{Guard, Machine, Problem, Running, Saved, Tailscale, consent_link, end_leftover},
@@ -451,16 +451,14 @@ impl Access {
         // Requests had to wait until here, as the owner may have changed while
         // Tailscale waited for HTTPS. Closing also ends live updates, which would
         // keep connections open.
-        let (close, mut closed) = watch::channel(());
-        let service =
-            app(policy, closed.clone()).into_make_service_with_connect_info::<SocketAddr>();
-        let mut server = tokio::spawn(async move {
-            axum::serve(listener, service)
-                .with_graceful_shutdown(async move {
-                    let _ = closed.changed().await;
-                })
-                .await
-        });
+        let (close, closed) = watch::channel(());
+        let app = app(policy, closed.clone());
+        let mut server = tokio::spawn(connections::serve(
+            listener,
+            app,
+            closed,
+            connections::LIMITS,
+        ));
         let end = tokio::select! {
             biased;
             () = self.ended(stop) => End::Wanted,
