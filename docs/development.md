@@ -83,6 +83,23 @@ the text of a plugin's error, which can hold secrets. Log the feed's ID, and the
 [SECURITY.md](../SECURITY.md) lists what fft protects against and the risks it accepts. Update it with any change to them.
 Explain ignored advisories in `deny.toml`. Cover new routes in `tests/access.rs`, which reads their paths from the source.
 
+## Nix
+
+`flake.nix` and `nix/` have the [package and Home Manager module](nix.md). Hashes come from `Cargo.lock` and
+`package-lock.json`, so nothing needs a change when you update dependencies. New directories that the build needs must be
+added to the `fileset` in `nix/package.nix`.
+
+| Command | What it does |
+| --- | --- |
+| `nix flake check -L` | Builds the package and example setups, also some that must fail. On Linux with KVM it also runs the service in a NixOS VM |
+| `bash scripts/test-home-manager.sh` | Tests the service with launchd on a Mac, in a throwaway home directory |
+| `nix fmt` | Formats the Nix files |
+| `nix flake update` | Updates Nixpkgs and Home Manager |
+
+These run in the **Nix** workflow weekly, for release tags, and for changes to the Nix files, dependencies, `build.rs` or
+`src/service.rs`. Start it by hand for other changes that may matter. If you change the service in `src/service.rs`, change
+`nix/home-manager.nix` too.
+
 ## More
 
 - [Architecture](architecture.md) and the decisions behind it

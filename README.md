@@ -33,6 +33,8 @@ just install
 
 This builds the frontend and installs `fft` into Cargo's bin directory. The binary needs nothing else to run.
 
+With [Nix](docs/nix.md), `nix run github:buntec/food-for-thought -- serve` does it all. There is also a Home Manager module.
+
 ## Quick start
 
 ```sh
@@ -56,6 +58,7 @@ The server only accepts connections from your own computer unless you
 | [Plugin API](docs/plugin-api.md) | Reference with limits, sandbox and versioning |
 | [Example plugins](examples/README.md) | Scrapers, a JSON API and transforms |
 | [Configuration and access](docs/configuration.md) | Settings, directories, listeners and passwords |
+| [Nix](docs/nix.md) | The flake, and a declarative setup with Home Manager |
 | [Storage](docs/storage.md) | The database, automatic backups and migrations |
 | [Reader API](docs/api.md) | The HTTP API and live updates |
 | [Architecture](docs/architecture.md) | How fft is built, and why |

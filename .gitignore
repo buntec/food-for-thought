@@ -3,3 +3,5 @@
 /frontend/dist/
 /.dev/
 /frontend/test-results/
+/result
+/result-*

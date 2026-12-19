@@ -1,0 +1,71 @@
+name: Nix
+# Builds everything from source without a cache, which is slow. So apart from CI, and only for
+# changes that are likely to break it. The weekly run finds the rest.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths: &paths
+      - flake.nix
+      - flake.lock
+      - nix/**
+      - Cargo.toml
+      - Cargo.lock
+      - build.rs
+      - frontend/package.json
+      - frontend/package-lock.json
+      - src/service.rs
+      - scripts/test-home-manager.sh
+      - .github/workflows/nix.yml
+  pull_request:
+    paths: *paths
+  schedule:
+    - cron: "41 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            system: x86_64-linux
+          - runner: ubuntu-24.04-arm
+            system: aarch64-linux
+          - runner: macos-15-intel
+            system: x86_64-darwin
+          - runner: macos-15
+            system: aarch64-darwin
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v32
+      - name: Build and check
+        if: matrix.system != 'aarch64-linux'
+        run: nix flake check -L
+      # GitHub's ARM runners have no KVM for the VM test.
+      - name: Build and check without the VM test
+        if: matrix.system == 'aarch64-linux'
+        run: |
+          nix flake check --no-build
+          nix eval --json .#checks.${{ matrix.system }} --apply builtins.attrNames |
+            jq -r '.[] | select(. != "vm") | ".#checks.${{ matrix.system }}.\(.)"' |
+            xargs nix build -L --no-link
+      - name: Check the version
+        run: |
+          version=$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)
+          test "$(nix run . -- --version)" = "fft $version ($(git rev-parse HEAD))"
+      - name: Test the module with launchd
+        if: runner.os == 'macOS'
+        run: bash scripts/test-home-manager.sh

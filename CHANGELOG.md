@@ -5,6 +5,7 @@ See the [release and upgrade policy](docs/releases.md). There are no published v
 ## Unreleased
 
 - [Run in Docker or as a per-user launchd or systemd service](docs/deployment.md).
+- [Install with Nix](docs/nix.md), and set up fft declaratively with a Home Manager module.
 - Read RSS, Atom and JSON feeds in a browser on desktop or phone. Search articles,
   organize subscriptions in folders, tag articles and import or export OPML.
 - Subscribe to sites with CSS selectors or Luau plugins. Plugin API 1 supports
