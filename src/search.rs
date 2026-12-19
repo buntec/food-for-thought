@@ -1,5 +1,5 @@
 //! FTS5 indexing and ranked pages shared by the reader and CLI.
-use crate::fragment::{fragment, hidden};
+use crate::fragment::{discard_html, discard_math, fragment, hidden};
 use ego_tree::iter::Edge;
 use rusqlite::{Connection, Result, functions::FunctionFlags, params_from_iter, types::Value};
 use serde::Serialize;
@@ -24,10 +24,10 @@ fn plain(html: &str) -> String {
         if let Some(el) = n.value().as_element() {
             if open
                 && (hidden(el)
-                    || matches!(
-                        el.name(),
-                        "script" | "style" | "template" | "noscript" | "iframe" | "svg" | "head"
-                    ))
+                    || discard_html(el.name())
+                    || matches!(el.name(), "iframe" | "svg" | "head")
+                    || (&*el.name.ns == "http://www.w3.org/1998/Math/MathML"
+                        && discard_math(el.name())))
             {
                 skip = Some(n.id());
             } else if !matches!(
@@ -259,5 +259,19 @@ impl Search {
                 })
             })?
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exclude_controls_and_alternate_math_encodings() {
+        let html = "<p>Article</p><button>Subscribe</button><textarea><b>draft</b></textarea>
+            <select><option>Choice</option></select><canvas>Fallback</canvas>
+            <math><mi>area</mi><annotation encoding='application/x-tex'>alternate</annotation>
+            <mphantom><mi>invisible</mi></mphantom></math>";
+        assert_eq!(plain(html), "Article area");
     }
 }

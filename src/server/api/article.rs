@@ -5,7 +5,7 @@ use reqwest::Url;
 use scraper::{ElementRef, Node, node::Element};
 use tokio::sync::Semaphore;
 
-use crate::fragment::{fragment, hidden, styles};
+use crate::fragment::{discard_html, discard_math, fragment, hidden, styles};
 
 const MAX_URL_BYTES: usize = 16 * 1024;
 static JOBS: Semaphore = Semaphore::const_new(2);
@@ -233,19 +233,7 @@ fn sanitize(html: &str, base: Option<&Url>) -> String {
         if let Some(root) = math {
             if !open && node.id() == root {
                 math = None;
-            } else if open
-                && matches!(
-                    name,
-                    "script"
-                        | "style"
-                        | "template"
-                        | "noscript"
-                        | "annotation"
-                        | "annotation-xml"
-                        | "mphantom"
-                        | "svg"
-                )
-            {
+            } else if open && discard_math(name) {
                 skip = Some(node.id());
             }
             continue;
@@ -273,8 +261,7 @@ fn sanitize(html: &str, base: Option<&Url>) -> String {
                 }
                 continue;
             }
-            "script" | "style" | "template" | "noscript" | "object" | "button" | "textarea"
-            | "select" | "canvas" | "datalist" => {
+            _ if discard_html(name) => {
                 skip = Some(node.id());
                 continue;
             }
