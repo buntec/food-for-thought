@@ -22,6 +22,7 @@ export const shortcuts = [
   { action: 'tags', group: 'Entry', label: 'Edit tags', keys: ['t'] },
   { action: 'star', group: 'Entry', label: 'Star or unstar', keys: ['s'] },
   { action: 'original', group: 'Entry', label: 'Open original in a new tab', keys: ['v'] },
+  { action: 'search', group: 'Lists', label: 'Search entries', keys: ['/'] },
   { action: 'markAll', group: 'Lists', label: 'Mark all read', keys: ['shift+a'] },
   { action: 'refresh', group: 'Lists', label: 'Refresh feeds in this list', keys: ['r'] },
   { action: 'showNew', group: 'Lists', label: 'Show new entries', keys: ['.'] },

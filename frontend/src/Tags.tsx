@@ -49,9 +49,9 @@ export function Tags({ editing, tags, close, inform }: {
       if (change.action === 'delete' || change.action === 'merge') {
         // Remove the last tag's opener before restoring focus, even on a slow connection.
         client.setQueryData<Tag[]>(['tags'], old => old?.filter(t => t.id !== change.id))
-        const { scope, filter } = parse(location.hash)
+        const { scope, filter, suffix } = parse(location.hash)
         if (scope === 'tag-' + change.id) {
-          go((change.action === 'merge' ? '#tag-' + change.into : '#library') + '/' + filter)
+          go((change.action === 'merge' ? '#tag-' + change.into : '#library') + '/' + filter + suffix)
         }
       }
       syncLibrary(client, ['lists', 'article', 'tags'])

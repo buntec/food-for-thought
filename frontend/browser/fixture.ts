@@ -49,7 +49,8 @@ export async function serve(page: Page, { feeds: count = 12, entries: total = 12
             && (!params.has('tag_id') || entry.tag_ids.includes(Number(params.get('tag_id'))))
             && (!params.has('feed_id') || entry.feed_id === Number(params.get('feed_id')))
             && !(params.has('unread') && entry.read) && !(params.has('starred') && !entry.starred))
-          const page = found.slice(0, 50)
+          const page = found.slice(0, 50).map(entry => params.has('q')
+            ? { ...entry, excerpt: ['A ', 'Story', ' from the archive'] } : entry)
           return { entries: page, snapshot: total, next_before: found.length > 50 ? page.at(-1)!.id : null }
         }
         case 'entries/lookup': return entries.filter(entry => request.postDataJSON().ids.includes(entry.id))

@@ -77,6 +77,25 @@ pub enum Command {
         #[command(subcommand)]
         change: fft_core::tags::TagChange,
     },
+    /// Search titles, authors and article text, best matches first
+    Search {
+        query: String,
+        /// Sort by newest publication date
+        #[arg(long)]
+        date: bool,
+        #[arg(long)]
+        feed: Option<i64>,
+        #[arg(long)]
+        folder: Option<i64>,
+        #[arg(long)]
+        tag: Option<i64>,
+        #[arg(long)]
+        unread: bool,
+        #[arg(long)]
+        starred: bool,
+        #[arg(long, default_value_t = 20)]
+        limit: u16,
+    },
     /// Show the newest articles across all subscriptions
     Entries {
         #[arg(long, default_value_t = 20)]
@@ -246,6 +265,51 @@ impl Command {
                         .unwrap_or_default()
                 )
             }),
+            Self::Search {
+                query,
+                date,
+                feed,
+                folder,
+                tag,
+                unread,
+                starred,
+                limit,
+            } => {
+                let search = fft_core::search::Search {
+                    after: None,
+                    query,
+                    date,
+                    feed_id: feed,
+                    folder_id: folder,
+                    tag_id: tag,
+                    unread: unread.then_some(true),
+                    starred: starred.then_some(true),
+                };
+                let rows = db
+                    .read(move |db| search.page(db, i64::MAX, None, limit))
+                    .await?;
+                print_rows(json, &rows, |hit| {
+                    let excerpt = hit
+                        .excerpt
+                        .iter()
+                        .enumerate()
+                        .map(|(i, s)| {
+                            if i % 2 == 1 {
+                                format!("[{s}]")
+                            } else {
+                                s.clone()
+                            }
+                        })
+                        .collect::<String>();
+                    format!(
+                        "{}  {}  {}  {}",
+                        hit.id,
+                        hit.title.as_deref().unwrap_or("(untitled)"),
+                        excerpt,
+                        hit.url.as_deref().unwrap_or("")
+                    )
+                })
+            }
             Self::Tags => print_rows(json, &db.tags().await?, |t| {
                 format!("{}  {}  {}", t.id, t.count, t.name)
             }),

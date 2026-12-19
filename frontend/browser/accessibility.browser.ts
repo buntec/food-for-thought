@@ -24,6 +24,7 @@ const screens: Record<string, { hash?: string, library?: Parameters<typeof serve
     await button(page, 'Tags').click()
     await expect(page.getByRole('dialog')).toBeVisible()
   } },
+  'search results': { hash: 'library/all/best/Story' },
   'an article': { hash: 'library/unread/119', open: page => expect(page.getByText('The end')).toBeAttached() },
   'a missing article': { hash: 'library/unread/999', async open(page) {
     await page.route('**/entries/999', route => route.fulfill({ status: 404 }))
@@ -297,4 +298,24 @@ test('apply a tag to several loaded entries', async ({ page }) => {
   await button(page, 'Add tag').click()
   expect((await sent).postDataJSON()).toEqual({ action: 'add', name: 'Weekend', ids: [3, 2, 1] })
   await expect(page.getByText('Added Weekend to 3 entries', { exact: true }).first()).toBeVisible()
+})
+
+test('tag navigation keeps search terms, order and the open result', async ({ page }) => {
+  const { entries } = await serve(page, { entries: 3 })
+  entries[0].tag_ids = [7]
+  await page.route('**/api/tags', route => route.fulfill({ json: [{ id: 7, name: 'Local', count: 1 }] }))
+  await page.goto('/#library/all/best/Story')
+  await openFeeds(page)
+  await page.getByRole('link', { name: /#Local 1/ }).click()
+  await expect(page).toHaveURL(/#tag-7\/all\/best\/Story$/)
+  await expect(button(page, 'Mark all read')).toHaveCount(0)
+  await button(page, 'Sort by date').click()
+  await expect(page).toHaveURL(/#tag-7\/all\/date\/Story$/)
+  const results = page.getByRole('region', { name: 'Entries' })
+  await expect(results.locator('mark')).toHaveText('Story')
+  await results.getByRole('link', { name: /Story 3/ }).click()
+  await expect(page).toHaveURL(/#tag-7\/all\/date\/Story\/3$/)
+  await page.reload()
+  await expect(button(page, 'Edit tags')).toBeVisible()
+  await expect(page.getByText('Local', { exact: true }).filter({ visible: true }).last()).toBeVisible()
 })

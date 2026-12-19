@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { merge } from './live'
+import { merge, mergeRanked } from './live'
 import type { Entry } from './api.generated'
 
 const entry = (id: number, read = false) => ({ id, read }) as Entry
@@ -32,4 +32,21 @@ test('merge splits into pages, continues at the cursor and keeps rows below it',
 test('merge keeps one empty page when every row is gone', () => {
   const data = { pages: [{ entries: [entry(1)], snapshot: 1, next_before: null }], pageParams: [{}] }
   expect(merge(data, new Map(), new Set(), null).pages).toEqual([{ entries: [], snapshot: 1, next_before: null }])
+})
+
+test('ranked refresh keeps surviving rows, drops deletions and uses the new order and cursor', () => {
+  const old = { ...entry(7), excerpt: ['', 'old', ''] }
+  const updated = { ...entry(2), excerpt: ['', 'new', ''] }
+  const previous = {
+    pages: [{ entries: [entry(2), old, entry(4), entry(8)], snapshot: 9, next_before: 8, next_score: -1 }],
+    pageParams: [{}],
+  }
+  const fresh = {
+    pages: [{ entries: [entry(8), updated], snapshot: 9, next_before: 2, next_score: -0.5 }],
+    pageParams: [{}],
+  }
+  const current = new Map([2, 7, 8].map(id => [id, entry(id, id === 7)]))
+  expect(mergeRanked(previous, fresh, current, new Set([2, 8])).pages).toEqual([{
+    entries: [entry(8), { ...old, read: true }, updated], snapshot: 9, next_before: 2, next_score: -0.5,
+  }])
 })

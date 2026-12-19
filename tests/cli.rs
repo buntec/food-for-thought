@@ -482,6 +482,14 @@ mod serve {
         assert!(run(&["add", &url]).await.contains("already exists"));
         assert!(run(&["list"]).await.contains("1 unread  Atom News"));
         assert!(run(&["entries"]).await.contains("Article"));
+        assert!(
+            run(&["search", "article", "--unread", "--feed", "1"])
+                .await
+                .contains("[Article]")
+        );
+        let hits: serde_json::Value =
+            serde_json::from_str(&run(&["search", "article", "--date", "--json"]).await).unwrap();
+        assert_eq!(hits[0]["excerpt"][1], "Article");
         assert!(run(&["remove", "1", "-y"]).await.contains("Removed"));
         health(addr).await;
         child.kill().await.unwrap();

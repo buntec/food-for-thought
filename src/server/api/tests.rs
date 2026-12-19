@@ -904,3 +904,52 @@ async fn merging_tags_preserves_manual_choices_in_both_directions() {
         ]
     );
 }
+
+#[tokio::test]
+async fn ranked_and_dated_search_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Storage::open(dir.path()).await.unwrap();
+    let app = app(&db);
+    let folder = db.ensure_folder("news".into()).await.unwrap();
+    let feed = db
+        .add_feed(FeedConfig::builtin("https://a/".into()), Some(folder))
+        .await
+        .unwrap();
+    ingest(&db, feed, "rust rust").await;
+    ingest(&db, feed, "learning rust").await;
+    db.write(|db|db.execute_batch("UPDATE entries SET published_at=id; UPDATE entry_state SET read_at=10,starred_at=10 WHERE entry_id=2")).await.unwrap();
+    db.write(|db| {
+        db.execute_batch(
+            "INSERT INTO tags VALUES(1,'Code');
+        INSERT INTO entry_tags VALUES(2,1,'manual'),(2,1,'transform:label');",
+        )
+    })
+    .await
+    .unwrap();
+    let tagged = read(&app, "entries?q=rust&tag_id=1").await;
+    assert_eq!(tagged["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(tagged["entries"][0]["id"], 2);
+    assert_eq!(tagged["entries"][0]["tag_ids"], json!([1]));
+    assert_eq!(tagged["entries"][0]["excerpt"][1], "rust");
+    let page = read(&app, "entries?q=rust&limit=1").await;
+    assert_eq!(page["entries"][0]["id"], 1);
+    assert_eq!(page["entries"][0]["excerpt"][1], "rust");
+    let second = read(
+        &app,
+        &format!(
+            "entries?q=rust&before=1&score={}&snapshot=2",
+            page["next_score"]
+        ),
+    )
+    .await;
+    assert_eq!(second["entries"][0]["id"], 2);
+    let date = read(&app, "entries?q=rust&date=true").await;
+    assert_eq!(date["entries"][0]["id"], 2);
+    let filtered = read(
+        &app,
+        &format!("entries?q=rust&feed_id={feed}&folder_id={folder}&unread=false&starred=true"),
+    )
+    .await;
+    assert_eq!(filtered["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(filtered["entries"][0]["id"], 2);
+}

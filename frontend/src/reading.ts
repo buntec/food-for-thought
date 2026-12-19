@@ -47,8 +47,8 @@ export function useEntries(filter: EntryQuery) {
     queryKey: ['entries', filter],
     initialPageParam: {} as Pick<EntryQuery, 'before' | 'snapshot'>,
     queryFn: ({ pageParam, signal }) => entryPage({ ...filter, ...pageParam }, signal),
-    getNextPageParam: ({ next_before, snapshot }) =>
-      next_before === null ? undefined : { before: next_before, snapshot },
+    getNextPageParam: ({ next_before, next_score, snapshot }) =>
+      next_before === null ? undefined : { before: next_before, snapshot, ...(next_score !== undefined && { score: next_score }) },
   })
 }
 
@@ -73,7 +73,7 @@ export function useArrivals(filter: EntryQuery, snapshot: number | undefined, on
     queryKey: ['arrivals', filter, snapshot],
     enabled: snapshot !== undefined,
     queryFn: async ({ signal }) => {
-      const { entries, next_before } = await entryPage(filter, signal)
+      const { entries, next_before } = await entryPage(filter.q ? { ...filter, after: snapshot } : filter, signal)
       const count = entries.filter(entry => entry.id > snapshot!).length
       return { count, more: count === entries.length && next_before !== null }
     },

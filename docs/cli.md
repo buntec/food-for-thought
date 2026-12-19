@@ -10,6 +10,7 @@ fft add https://example.org/ --select https://example.org/atom.xml
 fft import subscriptions.opml
 fft list
 fft entries --limit 10
+fft search "public transport" --unread
 fft refresh 1 3
 fft refresh --json
 fft remove 1
@@ -217,6 +218,16 @@ Each JSON row has `id`, `added` (new article count or null) and `error`
 
 For `retry_at`, text output and error messages show the deadline in UTC.
 The JSON row also includes `retry_at` in Unix seconds.
+
+## Search articles
+
+`fft search 'railway café'` searches the whole library by relevance. Use
+`--date` for newest first and `--limit N` to change the default 20 hits.
+Combine `--feed ID`, `--folder ID`, `--tag ID`, `--unread` and `--starred`.
+Use `fft search -- '-term'` for a leading dash. Matches appear in brackets.
+With `--json` each array item has id, title, url, score and excerpt. Odd
+indices of the excerpt array hold matched text. See [search](search.md)
+for tokenization and language limits.
 
 ## List articles
 

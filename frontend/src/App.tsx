@@ -7,6 +7,7 @@ import { SideNav, SideNavItem } from '@astryxdesign/core/SideNav'
 import { MobileNavToggle } from '@astryxdesign/core/MobileNav'
 import { useAnnounce, useMediaQuery } from '@astryxdesign/core/hooks'
 import { HStack, Layout, LayoutContent, LayoutHeader, LayoutPanel, StackItem, VStack } from '@astryxdesign/core/Layout'
+import { TextInput } from '@astryxdesign/core/TextInput'
 import { Spinner } from '@astryxdesign/core/Spinner'
 import { Badge } from '@astryxdesign/core/Badge'
 import { Button } from '@astryxdesign/core/Button'
@@ -133,6 +134,7 @@ function Rows({ entries, names, selected, cursor, request, onFocus, url, place, 
       <List style={{ height: rows.getTotalSize(), position: 'relative', overflow: 'visible', overflowAnchor: 'none' }}>
         {visible.map(row => {
           const entry = entries[row.index]
+          const description = [entry.read ? 'Read' : 'Unread', names.get(entry.feed_id), date(entry)].filter(Boolean).join(' · ')
           return <ListItem key={entry.id} data-index={row.index} ref={rows.measureElement}
             // Only some rows are in the page. The total is unknown until all are loaded.
             aria-posinset={row.index + 1} aria-setsize={isComplete ? entries.length : -1}
@@ -144,7 +146,11 @@ function Rows({ entries, names, selected, cursor, request, onFocus, url, place, 
             label={<Text weight={entry.read ? 'normal' : 'bold'} maxLines={2} wordBreak="break-word">
               {entry.starred && <><Icon icon={StarFilled} size="xsm" label="Starred" style={{ display: 'inline' }} />{' '}</>}{entry.title || 'Untitled'}
             </Text>}
-            description={[entry.read ? 'Read' : 'Unread', names.get(entry.feed_id), date(entry)].filter(Boolean).join(' · ')} />
+            description={entry.excerpt ? <>
+              <Text maxLines={1}>{description}</Text>
+              <Text maxLines={3} wordBreak="break-word">
+                {entry.excerpt.map((part, i) => i % 2 ? <mark key={i}>{part}</mark> : part)}
+              </Text></> : description} />
         })}
       </List>
     </section>
@@ -152,10 +158,29 @@ function Rows({ entries, names, selected, cursor, request, onFocus, url, place, 
   </LayoutContent>
 }
 
+function SearchBar({ query, submit }: { query: string, submit: (value: string) => void }) {
+  const [value, setValue] = useState(query)
+  return <form role="search" onSubmit={event => {
+    event.preventDefault()
+    submit(value.trim())
+  }}>
+    <HStack gap={2} padding={2} vAlign="center">
+      <StackItem size="fill">
+        <TextInput type="search" label="Search entries" isLabelHidden placeholder="Search entries"
+          value={value} onChange={setValue} size="sm" />
+      </StackItem>
+      <Button type="submit" label="Search" size="sm" variant="secondary" />
+      {query && <Button label="Clear" size="sm" variant="secondary" onClick={() => submit('')} />}
+    </HStack>
+  </form>
+}
+
 export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => void, onExpired: () => void }) {
   const [positions] = useState<Positions>(() => new Map())
   const hash = useSyncExternalStore(subscribe, () => location.hash)
-  const { scope, filter, id, url } = parse(hash)
+  const { scope, filter, id, url, suffix, q, byDate } = parse(hash)
+  const searchUrl = (value: string, date: boolean) => '#' + scope + '/' + filter
+    + (value ? '/' + (date ? 'date' : 'best') + '/' + encodeURIComponent(value) : '')
   const isNarrow = useMediaQuery(narrow)
   const isAlone = useMediaQuery(onePane)
   const problems = hash === '#problems'
@@ -166,7 +191,7 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
     ...(scope.startsWith('folder-') && { folder_id: scopeId }),
     ...(filter === 'starred' && { starred: true }),
   }
-  const list = { ...constraints, ...(filter === 'unread' && { unread: true }) }
+  const list = { ...constraints, ...(q && { q, date: byDate }), ...(filter === 'unread' && { unread: true }) }
   const pages = useEntries(list)
   const first = pages.data?.pages[0]
   // Only this queue starts at the top. Others keep their position on Back,
@@ -194,7 +219,8 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
   const names = new Map(feeds.map(feed => [feed.id, name(feed)]))
   // After a live update, pages can overlap rows that were already shown.
   const loaded = [...new Map(pages.data?.pages.flatMap(page => page.entries.map(entry => [entry.id, entry]))).values()]
-    .sort((a, b) => b.id - a.id).map(reading.project)
+    .map(reading.project)
+  if (!q) loaded.sort((a, b) => b.id - a.id)
   // Rows stay loaded when another tab unstars them or moves their feed.
   const folder = new Map(feeds.map(feed => [feed.id, feed.folder_id]))
   const entries = loaded.filter(entry => (filter !== 'starred' || entry.starred)
@@ -214,11 +240,11 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
   }, [entries.length, hasNextPage, isFetching, isError, loadMore, loads])
   // Entries older than this are still to be loaded, also between shown rows.
   const loadedTo = pages.data?.pages.at(-1)?.next_before ?? 0
-  const gap = entries.findIndex(entry => entry.id < loadedTo)
+  const gap = q ? -1 : entries.findIndex(entry => entry.id < loadedTo)
   const title = constraints.tag_id ? tags.data?.find(t => t.id === scopeId)?.name : constraints.feed_id ? names.get(scopeId) : constraints.folder_id
     ? folders.data?.find(folder => folder.id === scopeId)?.name : 'All feeds'
   function nav(key: string, label: string, count: number, children?: React.ReactNode, feed?: Feed) {
-    return <SideNavItem key={key} label={label} href={'#' + key + '/' + filter}
+    return <SideNavItem key={key} label={label} href={'#' + key + '/' + filter + suffix}
       isSelected={!problems && scope === key}
       endContent={<HStack gap={1} vAlign="center">
         {feed && live.fetching.has(feed.id) && !refresh.has(feed) && <Spinner size="sm" aria-label="Refreshing" />}
@@ -248,7 +274,7 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
   // Live arrivals in this list have their own notice beside the tabs. Offer
   // another list only if this one doesn't have all the new articles.
   const updated = feeds.filter(feed => refresh.updated.includes(feed.id))
-  const isElsewhere = updated.length > 0 && (problems || filter === 'starred' || !!constraints.tag_id || !updated.every(feed =>
+  const isElsewhere = updated.length > 0 && (problems || !!q || filter === 'starred' || !!constraints.tag_id || !updated.every(feed =>
     (!constraints.feed_id || feed.id === scopeId) && (!constraints.folder_id || feed.folder_id === scopeId)))
   function showUpdated() {
     dismissRefresh()
@@ -292,7 +318,7 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
     if (current) refresh.one(current)
     else if (listed.length) refresh.all(listed)
   }
-  const canMarkAll = first && !reading.marking && subscriptions.data
+  const canMarkAll = !q && first && !reading.marking && subscriptions.data
     && (pages.hasNextPage || entries.some(entry => !entry.read))
   const markAll = () => {
     if (!canMarkAll) return
@@ -308,10 +334,22 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
     if (isAlone && id) replace(at)
     else go(at)
   }
+  // A live update can remove the open result when an article is deleted.
+  // Continue from its previous position in the ranked list.
+  const resultIndex = q ? entries.findIndex(entry => entry.id === cursor) : -1
+  const [lastResult, setLastResult] = useState<{ url: string, cursor?: number, index: number }>()
+  if (resultIndex >= 0 && (lastResult?.url !== url || lastResult.cursor !== cursor || lastResult.index !== resultIndex)) {
+    setLastResult({ url, cursor, index: resultIndex })
+  }
+  const gapIndex = lastResult?.url === url && lastResult.cursor === cursor ? lastResult.index : 0
   // Lists run from the newest ID down. Comparing IDs also works when the
   // current entry isn't in the list, such as one opened from a link.
   function neighbor(direction: 1 | -1) {
     if (!first) return 'unknown'
+    if (q) {
+      const target = entries[resultIndex >= 0 ? resultIndex + direction : gapIndex + (direction > 0 ? 0 : -1)]
+      return !target && direction > 0 && hasNextPage ? 'unknown' : target
+    }
     const target = cursor === undefined ? (direction > 0 ? entries[0] : undefined)
       : direction > 0 ? entries.find(entry => entry.id < cursor) : entries.findLast(entry => entry.id > cursor)
     const isKnown = direction > 0 ? target !== undefined && target.id >= loadedTo
@@ -360,7 +398,7 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
       if (lostFocus) (scroller.current ?? tab)?.focus()
       return
     }
-    const next = entries.find(entry => entry.id < cursor) ?? entries.findLast(entry => entry.id > cursor)
+    const next = q ? entries[gapIndex] ?? entries.at(-1) : entries.find(entry => entry.id < cursor) ?? entries.findLast(entry => entry.id > cursor)
     setMoved(next && { at: hash, id: next.id, takesFocus: lostFocus })
     if (!next && lostFocus) tab?.focus()
   })
@@ -445,7 +483,7 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
       // The drawer's content loads when it first opens. Until then all folders are expanded.
       const at = lists.indexOf(scope)
       const next = lists[problems ? 0 : at + direction]
-      if (next) leave('#' + next + '/' + filter)
+      if (next) leave('#' + next + '/' + filter + suffix)
       return
     }
     const at = links.findIndex(link => link.hasAttribute('aria-current'))
@@ -456,7 +494,7 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
     leave(link.hash)
   }
   function show(next: string) {
-    leave('#' + scope + '/' + next)
+    leave('#' + scope + '/' + next + suffix)
     focusTab(next)
   }
   // Undefined until first opened, so that the dialog costs nothing before.
@@ -470,6 +508,7 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
   useShortcuts({
     // Without a visible list these would act on entries the user can't see.
     ...(!problems && !isEmpty && {
+      ...(!isCovered && { search: () => document.querySelector<HTMLInputElement>('form[role="search"] input')?.select() }),
       next: () => step(1, true), previous: () => step(-1, true),
       // Selecting only makes sense while the list can be seen.
       ...(!isCovered && { selectNext: () => step(1, false), selectPrevious: () => step(-1, false) }),
@@ -583,7 +622,7 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
           ? <Button label="Retry loading feeds" onClick={() => { void subscriptions.refetch(); void folders.refetch() }} />
           : <Text>Loading feeds…</Text>}
       {tags.data?.map(tag => <SideNavItem key={'tag-' + tag.id} label={'#' + tag.name}
-        href={'#tag-' + tag.id + '/' + filter} isSelected={constraints.tag_id === tag.id}
+        href={'#tag-' + tag.id + '/' + filter + suffix} isSelected={constraints.tag_id === tag.id}
         endContent={<Badge label={<>{tag.count}<VisuallyHidden> entries</VisuallyHidden></>} />} />)}
       {!!tags.data?.length && <Button label="Manage tags" variant="secondary" onClick={() => edit({ manage: true })} />}
       {tags.isError && <Button label="Retry loading tags" onClick={() => void tags.refetch()} />}
@@ -626,11 +665,13 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
           {constraints.folder_id && refreshButton}
           <Button size="sm" variant="secondary" label="Tags" style={{ flexShrink: 0 }} isDisabled={!entries.length}
             onClick={() => edit({ entries })} />
-          <Button size="sm" variant="secondary" label="Mark all read" isDisabled={!canMarkAll} onClick={markAll}
-            style={{ flexShrink: 0 }} />
+          {q ? <Button size="sm" variant="secondary" label={byDate ? 'Sort by relevance' : 'Sort by date'}
+            onClick={() => leave(searchUrl(q, !byDate))} /> : <Button size="sm" variant="secondary" label="Mark all read" isDisabled={!canMarkAll} onClick={markAll}
+            style={{ flexShrink: 0 }} />}
         </HStack>
+        <SearchBar key={q} query={q} submit={value => { leave(searchUrl(value, byDate)); focusTab() }} />
         <HStack gap={2} vAlign="center">
-          <TabList aria-label="Show" value={filter} onChange={value => { location.hash = scope + '/' + value }}>
+          <TabList aria-label="Show" value={filter} onChange={value => { location.hash = scope + '/' + value + suffix }}>
             <Tab value="unread" label="Unread" ref={tab => { tabs.current.unread = tab }} />
             <Tab value="all" label="All" ref={tab => { tabs.current.all = tab }} />
             <Tab value="starred" label="Starred" ref={tab => { tabs.current.starred = tab }} />
@@ -649,7 +690,7 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
           end={gap < 0 ? entries.length : gap} snapshot={first.snapshot} shown={queueKey(list, first.snapshot) === shown}
           isComplete={!pages.hasNextPage} more={pages.hasNextPage && !pages.isFetching && !pages.isError} load={loadMore} loads={loads} />
         : <LayoutContent padding={6}>{status ?? <EmptyState headingLevel={2} title={
-          filter === 'unread' ? 'All caught up' : filter === 'starred' ? 'No starred entries' : 'No entries'
+          q ? 'No matching entries' : filter === 'unread' ? 'All caught up' : filter === 'starred' ? 'No starred entries' : 'No entries'
         } />}</LayoutContent>}
       end={(id || !isAlone) && <LayoutPanel ref={pane} width={isAlone ? '100%' : '58%'} padding={0} hasDivider={!isAlone}
         isScrollable={false} role="region" label="Reading pane" tabIndex={-1}>

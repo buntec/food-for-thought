@@ -55,7 +55,8 @@ async function open(page: Page, feeds: Feed[], handlers: Record<string, Handler>
         const snapshot = Number(searchParams.get('snapshot') ?? Math.max(0, ...entries().map(e => e.id)))
         return route.fulfill({ json: { snapshot, next_before: null,
           entries: entries().filter(e => (!searchParams.has('tag_id') || e.tag_ids.includes(Number(searchParams.get('tag_id'))))
-            && (!id || e.feed_id === id) && e.id <= snapshot) } })
+            && (!id || e.feed_id === id) && e.id <= snapshot
+            && e.title.includes(searchParams.get('q') ?? '')) } })
       }
       default: return route.fulfill({ status: 404, json: error('not_found') })
     }
@@ -524,4 +525,18 @@ test('rename with Enter and retain focus after deleting the last tag', async ({ 
     ['PATCH tags', { action: 'rename', id: 7, name: 'City' }],
     ['PATCH tags', { action: 'delete', id: 7 }],
   ])
+})
+
+test('Show reaches new articles outside the current search', async ({ page }) => {
+  const { stories } = await open(page, [journal], {
+    'POST feeds/1/refresh': () => {
+      stories.set(1, 2)
+      return { feed_id: 1, added: 1, error: null, retry_at: null }
+    },
+  }, '/#library/all/best/railway')
+  await expect(page.getByRole('heading', { name: 'No matching entries' })).toBeVisible()
+  await press(page, 'Refresh all')
+  await button(page, 'Show').click()
+  await expect(page).toHaveURL(/#feed-1\/unread$/)
+  await expect(page.getByText('Journal story 11')).toBeVisible()
 })
