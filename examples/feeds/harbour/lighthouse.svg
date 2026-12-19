@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 480">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#23395b"/><stop offset=".6" stop-color="#b56576"/><stop offset="1" stop-color="#ffcb77"/>
+    </linearGradient>
+    <linearGradient id="beam"><stop offset="0" stop-color="#fff3c4" stop-opacity=".85"/><stop offset="1" stop-color="#fff3c4" stop-opacity="0"/></linearGradient>
+  </defs>
+  <rect width="960" height="480" fill="url(#sky)"/>
+  <g fill="#fff" opacity=".8"><circle cx="120" cy="60" r="2"/><circle cx="260" cy="110" r="1.5"/><circle cx="430" cy="50" r="2"/><circle cx="610" cy="40" r="1.5"/><circle cx="880" cy="70" r="2"/></g>
+  <path d="M0 330h960v150H0z" fill="#1d3557"/>
+  <path d="M0 352q60-10 120 0t120 0 120 0 120 0 120 0 120 0 120 0 120 0" fill="none" stroke="#457b9d" stroke-width="4"/>
+  <path d="M60 400q60-10 120 0t120 0 120 0 120 0 120 0" fill="none" stroke="#457b9d" stroke-width="4" opacity=".6"/>
+  <path d="M250 138L960 40v210z" fill="url(#beam)"/>
+  <path d="M0 480V300q110-40 220-22 90 14 130 80 30 60 80 122z" fill="#14213d"/>
+  <path d="M222 160h56l14 140h-84z" fill="#f8f9fa"/><path d="M217 208h66l5 46h-76z" fill="#d62828"/>
+  <path d="M214 152h72v10h-72z" fill="#14213d"/><path d="M230 118h40v34h-40z" fill="#ffd166"/><path d="M224 118l26-22 26 22z" fill="#d62828"/>
+  <path d="M640 345h110l-18 24h-74z" fill="#14213d"/><path d="M692 285v56h42z" fill="#f8f9fa"/><path d="M686 292v49h-30z" fill="#e9ecef"/>
+</svg>

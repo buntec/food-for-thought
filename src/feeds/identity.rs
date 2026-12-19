@@ -357,6 +357,27 @@ pub(super) fn plan(tx: &Transaction<'_>, feed: i64, entries: &[Entry]) -> Result
     Ok(Plan { items, stale_ids })
 }
 
+/// IDs stand for the order of arrival, and lists show the highest first. So that
+/// the newest of several new articles comes first too, store it last. Without a date
+/// for each, go by the response, as publishers list the newest first.
+fn sort_by_arrival(items: &mut [Item], entries: &[Entry]) {
+    let date = |item: &Item| {
+        entries[item.index]
+            .published_at
+            .or(entries[item.index].updated_at)
+    };
+    let is_dated = items
+        .iter()
+        .filter(|item| item.existing.is_none())
+        .all(|item| date(item).is_some());
+    items.sort_by_key(|item| {
+        (
+            date(item).filter(|_| is_dated),
+            std::cmp::Reverse(item.index),
+        )
+    });
+}
+
 pub(super) fn store(
     tx: &Transaction<'_>,
     feed: i64,
@@ -370,7 +391,9 @@ pub(super) fn store(
         )?;
     }
     let mut added = 0;
-    for item in plan.items {
+    let mut items = plan.items;
+    sort_by_arrival(&mut items, entries);
+    for item in items {
         let existing = item.existing;
         let entry = &entries[item.index];
         let key = match existing {
@@ -494,7 +517,7 @@ mod tests {
                     let new = plan(&tx, feed, &[entry("other", 999_999)])?;
                     drop(tx);
                     db.progress_handler(0, None::<fn() -> bool>)?;
-                    assert_eq!(known.items[0].existing, Some(2));
+                    assert_eq!(known.items[0].existing, Some(1_999));
                     assert_eq!(new.items[0].existing, None);
                     Ok(count.load(Ordering::Relaxed))
                 })

@@ -199,7 +199,7 @@ unknown tag return 404. Duplicate names on rename return 409. See the
 ## Tailscale
 
 GET /tailscale returns TailscaleStatus, which says whether the reader is available
-[on the tailnet](configuration.md#tailscale). PUT TailscaleSwitch to turn it on or off. The choice survives restarts.
+[on the tailnet](remote-access.md#tailscale). PUT TailscaleSwitch to turn it on or off. The choice survives restarts.
 The answer comes right away, with `starting` while Tailscale is set up, so poll GET about once a second until that changes.
 
 | `state` | Meaning |

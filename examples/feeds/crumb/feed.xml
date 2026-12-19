@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <id>http://localhost:8000/crumb/</id>
+  <title>The Daily Crumb</title>
+  <subtitle>Bread, patience and flour on everything</subtitle>
+  <link href="http://localhost:8000/crumb/"/>
+  <link rel="self" href="http://localhost:8000/crumb/feed.xml"/>
+  <updated>2026-12-18T06:45:00Z</updated>
+  <entry>
+    <id>http://localhost:8000/crumb/rye</id>
+    <title>A rye loaf for people in no hurry</title>
+    <link href="http://localhost:8000/crumb/#rye"/>
+    <updated>2026-12-18T06:45:00Z</updated>
+    <published>2026-12-18T06:45:00Z</published>
+    <author><name>Nora Field</name></author>
+    <content type="html"><![CDATA[<p>This one takes two days and about fifteen minutes of work. Most of it is leaving the dough alone, which is harder than it sounds.</p><ol><li>Mix the starter in the evening</li><li>Add flour, water and salt in the morning</li><li>Wait until you’ve forgotten about it</li></ol>]]></content>
+  </entry>
+  <entry>
+    <id>http://localhost:8000/crumb/starter</id>
+    <title>Your starter isn’t dead</title>
+    <link href="http://localhost:8000/crumb/#starter"/>
+    <updated>2026-12-15T06:45:00Z</updated>
+    <published>2026-12-15T06:45:00Z</published>
+    <author><name>Nora Field</name></author>
+    <content type="html"><![CDATA[<p>Grey water on top is only hunger. Pour it off, feed the rest twice, and look again tomorrow.</p>]]></content>
+  </entry>
+  <entry>
+    <id>http://localhost:8000/crumb/toast</id>
+    <title>In defence of toast</title>
+    <link href="http://localhost:8000/crumb/#toast"/>
+    <updated>2026-12-12T06:45:00Z</updated>
+    <published>2026-12-12T06:45:00Z</published>
+    <author><name>Nora Field</name></author>
+    <content type="html"><![CDATA[<p>Day three bread isn’t old. It’s toast that hasn’t happened yet.</p>]]></content>
+  </entry>
+</feed>

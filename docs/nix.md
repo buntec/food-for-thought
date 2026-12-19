@@ -8,13 +8,15 @@ Intel Macs need Nix 2.35 or older, as later versions have no installer for them.
 there, the last release for them. It gets no more updates after 2026, so the package may stop building at some point.
 For Home Manager, use the 26.05 branches of Nixpkgs (`nixpkgs-26.05-darwin`) and Home Manager (`release-26.05`) in your own
 flake too. With these on macOS 15 or older, activation can print `Failed to stop agent … Unrecognized target specifier`. For fft that
-is harmless, as its module stops the service itself. The [release binaries](releases.md) don't depend on any of this.
+is harmless, as its module stops the service itself. The [release binaries](installation.md#download) don't depend on any of this.
 
 ## Try or install it
 
+Run it without installing, or add it to your profile:
+
 ```sh
-nix run github:buntec/food-for-thought -- serve       # without installing
-nix profile add github:buntec/food-for-thought        # fft in your profile
+nix run github:buntec/food-for-thought -- serve
+nix profile add github:buntec/food-for-thought
 ```
 
 Add a tag, branch or commit for a certain version, as in `github:buntec/food-for-thought/v0.1.0`. With the package in a
@@ -105,7 +107,7 @@ All are in `programs.fft`.
 | `settings` | [config.toml](configuration.md). Without any, the file stays yours to write |
 | `plugins` | [Plugins](plugins.md) by name, as files or text |
 | `service.enable` | Run the server in the background, from login |
-| `service.tailscale` | Make the reader available over [Tailscale](configuration.md#tailscale) |
+| `service.tailscale` | Make the reader available over [Tailscale](remote-access.md#tailscale) |
 | `configDir`, `dataDir` | Default to [fft's usual directories](configuration.md#config-file-and-directories), following `xdg.configHome` and `xdg.dataHome` on Linux |
 
 Home Manager runs fft on the settings and loads the plugins while building. A mistake stops the build, and nothing
@@ -131,11 +133,11 @@ Everything in `settings` and `plugins` ends up in the Nix store, which every use
 copied to other machines. Never put secrets there.
 
 fft keeps the password for [`password` listeners](configuration.md#listeners) as a hash in its data directory,
-outside the Nix store. Set it once on each machine:
+outside the Nix store. Set it once on each machine with
+`fft set-password`, which asks for it, or from a file, for example of sops-nix or agenix:
 
 ```sh
-fft set-password                            # asks for it
-fft set-password < /run/secrets/fft         # or from a file, for example of sops-nix or agenix
+fft set-password < /run/secrets/fft
 ```
 
 Until then Home Manager warns, and the service keeps trying. It starts by itself within seconds after you set the password.
@@ -153,11 +155,16 @@ how to see its status and log. There can be only one of them:
 A server that you started in a terminal is separate. Stop it first.
 
 Home Manager restarts the service when the package, `settings` or other options of the service change. If you write
-`config.toml` yourself, restart it after a change:
+`config.toml` yourself, restart it after a change. On Linux:
 
 ```sh
-systemctl --user restart fft                                     # Linux
-launchctl kickstart -k gui/$(id -u)/com.github.buntec.fft        # macOS
+systemctl --user restart fft
+```
+
+On macOS:
+
+```sh
+launchctl kickstart -k gui/$(id -u)/com.github.buntec.fft
 ```
 
 On Linux, `loginctl enable-linger` keeps it running while you are logged out. To set environment variables such as a proxy, use
@@ -186,12 +193,16 @@ database alone and says `database schema 17 requires a newer fft`, for example. 
 back to the backup from before the upgrade. **The second loses everything since then**, such as new feeds, articles and what
 you read:
 
-1. Stop the service, and any other fft:
+1. Stop the service, and any other fft. On Linux:
 
    ```sh
-   systemctl --user stop fft                         # Linux
+   systemctl --user stop fft
+   ```
 
-   agent=gui/$(id -u)/com.github.buntec.fft          # macOS
+   On macOS:
+
+   ```sh
+   agent=gui/$(id -u)/com.github.buntec.fft
    launchctl bootout "$agent"
    while launchctl print "$agent" >/dev/null 2>&1; do sleep 1; done
    ```
@@ -201,12 +212,16 @@ you read:
    directory. The last two may not exist.
 3. Copy the backup from before the upgrade, usually the one with the highest number in `backups`, to `fft.sqlite3`.
 4. Activate the earlier generation if you haven't yet, and check with `fft list`.
-5. Start the service unless the activation did:
+5. Start the service unless the activation did. On Linux:
 
    ```sh
-   systemctl --user start fft                        # Linux
+   systemctl --user start fft
+   ```
 
-   launchctl print "$agent" >/dev/null 2>&1 ||       # macOS
+   On macOS:
+
+   ```sh
+   launchctl print "gui/$(id -u)/com.github.buntec.fft" >/dev/null 2>&1 ||
      launchctl bootstrap gui/$(id -u) "$HOME/Library/LaunchAgents/com.github.buntec.fft.plist"
    ```
 

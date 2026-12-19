@@ -80,6 +80,10 @@ test-frontend *args: _frontend-deps
 test-browser *args: _frontend-deps
     cd frontend && npm run browser -- "$@"
 
+# Take the screenshots for the docs, with the release build and the sample feeds
+screenshots: build
+    cd frontend && node scripts/screenshots.mjs
+
 # Format the Rust code
 fmt:
     cargo fmt --all

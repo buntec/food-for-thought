@@ -2,11 +2,11 @@
 
 Choose one server per library. Stop any foreground server before starting another.
 With Home Manager, use [its module](nix.md#the-service) instead of the native service below.
-Read the [backup and upgrade policy](releases.md) before upgrading.
+To [upgrade](upgrading.md) or [back up](backup.md), see the guides for that.
 
 ## Native service
 
-Install the [binary](releases.md) in a permanent location. Run as your usual user
+[Install](installation.md) fft in a permanent location. Run as your usual user
 in a logged-in desktop session on macOS or a systemd user session on Linux.
 
 ```sh
@@ -14,7 +14,7 @@ fft service install
 ```
 
 This starts `fft serve` now and at login. Open http://localhost:3000.
-Use `fft service install --tailscale` for [native Tailscale access](configuration.md#tailscale).
+Use `fft service install --tailscale` for [native Tailscale access](remote-access.md#tailscale).
 It needs a Tailscale installation visible to the service.
 The manager gets absolute executable, config and data paths. Linux keeps the
 invoked executable path when it can verify the link points to the running binary.
@@ -38,16 +38,29 @@ can contain feed errors. It remains after removal. Clear it while stopped
 if you no longer need it.
 
 To stop and uninstall, run `fft service remove`. This keeps config, plugins,
-password and library. To upgrade, remove the service, back up the directories,
-replace the binary, then install the service again with the same options.
-After `brew upgrade`, run `fft service install` again with the same options
-to start the new version and update any versioned paths. Reinstalling
-also restarts the service after config changes.
+password and library. Running `fft service install` again with the same options
+restarts the service, for example after config changes or an
+[upgrade](upgrading.md), and updates any versioned paths.
+
+### Stop and start
+
+A backup or upgrade needs fft stopped. How depends on how you run it:
+
+| You run fft | Stop | Start again |
+| --- | --- | --- |
+| In a terminal | Ctrl-C there | `fft serve`, with the same options as before |
+| With `fft service install` | `fft service remove` | `fft service install`, with the same options as before |
+| With Home Manager | [The system's own commands](nix.md#go-back), as `fft service` doesn't touch that service | The same |
+| In Docker | Tailscale Serve first if you use it, then `docker compose stop` | `docker compose up -d --wait`, then Serve |
+
+`fft service install` without the earlier options goes back to the usual directories and doesn't turn on `--tailscale`. The
+service's definition, shown above, has the options in use. Look at it **before** `fft service remove`, which deletes it.
 
 ## Docker Compose
 
 Download the Docker archive matching the Docker host's CPU and SHA256SUMS from
-the same [release](releases.md). Save [compose.yaml](../docker/compose.yaml)
+the same [release](https://github.com/buntec/food-for-thought/releases). There is
+none yet, so Docker has to wait for the first one. Save [compose.yaml](../docker/compose.yaml)
 in a dedicated directory. From that directory, for example on ARM64, run
 
 ```sh
@@ -85,10 +98,15 @@ Keep the first listener on the wildcard address with password auth. The health
 check validates the stored password hash, then asks for `/api/health` and
 expects the unauthenticated 401 response.
 
-For an upgrade, stop with `docker compose down`, back up both volumes, verify
-and load the new image, change FFT_VERSION and run `docker compose up -d --wait`
-again. Keep the same Compose project name and directory to reuse the volumes.
+See [backup](backup.md#docker) and [upgrading](upgrading.md#docker). Keep the same
+Compose project name and directory to reuse the volumes.
 Never use `down -v` unless you intend to delete both volumes.
+
+To import feeds from a file, use the reader, or on the command line:
+
+```sh
+docker compose exec -T fft /opt/fft/fft import /dev/stdin < subscriptions.opml
+```
 
 ### Docker over Tailscale
 

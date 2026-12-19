@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <id>http://localhost:8000/harbour/</id>
+  <title>Harbour Light</title>
+  <subtitle>Notes from a small port</subtitle>
+  <link href="http://localhost:8000/harbour/"/>
+  <link rel="self" href="http://localhost:8000/harbour/feed.xml"/>
+  <updated>2026-12-18T08:30:00Z</updated>
+  <entry>
+    <id>http://localhost:8000/harbour/lighthouse</id>
+    <title>The lighthouse opens its doors</title>
+    <link href="http://localhost:8000/harbour/#lighthouse"/>
+    <updated>2026-12-18T08:30:00Z</updated>
+    <published>2026-12-18T08:30:00Z</published>
+    <author><name>Ida Marsh</name></author>
+    <content type="html"><![CDATA[<p>For the first time in forty years, visitors can climb all 142 steps of the old lighthouse. The harbour office handed over the keys on Monday, along with a list of things not to touch.</p>
+<figure><img src="http://localhost:8000/harbour/lighthouse.svg" alt="A lighthouse on a cliff at dusk, its beam over a calm sea" width="960" height="480"><figcaption>The lamp has run by itself since 1986.</figcaption></figure>
+<h2>What there is to see</h2>
+<p>The keeper’s room is as it was left: a kettle, two chairs and a logbook that ends in the middle of a sentence. From the gallery you can see the whole bay, the ferry, and on clear days the mainland.</p>
+<blockquote><p>People expect the lamp to be huge. It’s about the size of a teapot. The lens does all the work.</p></blockquote>
+<p>Tours start every hour at weekends until March. Bring a coat, as the wind at the top has had nobody to talk to for a while.</p>
+<h2>Getting there</h2>
+<ul><li>Take the coast path from the fish market, about twenty minutes</li><li>Bicycles can stay at the gate</li><li>There is no lift, and there never will be</li></ul>]]></content>
+  </entry>
+  <entry>
+    <id>http://localhost:8000/harbour/ferry</id>
+    <title>Winter timetable for the ferry</title>
+    <link href="http://localhost:8000/harbour/#ferry"/>
+    <updated>2026-12-16T07:00:00Z</updated>
+    <published>2026-12-16T07:00:00Z</published>
+    <author><name>Ida Marsh</name></author>
+    <content type="html"><![CDATA[<p>From Monday the last boat leaves at 18:40 instead of 20:10. The morning boats stay as they are.</p>]]></content>
+  </entry>
+  <entry>
+    <id>http://localhost:8000/harbour/market</id>
+    <title>Fish market moves indoors</title>
+    <link href="http://localhost:8000/harbour/#market"/>
+    <updated>2026-12-14T09:15:00Z</updated>
+    <published>2026-12-14T09:15:00Z</published>
+    <author><name>Tom Reed</name></author>
+    <content type="html"><![CDATA[<p>The stalls are in the old net loft over the winter. It’s warmer, and the gulls are furious.</p>]]></content>
+  </entry>
+</feed>

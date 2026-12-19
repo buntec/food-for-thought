@@ -51,6 +51,7 @@ Some files in the repository are generated. Run these in `frontend/` after chang
 | Command | Source | Result |
 | --- | --- | --- |
 | `npm run theme` | `src/themes/reader/readerTheme.ts` | The theme's styles beside it. `just lint` checks that they are current |
+| `just screenshots` | `examples/feeds` and the reader | The screenshots in `docs/images`. Needs port 8000 free |
 | `npm run icons` | `public/icon.svg` | The PNG icons for home screens |
 
 ## Standalone release
@@ -66,6 +67,13 @@ After changing what plugins can use, or a limit, update `src/plugin/fft.d.luau` 
 [plugin-api.md](plugin-api.md). The tests in `src/plugins/reference.rs` fail until both match the code.
 Keep the [versioning promise](plugin-api.md#versioning). The [examples](../examples/README.md) run against
 saved responses, and the last listing in the [tutorial](plugins.md) is `examples/notices.lua`.
+
+## User docs
+
+The tests in `src/docs.rs` compare the docs with the code. They fail if a command, option or `config.toml` example doesn't work,
+if [cli.md](cli.md) misses a command or option, if the table in [configuration.md](configuration.md#settings) differs from the
+settings, or if a link between the docs leads nowhere. Comments in `sh` blocks fail too, as zsh on macOS passes them on as
+arguments when somebody pastes them. Follow the guides yourself after changing installation, backups or upgrades.
 
 ## Errors and logging
 
