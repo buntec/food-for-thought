@@ -178,11 +178,7 @@ impl World {
     }
 
     fn wait_for_no_sessions(&self) {
-        let start = Instant::now();
-        while !self.sessions().is_empty() {
-            assert!(start.elapsed() < Duration::from_secs(10), "still serving");
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        self.wait_until("still serving", || self.sessions().is_empty());
     }
 
     fn wait_until(&self, what: &str, done: impl Fn() -> bool) {
@@ -571,6 +567,20 @@ async fn survives_the_death_of_its_guard() {
     let server = world.serve(&[]);
     world.wait_for_no_sessions();
     world.wait_until("record remains", || world.guards().is_empty());
+    server.stop();
+}
+
+/// Slim containers and some service managers have no `ps`.
+#[tokio::test]
+async fn stops_cleanly_without_ps() {
+    let world = World::new();
+    fs::create_dir_all(world.path("bin")).unwrap();
+    world.script("bin/ps", "#!/bin/sh\nexit 127\n");
+    let server = world.serve(&["--tailscale"]);
+    server.line();
+    server.switch(false).await;
+    world.wait_until("record remains", || world.guards().is_empty());
+    assert!(world.sessions().is_empty());
     server.stop();
 }
 

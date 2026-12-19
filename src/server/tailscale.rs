@@ -296,7 +296,10 @@ impl Access {
                         failures = 0;
                         1
                     }
-                    End::Conflict => 1,
+                    End::Conflict => {
+                        tracing::info!("the Tailscale setup changed at the same time");
+                        1
+                    }
                     End::Problem(problem) => {
                         self.update(Status {
                             problem: Some(problem),
@@ -609,7 +612,14 @@ fn failure(output: &str) -> End {
     if let Some(link) = consent_link(&lines) {
         return End::Problem(Problem::https_disabled(Some(&link)));
     }
-    if output.contains("listener already exists") || output.contains("Another client is changing") {
+    let conflicts = [
+        "listener already exists",
+        // Before 1.102.
+        "foreground already exists",
+        "background configuration already exists",
+        "Another client is changing",
+    ];
+    if conflicts.iter().any(|conflict| output.contains(conflict)) {
         return End::Conflict;
     }
     End::Problem(Problem::from_output(output))
@@ -619,6 +629,20 @@ fn failure(output: &str) -> End {
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt};
+
+    #[test]
+    fn recognizes_conflicts_in_old_and_new_versions() {
+        for output in [
+            "error: updating config: listener already exists for port 443",
+            "foreground already exists under this port",
+            "background configuration already exists, use `tailscale serve --https=443 off` to \
+             remove the existing configuration",
+            "Another client is changing the serve config; please try again.",
+        ] {
+            assert!(matches!(failure(output), End::Conflict), "{output}");
+        }
+        assert!(matches!(failure("other"), End::Problem(_)));
+    }
 
     /// The owner can change while Tailscale doesn't answer, so the old rule for
     /// who gets in must not stay in force.
@@ -660,9 +684,9 @@ mod tests {
         access.timing = Timing {
             check: Duration::from_millis(10),
             retry: Duration::from_millis(10),
-            trust: Duration::from_secs(2),
+            trust: Duration::from_secs(3),
         };
-        let tailscale = Tailscale::new(program, Duration::from_millis(500));
+        let tailscale = Tailscale::new(program, Duration::from_secs(2));
         let machine = tailscale.machine().await.unwrap().unwrap();
         let mut guard = tailscale.publish(&executable, 443, target).unwrap();
         let address = Address {
@@ -678,14 +702,14 @@ mod tests {
         let watch = access.watch(&address, target, &mut guard, verified);
         let mut watch = Box::pin(watch);
         // Longer than an unconfirmed owner is trusted.
-        let healthy = timeout(Duration::from_millis(2500), &mut watch).await;
+        let healthy = timeout(Duration::from_millis(3500), &mut watch).await;
         assert!(healthy.is_err(), "ended while Tailscale answered");
         fs::write(dir.path().join("hang"), "").unwrap();
         let since = Instant::now();
         let end = timeout(Duration::from_secs(20), watch).await.unwrap();
         assert!(matches!(end, End::Problem(problem) if problem == Problem::slow()));
         // A single missing answer is not enough.
-        assert!(since.elapsed() > Duration::from_secs(1));
+        assert!(since.elapsed() > Duration::from_millis(2500));
         guard.stop().await;
     }
 }

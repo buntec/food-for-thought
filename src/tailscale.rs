@@ -678,6 +678,11 @@ impl Saved {
 /// publishing a port that any program may use by now. True once nothing is
 /// left, false if the guard is alive, as another server is using it.
 pub(crate) async fn end_leftover(running: &Running) -> io::Result<bool> {
+    // Usually the guard ended everything. Slim containers have no `ps` to ask.
+    #[cfg(unix)]
+    if group_is_gone(running.group).await {
+        return Ok(true);
+    }
     #[cfg(unix)]
     for attempt in 0..10 {
         let list = Command::new("ps")
@@ -721,6 +726,24 @@ pub(crate) async fn end_leftover(running: &Running) -> io::Result<bool> {
         let _ = running;
         Ok(true)
     }
+}
+
+#[cfg(unix)]
+async fn group_is_gone(group: u32) -> bool {
+    let Some(group) = libc::pid_t::try_from(group).ok().filter(|&group| group > 1) else {
+        return false;
+    };
+    // Ended processes stay visible for a moment.
+    for _ in 0..5 {
+        // SAFETY: signal 0 only checks whether any process is left.
+        if unsafe { libc::kill(-group, 0) } != 0
+            && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    false
 }
 
 /// Process IDs can be reused, so the group and the full arguments must match.
