@@ -8,6 +8,9 @@ While running, `fft serve` automatically refreshes due feeds and streams
 fft add https://example.org/
 fft add https://example.org/ --select https://example.org/atom.xml
 fft import subscriptions.opml
+fft export > subscriptions.opml
+fft folder create News
+fft folder move 1 3 --to 1
 fft list
 fft entries --limit 10
 fft search "public transport" --unread
@@ -161,6 +164,42 @@ on stdout. Exit 1 means a failed run or setup error and exit 2 means invalid
 command syntax. A valid empty result succeeds, so assert the expected entries
 in your tests.
 
+## Folders
+
+`fft folder list` shows each folder's ID, name, feed count and unread count.
+`fft list` shows the folder of each feed.
+
+```sh
+fft folder create News
+fft folder rename 2 'Local news'
+fft folder move 3 4 --to 2
+fft folder move 3 --none
+fft folder delete 2
+```
+
+A feed is in one folder at most, so `move` takes it out of its previous one. `--none`
+leaves it without a folder. If a feed or the folder is unknown, nothing moves. `delete`
+keeps the folder's feeds and their articles. Folders have one level and unique names.
+Creating one that exists returns it unchanged, and renaming to another folder's name fails.
+
+With `--json`, `list` returns an array with `id`, `name`, `feeds` and `unread`. `create`
+returns `id`, `created` and `name`, `rename` returns `id` and `name`, `delete` returns the ID in
+`deleted`, and `move` returns the moved `feeds` and the `folder_id` (null for `--none`).
+
+## Export OPML
+
+`fft export > subscriptions.opml` writes all feeds and folders to stdout, also with `--json`.
+Other readers can import the file. `fft import` also restores the names you gave to feeds,
+empty folders, and feeds made with CSS selectors or plugins.
+
+Those feeds have no address that other readers could use. They are in the file's head,
+where other readers ignore them, instead of among the outlines. The options of plugins are
+included, so **check the file for private keys before sharing it**. The plugin files are not.
+Copy them to the `plugins` folder yourself, before or after the import.
+
+Articles, read and starred state, refresh intervals and transforms are not exported. To
+move a whole library, copy [the database](storage.md) instead.
+
 ## Import OPML
 
 `fft import subscriptions.opml` reads OPML locally. A byte order mark takes
@@ -178,15 +217,16 @@ first new feed immediately and each subsequent one a second later. Use
 Folders have one level. Nested folders become a single name such as
 `News / Local`. An outline with children and a missing or blank URL is a
 folder even if marked as RSS. Blank folder names are ignored. Only folders
-receiving new feeds are created. The first occurrence of a URL wins,
+receiving new feeds are created, and empty ones in files that fft exported. The first occurrence of a URL wins,
 ignoring fragments. Existing subscriptions keep their folder, title and
 schedule. A feed's initial title comes from `title`, then `text`, and may
 be absent until refresh.
 
 The report lists added and skipped URLs. Each invalid feed has a line number,
-a one-based outline number (including folders), a title when available and
+a one-based outline number (including folders, or null for
+a feed made with CSS selectors or a plugin), a title when available and
 a reason. With `--json`, the object contains `added` and `skipped` URL arrays
-and an `invalid` array of objects with `line`, `outline`, nullable `title` and
+and an `invalid` array of objects with `line`, nullable `outline`, nullable `title` and
 `reason`. Invalid feeds do not prevent a successful import. An unreadable
 file or broken XML structure fails the command without importing subscriptions.
 
@@ -243,7 +283,7 @@ update and fetch time as fallbacks. Text output shows UTC dates, feed names
 ## Output and exit codes
 
 With `--json`, commands skip prompts. Results go to stdout and errors to stderr.
-`list`, `entries` and `refresh` return arrays. `add` returns an object with `id`,
+`list`, `entries` and `refresh` return arrays. Feeds have a nullable `folder_id` and `folder`, the folder's name. `add` returns an object with `id`,
 `created`, `url` and the nullable `title`. `remove` returns the deleted ID in `removed`.
 
 | Exit | Meaning |

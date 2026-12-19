@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import type { Entry, Feed, RefreshResult, Subscription } from '../src/api.generated'
+import type { Entry, Feed, ImportReport, RefreshResult, Subscription } from '../src/api.generated'
 
 export const longTitle = 'An exceptionally long headline about the Donaudampfschifffahrtsgesellschaftskapitänsmützenabzeichen '
   + 'and everything that followed, in two parts, with an appendix'
@@ -40,6 +40,10 @@ export async function serve(page: Page, { feeds: count = 12, entries: total = 12
         title: longTitle + ' ' + number, error: null,
       })) } satisfies Subscription
       switch (path) {
+        case 'opml': return {
+          added: feeds.map(feed => feed.url), skipped: ['https://example.org/' + 'a-long-path-without-spaces-'.repeat(3)],
+          invalid: [{ outline: 3, line: 12, title: longTitle, reason: 'missing xmlUrl' }],
+        } satisfies ImportReport
         case 'health': return {}
         case 'feeds': return feeds
         case 'tags': return []

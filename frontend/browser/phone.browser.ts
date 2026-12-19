@@ -127,14 +127,20 @@ test('the browser’s Back closes the drawer', async ({ page }) => {
 
 test('shortcuts step through feeds whose drawer was never opened', async ({ page }) => {
   await serve(page)
-  await page.goto('/')
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/folders', async route => { await gate; await route.fallback() })
+  await page.goto('/#folder-1/unread')
   await row(page, 120).waitFor()
-  for (const list of ['folder-1', 'feed-1']) {
-    await page.keyboard.press('Shift+N')
-    await expect(page).toHaveURL(new RegExp(list + '/unread$'))
-  }
-  await page.keyboard.press('Shift+P')
+  // Until the folders are known, a step could only go to the wrong feed.
+  await page.keyboard.press('Shift+N')
   await expect(page).toHaveURL(/#folder-1\/unread$/)
+  release()
+  await expect(title(page)).toHaveText('Science')
+  for (const [key, list] of [['Shift+N', 'feed-1'], ['Shift+P', 'folder-1'], ['Shift+P', 'library'], ['Shift+N', 'folder-1']]) {
+    await page.keyboard.press(key)
+    await expect(page).toHaveURL(new RegExp(`#${list}/unread$`))
+  }
 })
 
 test('a phone held sideways shows one pane', async ({ page }) => {

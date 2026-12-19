@@ -17,15 +17,18 @@ import { Selector } from '@astryxdesign/core/Selector'
 import { Heading, Text } from '@astryxdesign/core/Text'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import type { AddFeed, Choice, Feed, FeedSettings, FeedUrl, Folder, FolderId, FolderName, Subscription } from './api.generated'
+import { FolderForm, Transfer } from './ManageLibrary'
 import { advice, explain, name, reload, trouble, type useRefresh } from './management'
 import { RequestError, send } from './reading'
 import { RetentionForm } from './Retention'
 
-export type Managing = { action: 'retention', feed?: Feed } | { action: 'add' } | { action: 'edit' | 'url' | 'problem', feed: Feed } | { action: 'remove', feed: Feed }
-type Manage = (managing: Managing) => void
+export type Managing = { action: 'add' } | { action: 'edit' | 'url' | 'problem', feed: Feed } | { action: 'remove', feed: Feed }
+  | { action: 'retention', feed?: Feed }
+  | { action: 'folder', folder?: Folder } | { action: 'delete', folder: Folder } | { action: 'transfer' }
+export type Manage = (managing: Managing) => void
 type Refresh = ReturnType<typeof useRefresh>
 
-function Failure({ error }: { error: Error | null }) {
+export function Failure({ error }: { error: Error | null }) {
   if (!error) return null
   const { title, help } = explain(error)
   return <Banner role="alert" status="error" title={title} description={help} />
@@ -226,51 +229,73 @@ function EditFeed({ feed, folders, onClose }: { feed: Feed, folders: Folder[], o
   </form>
 }
 
-const titles = { retention: 'Entry retention', add: 'Add a feed', edit: 'Edit feed', url: 'Change feed address' }
+function formTitle(form: Managing, explained?: Feed) {
+  switch (form.action) {
+    case 'retention': return 'Entry retention'
+    case 'add': return 'Add a feed'
+    case 'edit': return 'Edit feed'
+    case 'url': return 'Change feed address'
+    case 'folder': return form.folder ? 'Edit folder' : 'New folder'
+    case 'transfer': return 'Import and export'
+    default: return explained ? trouble(explained)?.title ?? 'This feed works again' : 'You no longer follow this feed'
+  }
+}
 
-export function ManageDialogs({ managing, manage, feeds, refresh, folders, onClose, onAdded, onRemoved, onFixed }: {
+/** Deletes something that may already have been removed elsewhere. */
+async function discard(path: string) {
+  try {
+    await send('DELETE', path)
+  } catch (error) {
+    if (!(error instanceof RequestError && error.status === 404)) throw error
+  }
+}
+
+export function ManageDialogs({ managing, manage, feeds, refresh, folders, onClose, onAdded, onRemoved, onFolderDeleted, onFixed }: {
   managing: Managing | null, manage: Manage, feeds: Feed[], refresh: Refresh, folders: Folder[], onClose: () => void,
-  onAdded: (notice?: string) => void, onRemoved: (feed: Feed) => void,
+  onAdded: (notice?: string) => void, onRemoved: (feed: Feed) => void, onFolderDeleted: (folder: Folder) => void,
   /** The last refresh result may complain about a feed that has changed since. */
   onFixed: () => void,
 }) {
   const client = useQueryClient()
   const remove = useMutation({
-    mutationFn: async (feed: Feed) => {
-      try {
-        await send('DELETE', 'feeds/' + feed.id)
-      } catch (error) {
-        // Already removed elsewhere.
-        if (!(error instanceof RequestError && error.status === 404)) throw error
-      }
-    },
+    mutationFn: (feed: Feed) => discard('feeds/' + feed.id),
     onSuccess: async (_, feed) => {
       onRemoved(feed)
       onFixed()
       await reload(client, true)
     },
   })
+  const removeFolder = useMutation({
+    mutationFn: (folder: Folder) => discard('folders/' + folder.id),
+    onSuccess: async (_, folder) => {
+      onFolderDeleted(folder)
+      await reload(client, true)
+    },
+  })
   function close() {
-    if (remove.isPending) return
+    if (remove.isPending || removeFolder.isPending) return
     remove.reset()
+    removeFolder.reset()
     onClose()
   }
   const removing = managing?.action === 'remove' ? managing.feed : null
-  const form = managing && managing.action !== 'remove' ? managing : null
+  const deleting = managing?.action === 'delete' ? managing.folder : null
+  const form = managing && managing.action !== 'remove' && managing.action !== 'delete' ? managing : null
   // Unlike a form, an explanation follows the feed's current state.
   const explained = form?.action === 'problem' ? feeds.find(feed => feed.id === form.feed.id) : undefined
   return <>
     <Dialog isOpen={!!form} onOpenChange={open => { if (!open) close() }}
       purpose={form?.action === 'problem' ? 'info' : 'form'} width={480}>
       {form && <Layout header={<DialogHeader onOpenChange={close}
-        title={form.action !== 'problem' ? titles[form.action]
-          : explained ? trouble(explained)?.title ?? 'This feed works again' : 'You no longer follow this feed'}
-        subtitle={form.action === 'add' ? undefined : form.feed ? name(form.feed) : 'Library default'} />}
+        title={formTitle(form, explained)}
+        subtitle={'feed' in form && form.feed ? name(form.feed) : form.action === 'retention' ? 'Library default' : undefined} />}
         content={<LayoutContent>
-          {form.action === 'retention' ? <RetentionForm feed={form.feed?.id ?? null} close={close} />
-            : form.action === 'add' ? <AddFeedForm folders={folders} onAdded={onAdded} onClose={close} />
+          {form.action === 'add' ? <AddFeedForm folders={folders} onAdded={onAdded} onClose={close} />
+            : form.action === 'retention' ? <RetentionForm feed={form.feed?.id ?? null} close={close} />
             : form.action === 'edit' ? <EditFeed feed={form.feed} folders={folders} onClose={close} />
               : form.action === 'url' ? <ChangeAddress feed={form.feed} onClose={close} onFixed={onFixed} />
+                : form.action === 'folder' ? <FolderForm folder={form.folder} folders={folders} feeds={feeds} onClose={close} />
+                : form.action === 'transfer' ? <Transfer feeds={feeds} folders={folders} onClose={close} />
                 : explained && <VStack gap={4}>
                   <TroubleDetails feed={explained} hasHelp />
                   {trouble(explained) && <TroubleActions feed={explained} manage={manage} refresh={refresh} />}
@@ -283,6 +308,12 @@ export function ManageDialogs({ managing, manage, feeds, refresh, folders, onClo
         : 'This also deletes its articles from fft, including starred ones. You can’t undo this.'}
       actionLabel="Remove" isActionLoading={remove.isPending}
       onAction={() => { if (removing) remove.mutate(removing, { onSuccess: onClose }) }} />
+    <AlertDialog isOpen={!!deleting} onOpenChange={open => { if (!open) close() }}
+      title={deleting ? `Delete ${deleting.name}?` : 'Delete folder?'}
+      description={removeFolder.error ? `Couldn’t delete the folder. ${explain(removeFolder.error).help}`
+        : 'Its feeds and their articles stay. The feeds are then in no folder.'}
+      actionLabel="Delete" isActionLoading={removeFolder.isPending}
+      onAction={() => { if (deleting) removeFolder.mutate(deleting, { onSuccess: onClose }) }} />
   </>
 }
 
@@ -357,15 +388,18 @@ export function RefreshStatus({ refresh, onShow, onDismiss }: {
   </VStack>
 }
 
-export function Welcome({ folders, onAdded }: { folders: Folder[], onAdded: (notice?: string) => void }) {
+export function Welcome({ folders, manage, onAdded }: { folders: Folder[], manage: Manage, onAdded: (notice?: string) => void }) {
   return <Center axis="both" padding={6} style={{ minHeight: '100%' }}>
     <VStack gap={4} hAlign="stretch" style={{ width: '100%', maxWidth: '25rem' }}>
       <Heading level={1}>Add your first feed</Heading>
       <Text>Follow a blog, news site or podcast, and its new articles show up here.
         Enter its address and fft looks for the feed.</Text>
       <AddFeedForm folders={folders} onAdded={onAdded} />
-      <Text color="secondary">Coming from another reader? Export your feeds as OPML, then run
-        “fft import subscriptions.opml” in a terminal.</Text>
+      <Text color="secondary">Coming from another reader? Export your feeds there as OPML, then import the file here.</Text>
+      <HStack gap={2} wrap="wrap">
+        <Button label="Import feeds" variant="secondary" onClick={() => manage({ action: 'transfer' })} />
+        <Button label="New folder" variant="secondary" onClick={() => manage({ action: 'folder' })} />
+      </HStack>
     </VStack>
   </Center>
 }
