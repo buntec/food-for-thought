@@ -1,6 +1,38 @@
 use std::{fs, path::Path};
 
+fn git(args: &[&str]) -> Option<String> {
+    let output = std::process::Command::new("git").args(args).output().ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+fn commit() -> String {
+    println!("cargo:rerun-if-env-changed=FFT_COMMIT");
+    if let Ok(commit) = std::env::var("FFT_COMMIT") {
+        return commit;
+    }
+    // Source archives may be unpacked inside an unrelated checkout.
+    if !Path::new(".git").exists() {
+        return "unknown".into();
+    }
+    // HEAD itself only changes on checkout. Watch the branch too, including in worktrees.
+    for name in [
+        "HEAD".into(),
+        git(&["symbolic-ref", "-q", "HEAD"]).unwrap_or_default(),
+    ] {
+        if !name.is_empty()
+            && let Some(path) = git(&["rev-parse", "--git-path", &name])
+        {
+            println!("cargo:rerun-if-changed={path}");
+        }
+    }
+    git(&["rev-parse", "HEAD"]).unwrap_or_else(|| "unknown".into())
+}
+
 fn main() {
+    println!("cargo:rustc-env=FFT_COMMIT={}", commit());
     println!("cargo::rustc-check-cfg=cfg(embed_frontend)");
     println!("cargo:rerun-if-changed=build.rs");
     if std::env::var("PROFILE").unwrap() == "release" {

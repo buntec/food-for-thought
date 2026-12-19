@@ -9,7 +9,7 @@ use clap::{Parser, Subcommand};
 use fft_core::{Config, ConfigError, Paths};
 
 #[derive(Parser)]
-#[command(version, about)]
+#[command(version = concat!(env!("CARGO_PKG_VERSION"), " (", env!("FFT_COMMIT"), ")"), about)]
 struct Cli {
     /// Directory containing config.toml
     #[arg(long, global = true, env = "FFT_CONFIG_DIR", hide_env_values = true)]
