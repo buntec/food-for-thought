@@ -68,9 +68,8 @@ your phone. The phone must be connected to the same tailnet. The code holds only
 You can also turn this on in the reader, with **Settings** or the phone button next to it, **Open on phone**, which shows
 the same code. Settings also show who is allowed, and what to do if something is wrong.
 
-The first visit can take a few seconds while
-Tailscale gets a certificate. fft runs `tailscale serve` for as long as it runs itself, and keeps listening only on
-localhost. The server works as usual on this machine, even if Tailscale isn't ready yet. It then says what to do and
+The first visit can take a few seconds while Tailscale gets a certificate. fft runs `tailscale serve` for as long as it
+runs itself, and keeps listening only on localhost. The server works as usual on this machine, even if Tailscale isn't ready yet. It then says what to do and
 tries again by itself.
 
 Only the Tailscale user who owns this machine can open the reader. To let others in, add their logins as
