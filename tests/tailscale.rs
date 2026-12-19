@@ -30,8 +30,10 @@ sessions() {
   done
 }
 case "$*" in
-"status --json --peers=false")
+"status --json --peers=false"|"status --json")
   [ -e "$dir/status" ] || fail 'failed to connect to local Tailscale service; is Tailscale running?'
+  # Older versions name the owner only here.
+  [ "$*" = "status --json" ] && [ -e "$dir/status.full" ] && exec cat "$dir/status.full"
   cat "$dir/status" ;;
 "serve status --json")
   printf '{%s,"Foreground":{' "$(cat "$dir/background")"
@@ -101,6 +103,10 @@ impl World {
     }
 
     fn status(&self, change: impl FnOnce(&mut Value)) {
+        self.status_in("status", change);
+    }
+
+    fn status_in(&self, file: &str, change: impl FnOnce(&mut Value)) {
         let mut status = json!({
             "Version": "1.102.3-t9329c3677",
             "BackendState": "Running",
@@ -110,12 +116,15 @@ impl World {
             "CertDomains": [NAME],
         });
         change(&mut status);
-        self.write("status", &status.to_string());
+        self.write(file, &status.to_string());
     }
 
     fn serve(&self, args: &[&str]) -> Server {
+        // Tests put their own commands first.
+        let system = std::env::var("PATH").unwrap();
         let mut child = Command::new(env!("CARGO_BIN_EXE_fft"))
             .args(["serve", "--port", "0"])
+            .env("PATH", format!("{}:{system}", self.path("bin").display()))
             .args(args)
             .env("FFT_CONFIG_DIR", self.dir.path())
             .env("FFT_DATA_DIR", self.dir.path())
@@ -176,12 +185,32 @@ impl World {
         }
     }
 
-    /// Process group of the guard, as fft recorded it.
-    fn guard(&self) -> i32 {
-        let saved = fs::read_to_string(self.path("tailscale.json")).unwrap();
-        let saved: Value = serde_json::from_str(&saved).unwrap();
-        saved["running"]["group"].as_i64().unwrap() as i32
+    fn wait_until(&self, what: &str, done: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(20), "{what}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
+
+    fn saved(&self) -> Value {
+        let saved = fs::read_to_string(self.path("tailscale.json")).unwrap();
+        serde_json::from_str(&saved).unwrap()
+    }
+
+    /// Process groups of the guards that fft recorded.
+    fn guards(&self) -> Vec<i32> {
+        let saved = self.saved();
+        let running = saved["running"].as_array().unwrap().iter();
+        running
+            .map(|running| running["group"].as_i64().unwrap() as i32)
+            .collect()
+    }
+}
+
+fn kill(process: i32, signal: i32) {
+    // SAFETY: a plain system call without memory arguments.
+    unsafe { libc::kill(process, signal) };
 }
 
 struct Server {
@@ -240,8 +269,7 @@ impl Server {
     }
 
     fn signal(&self, signal: i32) {
-        // SAFETY: a plain system call without memory arguments.
-        unsafe { libc::kill(self.child.id() as i32, signal) };
+        kill(self.child.id() as i32, signal);
     }
 
     fn stop(mut self) {
@@ -305,13 +333,27 @@ async fn only_allowed_tailscale_users_get_in() {
     // Other names could belong to other websites.
     let other = server.proxied(target, "evil.example").header(login, OWNER);
     assert_eq!(other.send().await.unwrap().status(), 403);
-    // Even if someone pointed Tailscale at the passwordless listener.
+    // Even if someone pointed Tailscale at the passwordless listener, and chose
+    // a Host that it accepts. These headers are always there.
     let local = format!("http://{}", server.local);
-    let misdirected = server.proxied(&local, NAME).header(login, OWNER);
-    assert_eq!(
-        misdirected.send().await.unwrap().status(),
-        StatusCode::FORBIDDEN
-    );
+    for host in [NAME, &server.local] {
+        for identity in [None, Some((login, OWNER)), Some((funnel, "?1"))] {
+            let mut request = server
+                .proxied(&local, host)
+                .header("X-Forwarded-Host", host)
+                .header("X-Forwarded-Proto", "https")
+                .header("X-Forwarded-For", "100.64.0.9");
+            if let Some((name, value)) = identity {
+                request = request.header(name, value);
+            }
+            let status = request.send().await.unwrap().status();
+            assert_eq!(status, StatusCode::FORBIDDEN, "{host} {identity:?}");
+        }
+    }
+    let marked = server.proxied(&local, &server.local).header(funnel, "?1");
+    assert_eq!(marked.send().await.unwrap().status(), StatusCode::FORBIDDEN);
+    let direct = server.proxied(&local, &server.local);
+    assert_eq!(direct.send().await.unwrap().status(), 200);
     server.stop();
     world.wait_for_no_sessions();
 }
@@ -450,10 +492,9 @@ async fn crashes_leave_nothing_behind() {
     // `pkill -9 fft` also kills the guard, which leaves tailscale running.
     let server = world.serve(&["--tailscale"]);
     server.line();
-    let guard = world.guard();
+    let guard = world.guards()[0];
     server.signal(libc::SIGSTOP);
-    // SAFETY: a plain system call without memory arguments.
-    unsafe { libc::kill(guard, libc::SIGKILL) };
+    kill(guard, libc::SIGKILL);
     server.signal(libc::SIGKILL);
     drop(server);
     let leftover = world.sessions();
@@ -469,6 +510,110 @@ async fn crashes_leave_nothing_behind() {
     let second = world.serve(&["--tailscale"]);
     assert!(second.line().ends_with(":8443"));
     assert_eq!(world.sessions().len(), 2);
+    assert_eq!(world.guards().len(), 2);
+
+    // Nor do they forget it. A third one ends only what nobody looks after.
+    let [_, guard] = world.guards()[..] else {
+        panic!("{:?}", world.guards());
+    };
+    second.signal(libc::SIGSTOP);
+    kill(guard, libc::SIGKILL);
+    drop(second);
+    assert_eq!(world.sessions().len(), 2);
+    let third = world.serve(&[]);
+    world.wait_until("leftover remains", || world.sessions().len() == 1);
+    assert_eq!(world.sessions()[0].0, 443);
+    world.wait_until("wrong records", || world.guards().len() == 1);
+    third.stop();
+    assert_eq!(world.sessions().len(), 1);
+    first.stop();
+    assert!(world.sessions().is_empty() && world.guards().is_empty());
+}
+
+#[tokio::test]
+async fn survives_the_death_of_its_guard() {
+    let world = World::new();
+    let server = world.serve(&[]);
+    server.switch(true).await;
+    server.wait_for("on").await;
+    let [(_, target)] = &world.sessions()[..] else {
+        panic!("{:?}", world.sessions());
+    };
+    kill(world.guards()[0], libc::SIGKILL);
+    world.wait_until(
+        "not set up again",
+        || matches!(&world.sessions()[..], [(443, new)] if new != target),
+    );
+    server.wait_for("on").await;
+    server.switch(false).await;
+    world.wait_for_no_sessions();
+    world.wait_until("record remains", || world.guards().is_empty());
+
+    // If fft can't look for the leftover, it remembers it and keeps the local
+    // port, so that nothing else ends up on the tailnet.
+    server.switch(true).await;
+    server.wait_for("on").await;
+    let (_, target) = world.sessions().remove(0);
+    let guard = world.guards()[0];
+    fs::create_dir_all(world.path("bin")).unwrap();
+    world.script("bin/ps", "#!/bin/sh\nexit 1\n");
+    kill(guard, libc::SIGKILL);
+    let published = || world.sessions().iter().any(|session| session.1 == target);
+    world.wait_until("not set up again", || world.sessions().len() == 2);
+    server.switch(false).await;
+    world.wait_until("new session remains", || world.sessions().len() == 1);
+    assert!(published() && world.guards().contains(&guard));
+    let address = target.strip_prefix("http://").unwrap();
+    assert!(std::net::TcpListener::bind(address).is_err());
+    server.stop();
+    assert!(published() && world.guards().contains(&guard));
+    world.remove("bin/ps");
+    let server = world.serve(&[]);
+    world.wait_for_no_sessions();
+    world.wait_until("record remains", || world.guards().is_empty());
+    server.stop();
+}
+
+#[tokio::test]
+async fn servers_for_one_library_keep_each_others_settings() {
+    let world = World::new();
+    let first = world.serve(&[]);
+    first.switch(true).await;
+    first.wait_for("on").await;
+    let second = world.serve(&[]);
+    second.wait_for("on").await;
+    first.switch(false).await;
+    world.wait_until("still serving", || world.sessions().len() == 1);
+    first.stop();
+    second.stop();
+    assert_eq!(world.saved()["enabled"], false);
+    assert!(world.sessions().is_empty() && world.guards().is_empty());
+    let server = world.serve(&[]);
+    assert_eq!(server.status().await["state"], "off");
+    server.stop();
+}
+
+#[tokio::test]
+async fn finds_the_owner_in_older_versions() {
+    let world = World::new();
+    world.write(
+        "config.toml",
+        "[tailscale]\nallow = ['friend@example.com']\n",
+    );
+    world.status(|status| status["User"] = Value::Null);
+    world.status_in("status.full", |_| {});
+    let server = world.serve(&["--tailscale"]);
+    assert!(server.line().ends_with(NAME));
+    let logins = json!([OWNER, "friend@example.com"]);
+    assert_eq!(server.status().await["logins"], logins);
+
+    // Never leave the owner out, nor call the machine tagged.
+    world.remove("status.full");
+    server.switch(true).await;
+    let problem = server.wait_for("problem").await["problem"].clone();
+    assert_eq!(problem["code"], "failed");
+    assert!(problem["message"].as_str().unwrap().contains("who owns"));
+    world.wait_for_no_sessions();
 }
 
 #[tokio::test]
@@ -538,11 +683,20 @@ async fn explains_problems_and_recovers() {
         problem["link"],
         "https://login.tailscale.com/f/serve?node=n1"
     );
-    world.status(|_| {});
+    // The machine can change hands in the meantime. The old owner never gets in.
+    world.status(|status| status["User"]["7"]["LoginName"] = "next@example.com".into());
     world.remove("consent");
-    server.wait_for("on").await;
+    let status = server.wait_for("on").await;
+    assert_eq!(status["logins"], json!(["next@example.com"]));
+    let target = world.sessions()[0].1.clone();
+    for (login, expected) in [(OWNER, 403), ("next@example.com", 200)] {
+        let request = server
+            .proxied(&target, NAME)
+            .header("Tailscale-User-Login", login);
+        assert_eq!(request.send().await.unwrap().status(), expected);
+    }
 
-    // A new owner must not have to wait for a restart.
+    // Nor does a new owner have to wait for a restart.
     world.status(|status| status["User"]["7"]["LoginName"] = "new@example.com".into());
     server.switch(true).await;
     let start = Instant::now();
@@ -552,8 +706,7 @@ async fn explains_problems_and_recovers() {
     }
     // Neither must someone who ended `tailscale serve`, such as by restarting Tailscale.
     let target = world.sessions()[0].1.clone();
-    // SAFETY: a plain system call without memory arguments.
-    unsafe { libc::kill(world.guard(), libc::SIGTERM) };
+    kill(world.guards()[0], libc::SIGTERM);
     let start = Instant::now();
     while world.sessions().first().is_none_or(|s| s.1 == target) {
         assert!(start.elapsed() < Duration::from_secs(20));

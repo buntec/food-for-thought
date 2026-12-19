@@ -24,6 +24,7 @@ use tokio::{
 const OVERRIDE: &str = "FFT_TAILSCALE";
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 const STATE: &str = "tailscale.json";
+const LOCK: &str = "tailscale.lock";
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -92,6 +93,20 @@ impl Problem {
              names of your machines in a public log.",
             Some(link.unwrap_or("https://login.tailscale.com/admin/dns")),
         )
+    }
+
+    /// Not the same as a tagged machine: there is an owner who must get in.
+    fn unknown_owner() -> Self {
+        Self::new(
+            ProblemCode::Failed,
+            "Tailscale doesn't say who owns this machine, so fft can't tell whom to let in. \
+             Restarting Tailscale may help.",
+            None,
+        )
+    }
+
+    pub fn slow() -> Self {
+        Self::failed("`tailscale` took too long to answer")
     }
 
     fn no_owner() -> Self {
@@ -205,12 +220,20 @@ struct RawUser {
     login: String,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Owner {
+    Login(String),
+    /// The machine belongs to the tailnet instead of a person.
+    Tagged,
+    /// Before 1.102, Tailscale names the owner only together with all peers.
+    Unknown,
+}
+
 /// This machine on its tailnet, once Tailscale is ready to serve.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Machine {
     pub name: String,
-    /// Tagged machines belong to the tailnet instead of a person.
-    pub owner: Option<String>,
+    pub owner: Owner,
     pub addresses: Vec<IpAddr>,
     pub https: bool,
 }
@@ -249,13 +272,14 @@ impl Machine {
             return Err(Problem::https_disabled(None));
         }
         let owner = if node.tags.is_some_and(|tags| !tags.is_empty()) {
-            None
+            Owner::Tagged
         } else {
             status
                 .user
                 .and_then(|mut users| users.remove(&node.user.to_string()))
                 .map(|user| user.login)
                 .filter(|login| !login.is_empty())
+                .map_or(Owner::Unknown, Owner::Login)
         };
         Ok(Self {
             name,
@@ -265,9 +289,18 @@ impl Machine {
         })
     }
 
+    /// Whether the address and the rule for who gets in are still right.
+    pub fn same(&self, other: &Self) -> bool {
+        (&self.name, &self.owner, &self.addresses) == (&other.name, &other.owner, &other.addresses)
+    }
+
     /// The owner and everyone on the allowlist.
     pub fn logins(&self, allow: &[String]) -> Result<Vec<String>, Problem> {
-        let mut logins: Vec<String> = self.owner.iter().cloned().collect();
+        let mut logins = match &self.owner {
+            Owner::Login(login) => vec![login.clone()],
+            Owner::Tagged => Vec::new(),
+            Owner::Unknown => return Err(Problem::unknown_owner()),
+        };
         for login in allow {
             if !logins.contains(login) {
                 logins.push(login.clone());
@@ -339,12 +372,20 @@ impl Setup {
 const ALTERNATIVES: std::ops::RangeInclusive<u16> = 8443..=8452;
 
 #[derive(Debug, Clone)]
-pub(crate) struct Tailscale(PathBuf);
+pub(crate) struct Tailscale {
+    program: PathBuf,
+    /// How long commands that only read may take.
+    timeout: Duration,
+}
 
 impl Tailscale {
+    pub fn new(program: PathBuf, timeout: Duration) -> Self {
+        Self { program, timeout }
+    }
+
     pub fn locate() -> Result<Self, Problem> {
         if let Some(path) = std::env::var_os(OVERRIDE) {
-            return Ok(Self(path.into()));
+            return Ok(Self::new(path.into(), COMMAND_TIMEOUT));
         }
         let name = format!("tailscale{}", std::env::consts::EXE_SUFFIX);
         let path = std::env::var_os("PATH").unwrap_or_default();
@@ -360,20 +401,20 @@ impl Tailscale {
             .map(|dir| dir.join(&name))
             .chain(usual.map(PathBuf::from))
             .find(|path| path.is_absolute() && path.is_file())
-            .map(Self)
+            .map(|path| Self::new(path, COMMAND_TIMEOUT))
             .ok_or_else(Problem::missing)
     }
 
     /// Run a command that only reads. `None` if it takes too long.
     async fn read(&self, args: &[&str]) -> Result<Option<Vec<u8>>, Problem> {
-        let output = Command::new(&self.0)
+        let output = Command::new(&self.program)
             .args(args)
             // The macOS app's binary doubles as the command.
             .env("TAILSCALE_BE_CLI", "1")
             .stdin(Stdio::null())
             .kill_on_drop(true)
             .output();
-        let output = match timeout(COMMAND_TIMEOUT, output).await {
+        let output = match timeout(self.timeout, output).await {
             Err(_) => return Ok(None),
             Ok(Err(error)) if error.kind() == io::ErrorKind::NotFound => {
                 return Err(Problem::missing());
@@ -390,8 +431,20 @@ impl Tailscale {
     }
 
     pub async fn machine(&self) -> Result<Option<Machine>, Problem> {
-        let json = self.read(&["status", "--json", "--peers=false"]).await?;
-        json.map(|json| Machine::parse(&json)).transpose()
+        // Large tailnets have thousands of peers, so ask for them only if needed.
+        for args in [
+            &["status", "--json", "--peers=false"][..],
+            &["status", "--json"],
+        ] {
+            let Some(json) = self.read(args).await? else {
+                return Ok(None);
+            };
+            let machine = Machine::parse(&json)?;
+            if machine.owner != Owner::Unknown {
+                return Ok(Some(machine));
+            }
+        }
+        Err(Problem::unknown_owner())
     }
 
     pub async fn setup(&self) -> Result<Option<Setup>, Problem> {
@@ -407,9 +460,8 @@ impl Tailscale {
     /// The first free port. `last` comes first, so that the address stays the
     /// same, and gets a moment in case an earlier fft is still letting go of it.
     pub async fn free_port(&self, machine: &Machine, last: Option<u16>) -> Result<u16, Problem> {
-        let slow = || Problem::failed("`tailscale` took too long to answer");
         for attempt in 0..8 {
-            let used = self.setup().await?.ok_or_else(slow)?.ports();
+            let used = self.setup().await?.ok_or_else(Problem::slow)?.ports();
             if let Some(port) = last {
                 if !used.contains(&port) && !machine.listens(port).await {
                     return Ok(port);
@@ -436,7 +488,7 @@ impl Tailscale {
         let mut command = Command::new(executable);
         command
             .args(["tailscale-guard", "--"])
-            .arg(&self.0)
+            .arg(&self.program)
             .args(serve_args(port, target))
             .env("TAILSCALE_BE_CLI", "1")
             .stdin(Stdio::piped())
@@ -507,7 +559,7 @@ impl Guard {
             .is_err()
         {
             tracing::warn!("tailscale serve did not stop in time");
-            let _ = self.child.start_kill();
+            let _ = self.child.kill().await;
         }
     }
 }
@@ -562,16 +614,16 @@ async fn guard(program: &OsStr, args: &[OsString]) -> io::Result<()> {
     child.kill().await
 }
 
-/// What fft remembers between runs.
-#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq)]
+/// What fft remembers between runs, shared by all servers for a library.
+#[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Saved {
     /// Turned on in the settings.
     pub enabled: bool,
     /// The last port, so that addresses on other devices keep working.
     pub port: Option<u16>,
-    /// The `tailscale serve` that runs now, or ran when fft was killed.
-    pub running: Option<Running>,
+    /// Each `tailscale serve` that runs now, or ran when its fft was killed.
+    pub running: Vec<Running>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -583,58 +635,98 @@ pub(crate) struct Running {
 }
 
 impl Saved {
-    pub fn load(dir: &Path) -> Self {
+    pub fn load(dir: &Path) -> io::Result<Self> {
         let path = dir.join(STATE);
         match fs::read(&path) {
-            Ok(json) => serde_json::from_slice(&json).unwrap_or_else(|error| {
+            Ok(json) => Ok(serde_json::from_slice(&json).unwrap_or_else(|error| {
                 tracing::warn!(path = %path.display(), %error, "ignoring invalid Tailscale state");
                 Self::default()
-            }),
-            Err(error) => {
-                if error.kind() != io::ErrorKind::NotFound {
-                    tracing::warn!(path = %path.display(), %error, "cannot read Tailscale state");
-                }
-                Self::default()
-            }
+            })),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error),
         }
     }
 
-    pub fn store(&self, dir: &Path) -> io::Result<()> {
-        let mut file = tempfile::NamedTempFile::new_in(dir)?;
-        serde_json::to_writer(&mut file, self)?;
-        file.flush()?;
-        file.persist(dir.join(STATE)).map_err(|e| e.error)?;
-        Ok(())
+    /// Change the current state, not a copy from earlier, which another server
+    /// may have changed since.
+    pub async fn change(
+        dir: &Path,
+        change: impl FnOnce(&mut Self) + Send + 'static,
+    ) -> io::Result<()> {
+        let dir = dir.to_owned();
+        tokio::task::spawn_blocking(move || {
+            // Closing the file unlocks it. Never remove it while others can open it.
+            let lock = fs::File::options()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(dir.join(LOCK))?;
+            lock.lock()?;
+            let mut saved = Self::load(&dir)?;
+            change(&mut saved);
+            let mut file = tempfile::NamedTempFile::new_in(&dir)?;
+            serde_json::to_writer(&mut file, &saved)?;
+            file.flush()?;
+            file.persist(dir.join(STATE)).map_err(|e| e.error)?;
+            Ok(())
+        })
+        .await?
     }
 }
 
-/// The guard ends `tailscale serve` even if fft crashes. Only if both were
-/// killed can it still run, pointing at a port that anyone may use by now.
-pub(crate) async fn end_leftover(running: &Running) {
+/// End what is left of a `tailscale serve` whose guard is gone. It would keep
+/// publishing a port that any program may use by now. True once nothing is
+/// left, false if the guard is alive, as another server is using it.
+pub(crate) async fn end_leftover(running: &Running) -> io::Result<bool> {
     #[cfg(unix)]
-    {
+    for attempt in 0..10 {
         let list = Command::new("ps")
             .args(["-A", "-ww", "-o", "pid=,pgid=,command="])
             .stdin(Stdio::null())
             .kill_on_drop(true)
             .output();
-        let Ok(Ok(list)) = timeout(COMMAND_TIMEOUT, list).await else {
-            tracing::warn!("cannot look for a leftover tailscale serve");
-            return;
+        let list = timeout(COMMAND_TIMEOUT, list)
+            .await
+            .map_err(|_| io::Error::other("ps took too long"))??;
+        if !list.status.success() || list.stdout.is_empty() {
+            return Err(io::Error::other("ps failed"));
+        }
+        let Some(left) = leftovers(&String::from_utf8_lossy(&list.stdout), running) else {
+            return Ok(false);
         };
-        for pid in leftovers(&String::from_utf8_lossy(&list.stdout), running) {
+        if left.is_empty() {
+            return Ok(true);
+        }
+        let signal = if attempt < 5 {
+            libc::SIGTERM
+        } else {
+            libc::SIGKILL
+        };
+        for pid in left {
             tracing::info!(pid, port = running.port, "ending leftover tailscale serve");
             // SAFETY: a plain system call without memory arguments.
-            unsafe { libc::kill(pid, libc::SIGTERM) };
+            if unsafe { libc::kill(pid, signal) } != 0 {
+                let error = io::Error::last_os_error();
+                if error.raw_os_error() != Some(libc::ESRCH) {
+                    return Err(error);
+                }
+            }
         }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    #[cfg(unix)]
+    return Err(io::Error::other("it is still running"));
     #[cfg(not(unix))]
-    let _ = running;
+    {
+        let _ = running;
+        Ok(true)
+    }
 }
 
 /// Process IDs can be reused, so the group and the full arguments must match.
+/// `None` if the guard is alive.
 #[cfg(unix)]
-fn leftovers(list: &str, running: &Running) -> Vec<libc::pid_t> {
+fn leftovers(list: &str, running: &Running) -> Option<Vec<libc::pid_t>> {
     let args = serve_args(running.port, &running.target).join(" ");
     let group = i64::from(running.group);
     let mut found = Vec::new();
@@ -648,12 +740,11 @@ fn leftovers(list: &str, running: &Running) -> Vec<libc::pid_t> {
             continue;
         }
         if pid == group {
-            // The guard is alive, so another fft is using this setup.
-            return Vec::new();
+            return None;
         }
         found.extend(libc::pid_t::try_from(pid));
     }
-    found
+    Some(found)
 }
 
 #[cfg(test)]
@@ -696,9 +787,19 @@ mod tests {
         let mut tagged = status();
         tagged["Self"]["Tags"] = json!(["tag:server"]);
         let machine = parse(&tagged).unwrap();
-        assert_eq!(machine.owner, None);
+        assert_eq!(machine.owner, Owner::Tagged);
         assert_eq!(machine.logins(&[]).unwrap_err().code, ProblemCode::NoOwner);
         assert_eq!(machine.logins(&allow[..1]).unwrap(), ["friend@example.com"]);
+
+        // Without its user, the owner must not be left out silently.
+        let mut unknown = status();
+        unknown["User"] = Value::Null;
+        let machine = parse(&unknown).unwrap();
+        assert_eq!(machine.owner, Owner::Unknown);
+        assert_eq!(
+            machine.logins(&allow).unwrap_err().code,
+            ProblemCode::Failed
+        );
     }
 
     #[test]
@@ -763,8 +864,8 @@ mod tests {
         let mut machine = parse(&status()).unwrap();
         machine.addresses = vec![[127, 0, 0, 1].into()];
         assert!(machine.listens(port).await);
-        drop(listener);
-        assert!(!machine.listens(port).await);
+        // A port that nothing uses. Others could be taken by tests that run now.
+        assert!(!machine.listens(1).await);
     }
 
     #[test]
@@ -797,8 +898,8 @@ mod tests {
             "  71    70 /bin/sh {serve}\n  72 70 {serve}\n  73 73 {serve}\n  74 70 vim\n  \
              75 70 {serve}0\n"
         );
-        assert_eq!(leftovers(&list, &running), [71, 72]);
+        assert_eq!(leftovers(&list, &running), Some(vec![71, 72]));
         let guarded = format!("70 70 fft tailscale-guard -- {serve}\n{list}");
-        assert!(leftovers(&guarded, &running).is_empty());
+        assert_eq!(leftovers(&guarded, &running), None);
     }
 }

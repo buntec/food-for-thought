@@ -36,7 +36,8 @@ Links from other sites can open the reader in a top-level tab. Cross-site API re
 embedded frames and background fetches are denied. Set `log_level = "debug"` to see
 the listener address and reason for policy rejections.
 
-* `local` allows passwordless access on loopback. Never forward a proxy to this port.
+* `local` allows passwordless access on loopback. Never forward a proxy to this port. Requests with
+  `Forwarded`, `X-Forwarded-*` or `Tailscale-*` headers are refused, but not every proxy adds them.
 * `password` is required outside loopback. Run `fft set-password` to set or rotate the password
   interactively or pipe one line on stdin. The data directory holds only a salted Argon2id hash
   in `password.phc`. Rotation and restarts end all sessions. Sessions expire after 12 hours.
@@ -48,7 +49,7 @@ the listener address and reason for policy rejections.
   the trusted proxy's Tailscale-User-Login header. The proxy must strip client-supplied
   identity headers and supply its own. Any local process with access to this port can assert
   that identity, so use this mode only on a trusted host. Requests from Tailscale Funnel are
-  always refused.
+  refused here and on `local` listeners.
 
 ## Tailscale
 
@@ -91,7 +92,8 @@ Any program on this machine could pretend to be a Tailscale user, as with the pa
 a machine whose users you trust.
 
 The [API](api.md#tailscale) can also turn this on and off. fft remembers that choice in `tailscale.json` in the data
-directory. `--tailscale` turns it on regardless.
+directory. `--tailscale` turns it on regardless. If several servers use the same data directory, each has
+its own address, and turning it off applies to the others when they restart.
 
 ## Remote access
 
