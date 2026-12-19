@@ -10,22 +10,37 @@ fn git(args: &[&str]) -> Option<String> {
 
 fn commit() -> String {
     println!("cargo:rerun-if-env-changed=FFT_COMMIT");
-    if let Ok(commit) = std::env::var("FFT_COMMIT") {
-        return commit;
+    if let Ok(commit) = std::env::var("FFT_COMMIT")
+        && !commit.trim().is_empty()
+    {
+        return commit.trim().to_owned();
     }
     // Source archives may be unpacked inside an unrelated checkout.
     if !Path::new(".git").exists() {
         return "unknown".into();
     }
-    // HEAD itself only changes on checkout. Watch the branch too, including in worktrees.
-    for name in [
-        "HEAD".into(),
-        git(&["symbolic-ref", "-q", "HEAD"]).unwrap_or_default(),
-    ] {
-        if !name.is_empty()
-            && let Some(path) = git(&["rev-parse", "--git-path", &name])
+    // The per-worktree reflog tracks commits even when the branch ref is packed.
+    // Never watch a missing file. Cargo would rebuild on every invocation.
+    let watch = |name: &str| {
+        if let Some(path) = git(&["rev-parse", "--git-path", name])
+            && Path::new(&path).exists()
         {
             println!("cargo:rerun-if-changed={path}");
+            return true;
+        }
+        false
+    };
+    watch("HEAD");
+    if !watch("logs/HEAD")
+        && let Some(branch) = git(&["symbolic-ref", "-q", "HEAD"])
+        && !watch(&branch)
+    {
+        // With reflogs disabled the next commit creates a loose ref.
+        watch("packed-refs");
+        if let Some(path) = git(&["rev-parse", "--git-path", &branch])
+            && let Some(parent) = Path::new(&path).ancestors().find(|p| p.is_dir())
+        {
+            println!("cargo:rerun-if-changed={}", parent.display());
         }
     }
     git(&["rev-parse", "HEAD"]).unwrap_or_else(|| "unknown".into())
