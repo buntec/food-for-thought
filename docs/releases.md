@@ -21,9 +21,10 @@ Download the archive and `SHA256SUMS` from the same release. For example, on App
 for version 0.1.0, run these commands in the download directory.
 
 ```sh
-grep '  fft-v0.1.0-macos-arm64.tar.gz$' SHA256SUMS | shasum -a 256 -c -
-tar -xzf fft-v0.1.0-macos-arm64.tar.gz
-./fft-v0.1.0-macos-arm64/fft --version
+archive=fft-v0.1.0-macos-arm64.tar.gz
+awk -v file="$archive" '$2 == file' SHA256SUMS | shasum -a 256 -c - &&
+  tar -xzf "$archive" &&
+  ./fft-v0.1.0-macos-arm64/fft --version
 ```
 
 Continue only if the checksum says OK. A checksum detects a damaged download.
@@ -40,11 +41,11 @@ Check the formula before installing it. Homebrew will check the selected archive
 Create a [local tap](https://docs.brew.sh/How-to-Create-and-Maintain-a-Tap) once.
 
 ```sh
-grep '  fft.rb$' SHA256SUMS | shasum -a 256 -c -
-brew tap-new --no-git local/fft
-cp fft.rb "$(brew --repository local/fft)/Formula/fft.rb"
-brew install local/fft/fft
-fft --version
+grep '  fft[.]rb$' SHA256SUMS | shasum -a 256 -c - &&
+  brew tap-new --no-git local/fft &&
+  cp fft.rb "$(brew --repository local/fft)/Formula/fft.rb" &&
+  brew install local/fft/fft &&
+  fft --version
 ```
 
 For an upgrade, download and check the new formula, repeat the copy and run
