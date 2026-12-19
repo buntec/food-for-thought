@@ -18,7 +18,8 @@ The Rust test suite checks the file byte for byte.
 
 Without a valid session, all other requests to a `password` listener return 401, including GET /health. POST /logout
 returns 204 even then, so it can be repeated. Other sessions stay signed in. The session's
-[live updates](#live-updates) end within a second, which returns its other visible tabs to sign-in. Hidden ones follow when shown.
+[live updates](#live-updates) end within a second.
+The reader also tells the browser's other tabs directly, so that they drop the library even if they are offline.
 Other listeners have neither /login nor /logout and return 404.
 
 ## Subscriptions

@@ -36,6 +36,7 @@ import { name, trouble, useRefresh } from './management'
 import { closeArticle, go, isList, parse, replace, subscribe } from './navigation'
 import { api, limited, queueKey, RequestError, send, useArrivals, useEntries, useReading } from './reading'
 import type { Mode } from './Reader'
+import { noteSignOut } from './session'
 import { ShortcutHelp } from './ShortcutHelp'
 import { hint, useShortcuts, useShortcutSetting } from './shortcuts'
 
@@ -244,6 +245,7 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
   const signOut = useMutation({
     mutationFn: () => send('POST', 'logout', undefined, limited()),
     onSuccess() {
+      noteSignOut()
       announce('Signed out')
       onExpired()
     },

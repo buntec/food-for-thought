@@ -295,3 +295,38 @@ test('there is no sign-out without a password', async ({ page }) => {
   await expect(button(page, 'Settings')).toBeVisible()
   await expect(button(page, 'Sign out')).toHaveCount(0)
 })
+
+for (const isSuspended of [false, true]) {
+  test(`signing out also closes the library in ${isSuspended ? 'a suspended' : 'another'} tab without a connection`, async ({ page, context }) => {
+    await serve(page, { hasPassword: true })
+    const other = await context.newPage()
+    // A suspended tab misses the event.
+    if (isSuspended) await other.addInitScript(() => addEventListener('storage', event => event.stopImmediatePropagation()))
+    await serve(other, { hasPassword: true })
+    for (const tab of [page, other]) {
+      await tab.goto('/')
+      await expect(tab.getByText('Story 120')).toBeVisible()
+    }
+    const show = (state: string) => other.evaluate(state => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state })
+      document.dispatchEvent(new Event('visibilitychange'))
+    }, state)
+    await show('hidden')
+    await other.route('**', route => route.abort())
+
+    await openFeeds(page)
+    await button(page, 'Sign out').click()
+    await expect(page.getByLabel('Password')).toBeVisible()
+    if (isSuspended) {
+      await expect(other.getByText('Story 120')).toBeVisible()
+      await show('visible')
+    }
+    await expect(other.getByLabel('Password')).toBeVisible()
+    await expect(other.getByText(/Story|Feed 1/)).toHaveCount(0)
+
+    // It doesn't affect the next session.
+    await serve(page, { hasPassword: true })
+    await page.reload()
+    await expect(page.getByText('Story 120')).toBeVisible()
+  })
+}
