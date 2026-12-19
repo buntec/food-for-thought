@@ -26,7 +26,8 @@ Most readers can export your subscriptions as an OPML file, usually in their set
 
 1. Choose **Import feeds** on the first page. Later it is **Import and export…** in the **…** menu at the top of the sidebar.
 2. Choose the file and **Import**. fft keeps your folders. Nested ones become one, such as `News / Local`.
-3. fft fetches one feed per second, so a long list takes a while. The articles show up by themselves.
+3. fft fetches one feed per second, so a long list takes a while. A button above the list, such as **14 new
+   entries**, shows what has arrived.
 
 On the command line, this does the same, also while the reader runs:
 

@@ -2,14 +2,14 @@
 <opml version="2.0">
   <head><title>Sample subscriptions</title></head>
   <body>
-    <outline text="Local">
-      <outline type="rss" text="Harbour Light" title="Harbour Light" xmlUrl="http://localhost:8000/harbour/feed.xml" htmlUrl="http://localhost:8000/harbour/"/>
-      <outline type="rss" text="Slow Trails" title="Slow Trails" xmlUrl="http://localhost:8000/trail/feed.xml" htmlUrl="http://localhost:8000/trail/"/>
-    </outline>
+    <outline type="rss" text="The Daily Crumb" title="The Daily Crumb" xmlUrl="http://localhost:8000/crumb/feed.xml" htmlUrl="http://localhost:8000/crumb/"/>
     <outline text="Curious">
       <outline type="rss" text="Low Orbit" title="Low Orbit" xmlUrl="http://localhost:8000/orbit/feed.xml" htmlUrl="http://localhost:8000/orbit/"/>
       <outline type="rss" text="Small Bytes" title="Small Bytes" xmlUrl="http://localhost:8000/bytes/feed.xml" htmlUrl="http://localhost:8000/bytes/"/>
     </outline>
-    <outline type="rss" text="The Daily Crumb" title="The Daily Crumb" xmlUrl="http://localhost:8000/crumb/feed.xml" htmlUrl="http://localhost:8000/crumb/"/>
+    <outline text="Local">
+      <outline type="rss" text="Slow Trails" title="Slow Trails" xmlUrl="http://localhost:8000/trail/feed.xml" htmlUrl="http://localhost:8000/trail/"/>
+      <outline type="rss" text="Harbour Light" title="Harbour Light" xmlUrl="http://localhost:8000/harbour/feed.xml" htmlUrl="http://localhost:8000/harbour/"/>
+    </outline>
   </body>
 </opml>

@@ -8,4 +8,6 @@ export default defineConfig(
   js.configs.recommended,
   ts.configs.recommended,
   hooks.configs.flat.recommended,
+  // Plain JavaScript for Node.js, without types that know its globals.
+  { files: ['scripts/*.mjs'], rules: { 'no-undef': 'off' } },
 )
