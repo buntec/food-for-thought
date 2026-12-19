@@ -2,26 +2,26 @@
 export type Code = "invalid_request" | "invalid_url" | "invalid_opml" | "not_found" | "method_not_allowed" | "conflict" | "not_feed" | "bad_selector" | "fetch_failed" | "rate_limited" | "gone" | "busy" | "changed" | "disabled" | "unsupported" | "internal";
 export type Problem = "gone" | "rate_limited" | "not_feed" | "not_found" | "access_denied" | "server_error" | "unreachable" | "timed_out" | "too_large" | "redirects" | "other";
 export type SelectorField = "item" | "link" | "title" | "date" | "content";
-export type ApiError = { code: Code, message: string, problem: Problem | null, retry_after_seconds: number | null, 
+export type ApiError = { code: Code, message: string, problem: Problem | null, retry_after_seconds: number | null,
 /**
  * The selector to correct after `bad_selector`, if a single one is at fault.
  */
 selector?: SelectorField, };
 export type Feed = { source: string, id: number, url: string, title: string | null, custom_title: string | null, site_url: string | null, icon: string | null, folder_id: number | null, unread: number, last_error: string | null, problem: Problem | null, fetch_interval_seconds: number | null, last_success_at: number | null, retry_after_until: number | null, gone_at: number | null, };
 export type Folder = { id: number, name: string, unread: number, };
-export type AddFeed = { url: string, folder_id?: number | null, 
+export type AddFeed = { url: string, folder_id?: number | null,
 /**
  * Follow this page itself instead of looking for its feeds.
  */
 selectors?: CssSelectors | null, };
 export type CssSelectors = { item: string, link: string, title?: string | null, date?: string | null, content?: string | null, };
 export type CssPage = { url: string, selectors: CssSelectors, };
-export type CssMatch = { title: string | null, url: string | null, published_at: number | null, 
+export type CssMatch = { title: string | null, url: string | null, published_at: number | null,
 /**
  * The start of the content as plain text. Empty if it has none, such as for an image.
  */
 excerpt: string | null, };
-export type CssPreview = { title: string | null, count: number, 
+export type CssPreview = { title: string | null, count: number,
 /**
  * The first matches in page order.
  */
@@ -34,7 +34,7 @@ export type FolderName = { name: string, };
 export type FolderId = { id: number, };
 export type FolderFeeds = { add: Array<number>, remove: Array<number>, };
 export type ImportReport = { added: Array<string>, skipped: Array<string>, invalid: Array<InvalidFeed>, };
-export type InvalidFeed = { 
+export type InvalidFeed = {
 /**
  * None for a feed in the document's head, which isn't an outline.
  */
@@ -54,25 +54,25 @@ export type Updated = { updated: number, };
 export type EntryLookup = { ids: Array<number>, };
 export type MarkRead = { tag_id?: number, snapshot: number, feed_id?: number, folder_id?: number, starred?: boolean, };
 export type TailscaleProblemCode = "missing" | "outdated" | "stopped" | "signed_out" | "needs_approval" | "https_disabled" | "permission" | "no_owner" | "no_port" | "failed";
-export type TailscaleProblem = { code: TailscaleProblemCode, 
+export type TailscaleProblem = { code: TailscaleProblemCode,
 /**
  * What to do about it, as plain text.
  */
-message: string, 
+message: string,
 /**
  * A page that helps to solve it.
  */
 link: string | null, };
 export type TailscaleState = "off" | "starting" | "on" | "problem";
-export type TailscaleStatus = { state: TailscaleState, 
+export type TailscaleStatus = { state: TailscaleState,
 /**
  * Where to open the reader, while `state` is `on`.
  */
-url: string | null, 
+url: string | null,
 /**
  * Tailscale logins that may use the reader, while `state` is `on`.
  */
-logins: Array<string>, 
+logins: Array<string>,
 /**
  * Set while `state` is `problem`.
  */
