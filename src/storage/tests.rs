@@ -485,18 +485,45 @@ async fn search_benchmark() {
     use std::time::Instant;
     let dir = tempfile::tempdir().unwrap();
     let old = Storage::initialize(dir.path(), &MIGRATIONS[..10]).unwrap();
-    old.write(|db| db.execute_batch("
-    BEGIN;
-    WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<300)
-    INSERT INTO feeds(id,url,source,config) SELECT i,'https://feed/'||i,'feed','null' FROM n;
-    WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<300000)
-    INSERT INTO entry_identities(id,feed_id) SELECT i,1+i%300 FROM n;
-    INSERT INTO entries(id,feed_id,title,author,content,published_at)
-    SELECT id,feed_id,'Article '||id,'Author '||feed_id,
-    '<p>News from the city about public transport, architecture and cafés. A new railway station opens in district '||(id%1000)||'.</p>'||
-    iif(id%100=0,'<b>Alpine</b>',''),id FROM entry_identities;
-    INSERT INTO entry_state SELECT id,feed_id,NULL,NULL FROM entries;
-    COMMIT;")).await.unwrap();
+    old.write(|db| {
+        let tx = db.transaction()?;
+        tx.execute_batch("
+            WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<300)
+            INSERT INTO feeds(id,url,source,config) SELECT i,'https://feed/'||i,'feed','null' FROM n;
+            WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<300000)
+            INSERT INTO entry_identities(id,feed_id) SELECT i,1+i%300 FROM n;")?;
+        let mut insert = tx.prepare("INSERT INTO entries(id,feed_id,title,author,content,published_at)
+            VALUES(?1,1+?1%300,'Article '||?1,'Author '||(?1%300),?2,?1)")?;
+        // Sample log-uniform ranks for a few frequent words and a long tail.
+        let words: Vec<_> = (1..=30000).map(|i| format!("word{i} ")).collect();
+        let mut seed = 216_u64;
+        let mut body = String::new();
+        for id in 1..=300000 {
+            body.clear();
+            body.push_str("<h2>Railway</h2>");
+            if id % 100 == 1 {
+                body.push_str("<b>Alpine</b>");
+            }
+            for _ in 0..8 {
+                body.push_str("<p>");
+                for _ in 0..50 {
+                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    let sample = (seed >> 32) as f64 / 4294967296.0;
+                    let rank = 30000_f64.powf(sample) as usize - 1;
+                    if id % 10 == 0 {
+                        body.push(char::from_u32(0x4e00 + (rank % 20000) as u32).unwrap());
+                    } else {
+                        body.push_str(&words[rank]);
+                    }
+                }
+                body.push_str("</p>");
+            }
+            insert.execute(rusqlite::params![id,body])?;
+        }
+        drop(insert);
+        tx.execute_batch("INSERT INTO entry_state SELECT id,feed_id,NULL,NULL FROM entries")?;
+        tx.commit()
+    }).await.unwrap();
     drop(old);
     let size = || std::fs::metadata(dir.path().join(DATABASE)).unwrap().len();
     eprintln!("before {}", size());
@@ -536,7 +563,9 @@ async fn search_backfill_edits_and_cascades() {
     let old = Storage::initialize(dir.path(), &MIGRATIONS[..10]).unwrap();
     old.write(|db| db.execute_batch("INSERT INTO feeds(id,url,source,config) VALUES(1,'https://a','feed','null');
     INSERT INTO entry_identities(id,feed_id) VALUES(1,1);
-    INSERT INTO entries(id,feed_id,title,author,content) VALUES(1,1,'Café','José','<p class=secret>我爱北京市 日本語の文章 ภาษาไทย &amp; co<em>ffee</em></p><script>bad</script><style>bad</style><p hidden>bad</p>');
+    INSERT INTO entries(id,feed_id,title,author,content) VALUES(1,1,'Café','José','<p class=secret>我爱北京市 日本語の文章 ภาษาไทย &amp; co<em>ffee</em></p>
+    <dl><dt>Alpha</dt><dd>beta</dd></dl><details><summary>Spoiler</summary>inside</details>
+    <figure><figcaption>Caption</figcaption></figure>After<header>Head</header><main>Main</main><custom-tag>Extra</custom-tag><script>bad</script><style>bad</style><p hidden>bad</p>');
     INSERT INTO entry_state VALUES(1,1,NULL,1);")).await.unwrap();
     drop(old);
     let db = Storage::open(dir.path()).await.unwrap();
@@ -550,6 +579,7 @@ async fn search_backfill_edits_and_cascades() {
         };
         for q in [
             "cafe jose coffee",
+            "alpha beta spoiler inside caption after head main extra",
             "北京",
             "本語",
             "ไทย",

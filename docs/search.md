@@ -39,19 +39,31 @@ IDs break ties in either order.
   deep, large or slow fragments can be cut short. Attributes and remote
   linked pages are outside the body index.
 
+## Upgrade and storage
+
+The first start after upgrading can take a while. fft backs up the database,
+extracts plain text and builds the index for all existing entries. FTS5 keeps
+its own copy of that text alongside the token index, so the database can more
+than double in size. Allow additional space for the backup and temporary
+write-ahead log.
+
 ## Measurement
 
 After building the frontend, run
 `cargo test --release --lib search_benchmark -- --ignored --nocapture`.
-The test upgrades a database with 300,000 short synthetic HTML articles
-across 300 feeds. On the development machine the upgrade including backup
-took 1.74 seconds. The closed database grew from 88,674,304 to 173,834,240
-bytes (84.6 to 165.8 MiB), excluding the separate backup.
+The test upgrades 300,000 synthetic HTML articles across 300 feeds. Each
+body has eight paragraphs of 50 words drawn from a skewed 30,000-word
+vocabulary. Every tenth article uses 400 unspaced Han characters instead.
+All articles have a common heading and one in 100 has an extra keyword.
+
+On the development machine the upgrade including backup took 51.8 seconds.
+The closed database grew from 1,264,070,656 to 3,048,701,952 bytes
+(1.18 to 2.84 GiB, about 2.4 times the original size), excluding the backup.
 
 | Query | Matches | Relevance | Date |
 | --- | ---: | ---: | ---: |
-| alpine | 3,000 | 4.4 ms | 5.1 ms |
-| railway | 300,000 | 100.8 ms | 52.8 ms |
+| alpine | 3,000 | 34.4 ms | 93.6 ms |
+| railway | 300,000 | 149.0 ms | 412.7 ms |
 
 Times average five first-page searches for 50 hits including excerpts on
 the same connection. They exclude HTTP, rendering and CLI startup. Longer

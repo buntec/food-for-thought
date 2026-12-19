@@ -19,6 +19,8 @@ fn plain(html: &str) -> String {
             }
             continue;
         }
+        // Only inline formatting may split a word. Treat unfamiliar
+        // elements as boundaries so adjacent blocks stay searchable.
         if let Some(el) = n.value().as_element() {
             if open
                 && (hidden(el)
@@ -28,24 +30,40 @@ fn plain(html: &str) -> String {
                     ))
             {
                 skip = Some(n.id());
-            } else if matches!(
+            } else if !matches!(
                 el.name(),
-                "p" | "br"
-                    | "div"
-                    | "section"
-                    | "li"
-                    | "td"
-                    | "th"
-                    | "article"
-                    | "blockquote"
-                    | "pre"
-                    | "h1"
-                    | "h2"
-                    | "h3"
-                    | "h4"
-                    | "h5"
-                    | "h6"
-                    | "hr"
+                "a" | "abbr"
+                    | "acronym"
+                    | "b"
+                    | "bdi"
+                    | "bdo"
+                    | "big"
+                    | "cite"
+                    | "code"
+                    | "data"
+                    | "del"
+                    | "dfn"
+                    | "em"
+                    | "font"
+                    | "i"
+                    | "ins"
+                    | "kbd"
+                    | "mark"
+                    | "q"
+                    | "ruby"
+                    | "s"
+                    | "samp"
+                    | "small"
+                    | "span"
+                    | "strike"
+                    | "strong"
+                    | "sub"
+                    | "sup"
+                    | "time"
+                    | "tt"
+                    | "u"
+                    | "var"
+                    | "wbr"
             ) {
                 text.push(' ');
             }
