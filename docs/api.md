@@ -20,7 +20,8 @@ The Rust test suite checks the file byte for byte.
 | DELETE /folders/{id} | | 204, moves feeds out of the folder |
 | GET /opml | | The library as an OPML file, as from [`fft export`](cli.md#export-opml) |
 | POST /opml | The file's bytes, up to 16 MiB | ImportReport, as from [`fft import`](cli.md#import-opml) |
-| POST /feeds | AddFeed | Subscription |
+| POST /feeds | AddFeed | Subscription. With `selectors`, follows the page itself |
+| POST /feeds/preview | CssPage | CssPreview of what CSS selectors find on a page. Stores nothing |
 | PUT /feeds/{id} | FeedSettings | 204, supply custom_title, folder_id and fetch_interval_seconds. Null clears a field |
 | PUT /feeds/{id}/url | FeedUrl | Subscription, after finding a working feed there |
 | DELETE /feeds/{id} | | 204, also deletes articles and their state |
@@ -32,7 +33,7 @@ The Rust test suite checks the file byte for byte.
 Use `custom_title ?? title ?? url` for display. Publisher updates preserve custom titles.
 The CLI uses the same preference for list and entry summaries.
 A null `icon` means that no usable [site icon](ingestion.md#site-icons-task-232) is known. Show a placeholder of the same size.
-The `source` field is `feed` for built-in feeds or `plugin:NAME` for Luau feeds.
+The `source` field is `feed` for built-in feeds, `css` for pages followed through CSS selectors or `plugin:NAME` for Luau feeds.
 The same URL can have several subscriptions with different sources or options.
 Add plugin subscriptions through the CLI. The API supports listing, organizing,
 refreshing and deleting them. Only an OPML export includes plugin options.
@@ -50,11 +51,29 @@ remain selectable and use the stored display title. For `kind: "choices"`, show 
 candidates in order, including any errors. No subscription has been created yet.
 POST the chosen URL and desired folder ID to /feeds.
 
+### Pages without a feed
+
+Send `selectors` to /feeds/preview to see what they find, then the same `url` and `selectors` to
+POST /feeds to subscribe, which fetches the page again. The [CLI guide](cli.md#follow-an-html-page-with-css-selectors)
+explains each selector. Leave out `title`, `date` or `content`, or use null, if they aren't needed. An empty
+string is an invalid selector. This skips discovery and never returns `choices`.
+
+A preview has the total `count`, the first ten `matches` in page order, and `warnings` about skipped items and
+missing details. `excerpt` is the start of the content as plain text, at most 300 characters like the title. It's null if
+nothing was found and empty for content without text, such as an image. Show all of it as text.
+
+Both requests return `bad_selector` with HTTP 422 if a selector is invalid, matches no items or
+finds no usable link. The error's `selector` names the one to correct and is missing if none is at fault, such as
+for a page that is nested too deeply. `message` has the details. Refreshing such a feed returns the same code.
+The same page with other selectors is another subscription.
+
+### Changing and refreshing feeds
+
 To correct a feed's address, PUT a feed or site URL to /feeds/{id}/url. Discovery works as
 for a new subscription, including `choices` to pick from and PUT again. The address changes
 only together with a successful fetch, so a failed attempt leaves the subscription as it was.
 Articles, their state and the feed's settings stay. Another subscription's URL returns
-`conflict`, and plugin feeds return `unsupported`. If discovery leads to the feed's current
+`conflict`, and plugin and CSS feeds return `unsupported`. If discovery leads to the feed's current
 address, this acts as a refresh of that feed, including its publisher's retry deadline. The old address can be followed again.
 
 A null fetch_interval_seconds uses the default of one hour. Changing it reschedules healthy feeds.
@@ -176,7 +195,7 @@ For a refresh skipped because the deadline is still active, use the result's
 retry_at Unix timestamp instead. Storage diagnostics stay in the server log.
 
 Use invalid_request for input
-errors, invalid_url or not_feed to correct a subscription, not_found to reload
+errors, invalid_url, not_feed or bad_selector to correct a subscription, not_found to reload
 stale data and conflict for duplicate names. Handle listener errors by HTTP
 status before decoding JSON, including 401 for sign-in and 403 for policy denials.
 

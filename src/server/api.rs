@@ -1,7 +1,7 @@
 use crate::{
     feeds::{
-        Candidate, Discovery, DiscoveryError, FeedConfig, FetchError, Problem, Refresh, Scheduler,
-        Skip, discover, discover_replacement,
+        Candidate, Discovery, DiscoveryError, FeedConfig, FeedSource, FetchError, Problem, Refresh,
+        Scheduler, SelectorField, Skip, TemporaryError, discover, discover_replacement,
         opml::{ImportError, Report},
         store_interval,
     },
@@ -72,6 +72,7 @@ async fn change_tags(Extension(db): Db, Json(change): Json<TagChange>) -> Result
 }
 
 mod article;
+mod css;
 mod entries;
 #[cfg(test)]
 mod tests;
@@ -85,6 +86,7 @@ pub(super) fn routes() -> Router {
         .route("/feeds/{id}/url", put(change_url))
         .route("/feeds/{id}/refresh", post(refresh))
         .route("/feeds/refresh", post(refresh_all))
+        .route("/feeds/preview", post(css::preview))
         .route(
             "/opml",
             get(export)
@@ -140,6 +142,8 @@ enum Code {
     Conflict,
     #[error("Response is not a valid feed")]
     NotFeed,
+    #[error("The CSS selectors don't work on this page")]
+    BadSelector,
     #[error("Feed fetch failed")]
     FetchFailed,
     #[error("Feed is rate limited")]
@@ -165,6 +169,10 @@ struct ApiError {
     message: String,
     problem: Option<Problem>,
     retry_after_seconds: Option<u64>,
+    /// The selector to correct after `bad_selector`, if a single one is at fault.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    selector: Option<SelectorField>,
 }
 impl From<Code> for ApiError {
     fn from(code: Code) -> Self {
@@ -173,6 +181,7 @@ impl From<Code> for ApiError {
             message: code.to_string(),
             problem: None,
             retry_after_seconds: None,
+            selector: None,
         }
     }
 }
@@ -189,7 +198,7 @@ impl IntoResponse for ApiError {
             NotFound => Status::NOT_FOUND,
             MethodNotAllowed => Status::METHOD_NOT_ALLOWED,
             Conflict | Busy | Changed | Disabled => Status::CONFLICT,
-            NotFeed | Unsupported => Status::UNPROCESSABLE_ENTITY,
+            NotFeed | BadSelector | Unsupported => Status::UNPROCESSABLE_ENTITY,
             Gone => Status::GONE,
             RateLimited => Status::TOO_MANY_REQUESTS,
             FetchFailed => Status::BAD_GATEWAY,
@@ -225,9 +234,9 @@ impl From<FetchError> for ApiError {
         use std::error::Error;
         let mut message = err.to_string();
         // reqwest omits connection diagnostics from Display.
-        if let FetchError::Temporary(crate::feeds::TemporaryError::Transport(
-            crate::http::HttpError::Request(request),
-        )) = &err
+        if let FetchError::Temporary(TemporaryError::Transport(crate::http::HttpError::Request(
+            request,
+        ))) = &err
             && request.is_connect()
         {
             let mut cause = request.source();
@@ -240,7 +249,12 @@ impl From<FetchError> for ApiError {
             }
         }
         let retry_after_seconds = err.retry_after_seconds();
+        let mut selector = None;
         let code = match err {
+            FetchError::Temporary(TemporaryError::Selector(e)) => {
+                selector = e.field;
+                Code::BadSelector
+            }
             FetchError::NotFeed => Code::NotFeed,
             FetchError::Plugin(e) if e.rate_limit.is_some() => Code::RateLimited,
             FetchError::Plugin(_) | FetchError::Temporary(_) => Code::FetchFailed,
@@ -257,6 +271,7 @@ impl From<FetchError> for ApiError {
             message,
             problem,
             retry_after_seconds,
+            selector,
         }
     }
 }
@@ -376,6 +391,9 @@ struct AddFeed {
     url: String,
     #[cfg_attr(test,ts(optional=nullable))]
     folder_id: Option<i64>,
+    /// Follow this page itself instead of looking for its feeds.
+    #[cfg_attr(test,ts(optional=nullable))]
+    selectors: Option<css::CssSelectors>,
 }
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -418,6 +436,9 @@ async fn add(
 ) -> Result<Json<Subscription>, ApiError> {
     let url = FeedConfig::parse_url(&input.url).map_err(|_| Code::InvalidUrl)?;
     check_folder(&db, input.folder_id).await?;
+    if let Some(selectors) = input.selectors {
+        return css::subscribe(db, http, scheduler, selectors.config(url), input.folder_id).await;
+    }
     let config = FeedConfig::builtin(url.into());
     let mut candidates = tokio::select! {
         biased;

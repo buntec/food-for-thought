@@ -4,7 +4,8 @@ use ego_tree::iter::Edge;
 use rusqlite::{Connection, Result, functions::FunctionFlags, params_from_iter, types::Value};
 use serde::Serialize;
 
-fn plain(html: &str) -> String {
+/// The text a reader of this untrusted HTML would see.
+pub(crate) fn plain(html: &str) -> String {
     let doc = fragment(html);
     let mut text = String::new();
     let mut skip = None;

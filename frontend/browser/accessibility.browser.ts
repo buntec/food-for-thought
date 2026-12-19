@@ -25,6 +25,15 @@ async function transfer(page: Page) {
   await expect(page.getByRole('dialog', { name: 'Import and export' })).toBeVisible()
 }
 
+/** Fills in the form for a page without a feed. */
+async function follow(page: Page) {
+  await button(page, 'Follow a page without a feed').click()
+  const dialog = page.getByRole('dialog', { name: 'Follow a page' })
+  await expect(dialog.getByLabel('Page address')).toBeFocused()
+  await dialog.getByLabel('Page address').fill('example.org')
+  for (const name of ['Item', 'Title', 'Date', 'Content']) await dialog.getByLabel(name + ' selector').fill('article')
+}
+
 const screens: Record<string, { hash?: string, library?: Parameters<typeof serve>[1], ignored?: string, open?: (page: Page) => Promise<void> }> = {
   'the list': {},
   'entry retention': { async open(page) {
@@ -117,6 +126,23 @@ const screens: Record<string, { hash?: string, library?: Parameters<typeof serve
     await choose(page)
   } },
   'a choice of feeds on the first run': { library: { feeds: 0 }, open: choose },
+  'following a page': { library: { feeds: 0 }, open: follow },
+  'a preview of a page': { async open(page) {
+    await openFeeds(page)
+    await button(page, 'Add feed').click()
+    await follow(page)
+    await page.keyboard.press('Enter')
+    await expect(page.getByRole('region', { name: 'Preview' })).toBeFocused()
+  } },
+  'a selector that doesn’t work': { library: { feeds: 0 }, async open(page) {
+    await page.route('**/api/feeds/preview', route => route.fulfill({ status: 422, json: {
+      code: 'bad_selector', problem: 'other', retry_after_seconds: null, selector: 'title',
+      message: `title selector "${'a-long-class-name'.repeat(20)}": invalid CSS selector`,
+    } }))
+    await follow(page)
+    await page.keyboard.press('Enter')
+    await expect(page.getByLabel('Title selector')).toHaveAttribute('aria-invalid', 'true')
+  } },
   'a folder': { hash: 'folder-2/unread', open: page => expect(button(page, 'Refresh')).toBeEnabled() },
   'a failing feed': { hash: 'feed-2/unread', async open(page) {
     await button(page, 'There’s nothing at this address').click()

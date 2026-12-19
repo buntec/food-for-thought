@@ -69,6 +69,8 @@ Preview reports missing fields and invalid dates. With `--json` it returns
 `warnings` if the initial fetch produced any. If no items or no usable links remain, setup fails.
 On refresh, check `fft list` for the error. Existing articles stay available.
 
+The reader has the same under “Add feed”, “Follow a page without a feed”.
+
 ### Use a source plugin
 
 For sites without feeds, install a trusted [Luau](https://luau.org/) plugin in the

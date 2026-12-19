@@ -20,8 +20,8 @@ pub enum TemporaryError {
     Transport(#[from] HttpError),
     #[error("temporary HTTP failure: {0}")]
     Status(StatusCode),
-    #[error("{0}")]
-    Selector(String),
+    #[error(transparent)]
+    Selector(#[from] super::SelectorError),
     #[error("feed parser failed: {0}")]
     Parser(#[from] tokio::task::JoinError),
 }

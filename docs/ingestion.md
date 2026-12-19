@@ -51,7 +51,8 @@ The scheduler matches `feeds::FetchError` directly.
 [CLI setup](cli.md#follow-an-html-page-with-css-selectors) stores source `css`
 and a JSON object containing item, link, title, date and content selector strings.
 Use `FeedConfig::css` with a normalized URL. It trims selectors before duplicate
-checks and stores null for omitted fields. Preview is a command flag only.
+checks and stores null for omitted fields. Preview stores nothing. The CLI has it as
+a flag and the [API](api.md#pages-without-a-feed) as a route of its own.
 Call `FeedSource::fetch_css` with default state for setup to obtain a fetch result
 and warnings. Preview displays the selector output without running transforms. Global transforms run on subscription. Subscribe with the usual
 duplicate check and atomic initial insert. Scheduled fetches go through `Source`.
@@ -71,7 +72,7 @@ final URL and HTML base. Preserve empty placeholders for lazy loading. The reade
 still sanitizes this HTML. Limit combined extracted
 URL, title and content bytes to 16 MiB because nested items can repeat subtrees.
 Leave source IDs unset so resolved links drive standard entry matching.
-`TemporaryError::Selector` triggers normal retry and preserves the previous
+`TemporaryError::Selector` names the selector to correct, if one is at fault. It triggers normal retry and preserves the previous
 validators when the page yields no usable entries.
 
 ## Plugin sources (task 209)

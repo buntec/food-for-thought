@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import type { Entry, Feed, ImportReport, RefreshResult, Subscription } from '../src/api.generated'
+import type { CssPreview, Entry, Feed, ImportReport, RefreshResult, Subscription } from '../src/api.generated'
 
 // Black and white on a transparent background, each invisible in one color scheme without some help.
 const icons = { black: '#000', white: '#fff' }
@@ -9,7 +9,7 @@ export const longTitle = 'An exceptionally long headline about the Donaudampfsch
 
 /** Serves feeds, folders and 120 entries. Every third entry and feed 2 have a very long title, and feeds 2 and 8 fail.
  * Feed 1 has a black icon, feed 2 none, feed 3 a white one and feed 4 one that doesn't load, and so on.
- * Any address leads to a site with two similar feeds. Refreshes find nothing new. */
+ * Any address leads to a site with two similar feeds. A page's preview has long texts and warnings. Refreshes find nothing new. */
 export async function serve(page: Page, { feeds: count = 12, entries: total = 120, isSignedIn = true, delay = 0 } = {}) {
   const feeds = Array.from({ length: count }, (_, i): Feed => {
     const isFailing = i === 1 || i === 7
@@ -50,6 +50,14 @@ export async function serve(page: Page, { feeds: count = 12, entries: total = 12
         title: longTitle + ' ' + number, error: null,
       })) } satisfies Subscription
       switch (path) {
+        case 'feeds/preview': return {
+          title: longTitle, count: 24,
+          matches: Array.from({ length: 10 }, (_, i) => ({
+            title: i ? longTitle : null, url: `https://news.example.org/${'a-long-path-without-spaces-'.repeat(8)}/${i}`,
+            published_at: i % 2 ? 1700000000 : null, excerpt: i === 2 ? null : i === 3 ? '' : (longTitle + ' ').repeat(2),
+          })),
+          warnings: [`title selector "${'.a-long-class-name'.repeat(20)}" matched nothing or was empty in 1 of 24 entries`, 'could not parse 12 dates'],
+        } satisfies CssPreview
         case 'opml': return {
           added: feeds.map(feed => feed.url), skipped: ['https://example.org/' + 'a-long-path-without-spaces-'.repeat(3)],
           invalid: [{ outline: 3, line: 12, title: longTitle, reason: 'missing xmlUrl' }],
