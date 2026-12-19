@@ -103,6 +103,38 @@ pub enum Auth {
 }
 
 impl Listener {
+    /// Probe the password boundary without credentials, proxies or external DNS.
+    pub fn container_health(&self) -> io::Result<()> {
+        use std::io::{BufRead, BufReader};
+        let host = self
+            .origin
+            .as_deref()
+            .and_then(|s| s.split_once("://"))
+            .filter(|_| self.auth == Auth::Password && self.bind.ip().is_unspecified())
+            .ok_or_else(|| io::Error::other("expected wildcard password listener with origin"))?
+            .1;
+        let ip = if self.bind.is_ipv4() {
+            IpAddr::from([127, 0, 0, 1])
+        } else {
+            IpAddr::from(std::net::Ipv6Addr::LOCALHOST)
+        };
+        let timeout = Duration::from_secs(2);
+        let mut stream =
+            std::net::TcpStream::connect_timeout(&SocketAddr::new(ip, self.bind.port()), timeout)?;
+        stream.set_read_timeout(Some(timeout))?;
+        stream.set_write_timeout(Some(timeout))?;
+        write!(
+            stream,
+            "GET /api/health HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+        )?;
+        let mut status = String::new();
+        BufReader::new(stream).read_line(&mut status)?;
+        if !status.starts_with("HTTP/1.1 401 ") {
+            return Err(io::Error::other("expected password challenge"));
+        }
+        Ok(())
+    }
+
     pub fn local(port: u16) -> Self {
         Self {
             bind: ([127, 0, 0, 1], port).into(),

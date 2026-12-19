@@ -1,5 +1,7 @@
 # Releases and upgrades
 
+See [Docker and native services](deployment.md) for installation and upgrades.
+
 ## Choosing a binary
 
 Each archive contains `fft`, the project license and third-party notices.
@@ -85,7 +87,7 @@ Before 23 March move both Linux jobs to native Ubuntu 24.04 runners with
    the schema and supported plugin versions. Run `just ci`.
 2. Run **Release** manually on the candidate commit for a dry run. Changes to
    the release workflow or packaging scripts also run it on pull requests.
-   Check the four archives, generated formula and SHA256SUMS in the workflow artifacts.
+   Check the four binary archives, two Docker archives, generated formula and SHA256SUMS in the workflow artifacts.
 3. A new tag matching the package version (for example `v0.1.0`) triggers
    the same checks and prepares a GitHub draft. Review the notes, commit,
    archives and checksums. Only the maintainer publishes the draft.
@@ -101,3 +103,14 @@ dependencies, including bundled code and fonts.
 
 Git builds report the checked-out commit. When building from a source archive,
 set `FFT_COMMIT` to the full source commit or the binary reports `unknown`.
+
+
+## Docker artifacts
+
+Each Linux runner uses `bash scripts/image.sh target/packages/fft-vVERSION-linux-ARCH.tar.gz`
+with its verified native archive, then `bash scripts/test-image.sh fft:VERSION`.
+Docker save archives include notices under /opt/fft. The workflow never logs
+into a registry or pushes images. Only publishing the draft makes the downloads
+public. Test launchd with `bash scripts/test-service.sh` after a release build
+in a GUI session without an installed fft service. Linux CI runs the same test
+with systemd. Both upgrade tests use a schema 15 fixture from the migrations.
