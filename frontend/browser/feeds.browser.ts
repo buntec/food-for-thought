@@ -259,7 +259,7 @@ test('follows a page without a feed after showing its matches', async ({ page })
 
 test('explains which selector or address doesn’t work', async ({ page }) => {
   const wrong = (selector: ApiError['selector'], message: string): ApiError => ({ ...error('bad_selector', 'other'), selector, message })
-  let hasChanged = true
+  let refusal: ApiError | null = wrong('item', 'item selector "li" matched nothing on the page')
   const { library } = await open(page, [journal], {
     'POST feeds/preview': ({ url, selectors }: CssPage): CssPreview | ApiError => {
       if (url === 'typo.test') return error('fetch_failed', 'unreachable')
@@ -268,8 +268,7 @@ test('explains which selector or address doesn’t work', async ({ page }) => {
       if (selectors.date === '[') return wrong('date', 'date selector "[": invalid CSS selector')
       return { title: null, count: 1, warnings: [], matches: [{ title: 'One', url: 'https://a.test/1', published_at: null, excerpt: null }] }
     },
-    'POST feeds': () => hasChanged ? wrong('item', 'item selector "li" matched nothing on the page')
-      : { kind: 'subscribed', id: 1, created: false },
+    'POST feeds': () => refusal ?? { kind: 'subscribed', id: 1, created: false },
   })
   await press(page, 'Add feed')
   await follow(page)
@@ -307,14 +306,28 @@ test('explains which selector or address doesn’t work', async ({ page }) => {
   await dialog.getByRole('button', { name: 'Add feed' }).click()
   await expect(selector(page, 'Item')).toBeFocused()
   await expect(region(page)).toHaveCount(0)
-  hasChanged = false
   await button(page, 'Preview').click()
   await expect(region(page)).toBeFocused()
+  // Also for a problem that no single selector causes.
+  const banner = dialog.getByRole('alert').filter({ hasText: 'HTML nesting exceeds parser limit.' })
+  refusal = wrong(undefined, 'HTML nesting exceeds parser limit')
+  await dialog.getByRole('button', { name: 'Add feed' }).click()
+  await expect(banner).toBeVisible()
+  await expect(region(page)).toHaveCount(0)
+  await expect(dialog.getByRole('button', { name: 'Add feed' })).toHaveCount(0)
+  await expect(banner).toBeInViewport({ ratio: 0.9 })
+  refusal = null
+  const previews = () => library.requests.filter(([key]) => key === 'POST feeds/preview').length
+  const before = previews()
+  await button(page, 'Preview').click()
+  await expect(region(page)).toBeFocused()
+  expect(previews()).toBe(before + 1)
+  await expect(banner).toHaveCount(0)
   await expect(dialog).not.toContainText('matched nothing')
   await dialog.getByRole('button', { name: 'Add feed' }).click()
   await expect(dialog).toHaveCount(0)
   await expect(page.getByText('You already follow this feed. Its settings are unchanged.', { exact: true }).first()).toBeVisible()
-  expect(library.requests.filter(([key]) => key === 'POST feeds')).toHaveLength(2)
+  expect(library.requests.filter(([key]) => key === 'POST feeds')).toHaveLength(3)
 })
 
 test('closing the dialog abandons a slow preview', async ({ page }) => {
@@ -335,6 +348,46 @@ test('closing the dialog abandons a slow preview', async ({ page }) => {
   answer()
   await press(page, 'Add feed')
   await expect(address(page)).toHaveValue('')
+})
+
+test('the folder can’t change while a feed is being added', async ({ page }) => {
+  const gates: (() => void)[] = []
+  const { library } = await open(page, [journal], {
+    'POST feeds/preview': () => ({ title: null, count: 1, warnings: [], matches: [{ title: 'One', url: null, published_at: null, excerpt: null }] }),
+    'POST feeds': async () => { await new Promise<void>(resolve => { gates.push(resolve) }); return error('fetch_failed', 'timed_out') },
+  })
+  await press(page, 'Add feed')
+  for (const isPage of [false, true]) {
+    if (isPage) await follow(page)
+    const dialog = page.getByRole('dialog', { name: isPage ? 'Follow a page' : 'Add a feed' })
+    const folder = dialog.getByRole('combobox', { name: 'Folder' })
+    await dialog.getByLabel(isPage ? 'Page address' : 'Website or feed address').fill('page.test')
+    if (isPage) {
+      await selector(page, 'Item').fill('article')
+      await button(page, 'Preview').click()
+      await expect(region(page)).toBeFocused()
+    }
+    const submit = dialog.getByRole('button', { name: isPage ? 'Add feed' : 'Find feed' })
+    const count = gates.length
+    await submit.click()
+    await expect.poll(() => gates.length).toBe(count + 1)
+    await expect(folder).toBeDisabled()
+    gates.at(-1)!()
+    // The choice can be changed again for the next attempt.
+    await expect(folder).toBeEnabled()
+    await folder.click()
+    await page.getByRole('option', { name: 'New folder…' }).click()
+    await dialog.getByLabel('Folder name').fill('Local')
+    await submit.click()
+    await expect.poll(() => gates.length).toBe(count + 2)
+    await expect(folder).toBeDisabled()
+    await expect(dialog.getByLabel('Folder name')).toHaveAttribute('readonly')
+    gates.at(-1)!()
+    await expect(dialog.getByLabel('Folder name')).not.toHaveAttribute('readonly')
+    await folder.click()
+    await page.getByRole('option', { name: 'No folder' }).click()
+  }
+  expect(library.requests.filter(([key]) => key === 'POST feeds')).toHaveLength(4)
 })
 
 test('explains a page whose selectors no longer match', async ({ page }) => {

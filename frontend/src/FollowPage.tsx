@@ -21,10 +21,16 @@ const fields: { name: SelectorField, label: string, example: string, description
   { name: 'content', label: 'Content selector', example: '.summary', description: 'Becomes the article’s text. Leave empty to only link to the original.' },
 ]
 
-/** What the server says about one selector that doesn't work. */
-function complaint(error: Error | null) {
+/** The page loaded, but the selectors don't work on it. */
+function badSelector(error: Error | null) {
   const detail = error instanceof RequestError ? error.detail : null
-  return detail?.code === 'bad_selector' && detail.selector
+  return detail?.code === 'bad_selector' ? detail : null
+}
+
+/** What the server says about one selector that doesn't work. Not every such error is about a single one. */
+function complaint(error: Error | null) {
+  const detail = badSelector(error)
+  return detail?.selector
     ? { field: detail.selector, message: sentence(detail.message) } : null
 }
 
@@ -99,7 +105,7 @@ export function FollowPage({ url: initial = '', folder: start, folders, onAdded,
     },
     onError(error) {
       // The page has changed since, so its preview is wrong too.
-      if (complaint(error)) preview.reset()
+      if (badSelector(error)) preview.reset()
       // The server may have finished after a cancel.
       void reload(client, false)
     },
@@ -146,7 +152,7 @@ export function FollowPage({ url: initial = '', folder: start, folders, onAdded,
           autoComplete="off" autoCapitalize="none" hasAutoCorrect={false} hasSpellCheck={false}
           status={wrong?.field === name ? { type: 'error', message: wrong.message } : undefined}
           isReadOnly={isPending} onChange={value => edit(() => setValues({ ...values, [name]: value }))} />)}
-        <FolderFields folders={folders} choice={folder} onChange={setFolder} />
+        <FolderFields folders={folders} choice={folder} onChange={setFolder} isPending={add.isPending} />
       </FormLayout>
       {preview.data && <Matches preview={preview.data} selectors={preview.variables.selectors} url={preview.variables.url} />}
       {/* The form is long, so this is beside the button that was just used. */}

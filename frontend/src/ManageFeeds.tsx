@@ -51,17 +51,19 @@ const NONE = 'none'
 const NEW = 'new'
 export type FolderChoice = { value: string, name: string }
 
-export function FolderFields({ folders, choice, onChange }: {
+export function FolderFields({ folders, choice, onChange, isPending = false }: {
   folders: Folder[], choice: FolderChoice, onChange: (choice: FolderChoice) => void,
+  /** A request already uses this choice, so a change would be ignored. */
+  isPending?: boolean,
 }) {
   return <>
-    <Selector label="Folder" value={choice.value} onChange={value => onChange({ ...choice, value: value ?? NONE })}
+    <Selector label="Folder" value={choice.value} onChange={value => onChange({ ...choice, value: value ?? NONE })} isDisabled={isPending}
       options={[
         { value: NONE, label: 'No folder' },
         ...folders.map(folder => ({ value: String(folder.id), label: folder.name })),
         { value: NEW, label: 'New folder…' },
       ]} />
-    {choice.value === NEW && <TextInput label="Folder name" value={choice.name} isRequired
+    {choice.value === NEW && <TextInput label="Folder name" value={choice.name} isRequired isReadOnly={isPending}
       onChange={name => onChange({ ...choice, name })} />}
   </>
 }
@@ -97,7 +99,7 @@ export async function subscribe(feed: Omit<AddFeed, 'folder_id'>, folder: Folder
 
 /** Takes a feed or site address and offers a choice if the site has several feeds. */
 function FindFeed({ action, initial = '', request, onFound, onClose, onPage, isReady = true, children }: {
-  action: string, initial?: string, isReady?: boolean, children?: React.ReactNode,
+  action: string, initial?: string, isReady?: boolean, children?: (isPending: boolean) => React.ReactNode,
   request: (url: string, signal: AbortSignal) => Promise<Subscription>,
   onFound: (id: number) => Promise<void>, onClose?: () => void,
   /** Offers to follow the page itself if it has no feed. */
@@ -148,7 +150,7 @@ function FindFeed({ action, initial = '', request, onFound, onClose, onPage, isR
               {choice.error ? advice(choice.error).title + ' · ' + choice.url : choice.url}
             </Text>} />)}
         </RadioList>}
-        {children}
+        {children?.(search.isPending)}
       </FormLayout>
       {onPage && <HStack>
         <Button label="Follow a page without a feed" variant="secondary" size="sm" isDisabled={search.isPending} onClick={() => onPage(url.trim())} />
@@ -180,7 +182,7 @@ function AddFeedForm({ folders, manage, onAdded, onClose }: {
       location.hash = `feed-${id}/unread`
       onAdded(notice.current)
     }}>
-    <FolderFields folders={folders} choice={folder} onChange={setFolder} />
+    {isPending => <FolderFields folders={folders} choice={folder} onChange={setFolder} isPending={isPending} />}
   </FindFeed>
 }
 
@@ -192,7 +194,7 @@ function ChangeAddress({ feed, onClose, onFixed }: { feed: Feed, onClose: () => 
       onFixed()
       await reload(client, true)
     }}>
-    <Text color="secondary">The articles you already have stay, with their stars.</Text>
+    {() => <Text color="secondary">The articles you already have stay, with their stars.</Text>}
   </FindFeed>
 }
 
