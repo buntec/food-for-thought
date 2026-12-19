@@ -697,3 +697,40 @@ async fn retention_protects_state_and_expires_search_and_tombstones() {
         4
     );
 }
+
+#[tokio::test]
+async fn thousands_of_entries_can_share_a_link() {
+    let (_dir, db, id) = setup().await;
+    let entries: Vec<_> = (0..1_500).map(|i| item(&i.to_string(), "same")).collect();
+    assert_eq!(fetch(&db, id, entries.clone()).await, 1_500);
+    // Their IDs still identify those that are too old to compare by link.
+    assert_eq!(fetch(&db, id, entries).await, 0);
+    let untitled = |i: usize| Entry {
+        title: Some(i.to_string()),
+        url: Some("other".into()),
+        ..Default::default()
+    };
+    let entries: Vec<_> = (0..1_000).map(untitled).collect();
+    assert_eq!(fetch(&db, id, entries.clone()).await, 1_000);
+    assert_eq!(fetch(&db, id, entries).await, 0);
+}
+
+#[tokio::test]
+async fn one_response_adds_a_limited_number_of_entries() {
+    let (_dir, db, id) = setup().await;
+    let entries: Vec<_> = (0..MAX_ENTRIES + 10)
+        .map(|i| item(&i.to_string(), &format!("https://example.org/{i}")))
+        .collect();
+    assert_eq!(fetch(&db, id, entries).await, MAX_ENTRIES);
+    let first = db
+        .read(|db| {
+            db.query_row(
+                "SELECT count(*) FROM entries WHERE url LIKE '%/0'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+        })
+        .await
+        .unwrap();
+    assert_eq!(first, 1);
+}

@@ -1,11 +1,17 @@
 use super::{Entry, FeedConfig, FeedDetails, FetchFuture, FetchResult, FetchState, Source};
-use crate::http::{HttpClient, HttpError, Response};
+use crate::{
+    fragment::fragment,
+    http::{HttpClient, HttpError, MAX_URL, Response},
+};
 use encoding_rs::Encoding;
 use feed_rs::{
     model::{FeedType, Link, Person, Text},
     parser,
 };
-use quick_xml::{Reader, events::Event};
+use quick_xml::{
+    Reader,
+    events::{BytesStart, Event},
+};
 use reqwest::{StatusCode, Url, header::*};
 use std::{borrow::Cow, time::Duration};
 
@@ -101,6 +107,7 @@ impl FeedSource {
         let conditional = !headers.is_empty();
         let response = self
             .http
+            .trusting_url(url)
             .get(url, Some((&target, headers)))
             .await
             .map_err(TemporaryError::from)?;
@@ -234,14 +241,41 @@ fn without_declaration(text: &str) -> &str {
     text
 }
 
+/// How much memory copies of base addresses may take while parsing one feed.
+const BASE_LIMIT: usize = 128 * 1024 * 1024;
+/// Titles are for display, and some feeds repeat whole posts in them.
+const MAX_TITLE: usize = 16 * 1024;
+/// Every entry without an author of its own repeats that of the feed.
+const MAX_AUTHOR: usize = 1024;
+
+fn shorten(text: &str, bytes: usize) -> &str {
+    &text[..text.floor_char_boundary(bytes)]
+}
+
 // feed-rs can accept EOF inside an item. Don't commit validators for a partial feed.
-fn check_xml(bytes: &[u8]) -> Result<(), FetchError> {
+// It also copies the current xml:base for every element and link, so a small feed
+// with a long one could take all memory.
+fn check_xml(bytes: &[u8], base: &Url) -> Result<(), FetchError> {
     let mut reader = Reader::from_reader(bytes);
+    let mut bases = vec![base.as_str().len()];
+    let mut copied = 0usize;
+    let mut copy_base = |bases: &[usize], tag: &BytesStart<'_>| {
+        // Like feed-rs, don't stop at a broken or repeated attribute.
+        let mut attributes = tag.attributes();
+        let own = attributes.with_checks(false).flatten();
+        let own = own.filter(|attr| attr.key.as_ref() == b"xml:base");
+        // Relative ones extend the one around them. Escaping can triple the length.
+        let own: usize = own.map(|base| 3 * base.value.len()).sum();
+        let length = bases.last().unwrap_or(&0) + own;
+        copied += length;
+        (copied <= BASE_LIMIT).then_some(length)
+    };
     let mut depth = 0usize;
     let mut roots = 0;
     loop {
         match reader.read_event().map_err(|_| FetchError::NotFeed)? {
-            Event::Start(_) => {
+            Event::Start(tag) => {
+                bases.push(copy_base(&bases, &tag).ok_or(FetchError::NotFeed)?);
                 if depth == 0 {
                     roots += 1;
                 }
@@ -250,8 +284,14 @@ fn check_xml(bytes: &[u8]) -> Result<(), FetchError> {
                     return Err(FetchError::NotFeed);
                 }
             }
-            Event::Empty(_) if depth == 0 => roots += 1,
-            Event::End(_) => depth = depth.checked_sub(1).ok_or(FetchError::NotFeed)?,
+            Event::Empty(tag) => {
+                copy_base(&bases, &tag).ok_or(FetchError::NotFeed)?;
+                roots += usize::from(depth == 0);
+            }
+            Event::End(_) => {
+                depth = depth.checked_sub(1).ok_or(FetchError::NotFeed)?;
+                bases.pop();
+            }
             Event::Text(t) if depth == 0 && !t.trim_ascii().is_empty() => {
                 return Err(FetchError::NotFeed);
             }
@@ -276,7 +316,7 @@ fn parse(response: &Response) -> Result<(FeedDetails, Vec<Entry>), FetchError> {
         .build();
     let (feed, site_url) = match text.as_bytes().first() {
         Some(b'<') => {
-            check_xml(text.as_bytes())?;
+            check_xml(text.as_bytes(), base)?;
             let feed = parser
                 .parse(text.as_bytes())
                 .map_err(|_| FetchError::NotFeed)?;
@@ -398,7 +438,7 @@ fn authors(format: &FeedType, people: &[Person]) -> Option<String> {
             names.push(name);
         }
     }
-    (!names.is_empty()).then(|| names.join(", "))
+    (!names.is_empty()).then(|| shorten(&names.join(", "), MAX_AUTHOR).to_owned())
 }
 
 fn body(format: &FeedType, content: String, mime: &str) -> Option<String> {
@@ -429,7 +469,7 @@ fn resolve(base: &Url, href: &str) -> Option<String> {
         return None;
     }
     let url = base.join(href).ok()?;
-    matches!(url.scheme(), "http" | "https").then(|| url.into())
+    (matches!(url.scheme(), "http" | "https") && url.as_str().len() <= MAX_URL).then(|| url.into())
 }
 
 fn link(base: &Url, links: &[Link], json: bool) -> Option<String> {
@@ -469,13 +509,13 @@ fn title(format: &FeedType, text: Option<Text>) -> Option<String> {
     use ego_tree::iter::Edge;
     use scraper::Node;
     let text = text?;
-    let raw = text.content;
+    let raw = shorten(&text.content, MAX_TITLE);
     if *format == FeedType::JSON
         || (*format == FeedType::Atom && text.content_type.as_str() != "text/html")
     {
-        return nonempty(&raw);
+        return nonempty(raw);
     }
-    let fragment = scraper::Html::parse_fragment(&raw);
+    let fragment = fragment(raw);
     let mut visible = String::new();
     let mut hidden = false;
     for edge in fragment.root_element().traverse() {

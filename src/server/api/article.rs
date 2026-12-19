@@ -17,11 +17,15 @@ pub(super) struct EntryDetail {
     content_html: Option<String>,
 }
 
-pub(super) async fn detail(Extension(db): Db, Path(id): Path<i64>) -> Reply<EntryDetail> {
+pub(super) async fn detail(
+    Extension(db): Db,
+    Extension(http): Http,
+    Path(id): Path<i64>,
+) -> Reply<EntryDetail> {
     // Queue before loading a body. A disconnected client cannot release
     // the permit while its blocking job is still running.
     let permit = JOBS.acquire().await.map_err(|_| Code::Internal)?;
-    let (entry, content, base) = db
+    let (entry, content, base, feed) = db
         .read(move |db| {
             db.query_row(
                 "SELECT e.id,e.feed_id,e.title,e.url,e.author,e.published_at,e.updated_at,e.fetched_at,
@@ -35,7 +39,7 @@ pub(super) async fn detail(Extension(db): Db, Path(id): Path<i64>) -> Reply<Entr
                     let feed: String = r.get(13)?;
                     let base = [entry.url.as_deref(), site.as_deref(), Some(&feed)]
                         .into_iter().flatten().find_map(|s| web_url(s, None));
-                    Ok((entry, r.get::<_, Option<String>>(11)?, base))
+                    Ok((entry, r.get::<_, Option<String>>(11)?, base, feed))
                 },
             )
         })
@@ -45,7 +49,9 @@ pub(super) async fn detail(Extension(db): Db, Path(id): Path<i64>) -> Reply<Entr
         Some(
             tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                sanitize(&html, base.as_ref())
+                // Only the feed's own address was chosen by the user.
+                let http = http.trusting_url(&feed);
+                sanitize(&html, base.as_ref(), &|host| http.refuses(host))
             })
             .await
             .map_err(|err| {
@@ -194,7 +200,9 @@ fn list_attrs(out: &mut String, element: &Element) {
 
 // Build a new fragment from HTML5 tokens. Only fixed HTML names and escaped
 // text/quoted values reach the output, even for malformed or foreign markup.
-fn sanitize(html: &str, base: Option<&Url>) -> String {
+/// The page showing this runs on the user's machine or network, so browsers may let it
+/// load images from there. `refused` tells which hosts an article must not reach.
+fn sanitize(html: &str, base: Option<&Url>, refused: &dyn Fn(&str) -> bool) -> String {
     let doc = fragment(html);
     let mut out = String::new();
     let mut skip = None;
@@ -293,6 +301,9 @@ fn sanitize(html: &str, base: Option<&Url>) -> String {
             let Some(src) = image_url(element, base) else {
                 continue;
             };
+            if src.host_str().is_none_or(refused) {
+                continue;
+            }
             out.push_str("<img loading=\"lazy\" referrerpolicy=\"no-referrer\"");
             attribute(&mut out, "src", src.as_str());
             for key in ["width", "height"] {

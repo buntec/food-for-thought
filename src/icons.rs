@@ -221,7 +221,11 @@ impl Fetcher {
                 None
             }
             Err(error) => {
-                self.is_final &= !matches!(error, HttpError::Timeout | HttpError::Request(_));
+                // The user may allow a local host later.
+                self.is_final &= !matches!(
+                    error,
+                    HttpError::Timeout | HttpError::Request(_) | HttpError::LocalHost(_)
+                );
                 None
             }
         }
@@ -247,6 +251,11 @@ async fn check(http: HttpClient, plugins: &Plugins, site: &Site) -> Found {
 }
 
 async fn find(http: HttpClient, hosts: Option<Vec<String>>, site: &Site) -> Found {
+    let http = match &hosts {
+        Some(hosts) => http.trusting(hosts.iter().map(String::as_str)),
+        // The feed chose its site and icons. Only its own host is the user's choice.
+        None => http.trusting_url(&site.url),
+    };
     let mut fetcher = Fetcher {
         http,
         hosts,

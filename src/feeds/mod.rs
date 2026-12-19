@@ -31,6 +31,20 @@ use rusqlite::{Row, params};
 use serde_json::Value;
 use std::pin::Pin;
 
+/// How many entries of one response to use, in the publisher's order, which usually
+/// starts with the newest. Storing them keeps everything else waiting.
+pub(crate) const MAX_ENTRIES: usize = 5_000;
+
+fn limit_entries<T>(entries: &mut Vec<T>) {
+    if entries.len() > MAX_ENTRIES {
+        tracing::warn!(
+            entries = entries.len(),
+            "using only the first {MAX_ENTRIES} entries of a feed"
+        );
+        entries.truncate(MAX_ENTRIES);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct FeedConfig {
     pub url: String,

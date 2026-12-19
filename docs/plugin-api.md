@@ -127,7 +127,8 @@ The options of the subscription or transform, plus the subscription URL in `ctx.
 ### `ctx.http.get(url: string): Page`
 
 Fetches an HTTP(S) URL without credentials, using GET. The host must be in `hosts`, and so must every host it redirects to. Anything but a
-successful response raises an error such as `HTTP 404 Not Found`. There are no other methods, request headers,
+successful response raises an error such as `HTTP 404 Not Found`. A declared host that leads to a private network despite a
+public name must also be in [`local_hosts`](configuration.md#feeds-on-your-own-network). There are no other methods, request headers,
 cookies or credentials.
 
 fft remembers recent pages and asks the server whether they changed, so repeated fetches are cheap for sites that

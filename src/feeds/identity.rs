@@ -74,6 +74,10 @@ enum Match {
     Missing,
 }
 
+/// How many of the newest entries that share an ID or link to compare with. Otherwise,
+/// a feed that repeats one thousands of times takes the square of that.
+const MAX_SHARED: i64 = 1000;
+
 fn best_match(
     tx: &Transaction<'_>,
     feed: i64,
@@ -86,12 +90,24 @@ fn best_match(
                 i.title_date IS ?4, i.body IS ?5, e.id IS NOT NULL
          FROM entry_keys k JOIN entry_identities i ON i.id=k.entry_id
          LEFT JOIN entries e ON e.id=i.id
-         WHERE k.feed_id=?1 AND k.key IN (?2,?3)
+         WHERE k.feed_id=?1 AND k.key IN (?2,?3) AND k.entry_id IN (
+            SELECT * FROM (SELECT entry_id FROM entry_keys WHERE feed_id=?1 AND key=?2
+                           ORDER BY entry_id DESC LIMIT ?6)
+            UNION ALL
+            SELECT * FROM (SELECT entry_id FROM entry_keys WHERE feed_id=?1 AND key=?3
+                           ORDER BY entry_id DESC LIMIT ?6))
          GROUP BY k.entry_id",
     )?;
     let mut candidates = query
         .query_map(
-            params![feed, keys.id, keys.fallback, keys.title_date, keys.body],
+            params![
+                feed,
+                keys.id,
+                keys.fallback,
+                keys.title_date,
+                keys.body,
+                MAX_SHARED
+            ],
             |row| {
                 let id = row.get::<_, Option<bool>>(1)?.unwrap_or(false);
                 let alt = row.get::<_, bool>(2)?;

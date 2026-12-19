@@ -2,9 +2,9 @@ use std::{convert::Infallible, sync::Arc, time::Duration};
 
 use axum::{
     Extension,
-    http::HeaderMap,
+    http::{HeaderMap, StatusCode, header},
     response::{
-        IntoResponse, Sse,
+        IntoResponse, Response, Sse,
         sse::{Event, KeepAlive},
     },
 };
@@ -114,7 +114,13 @@ pub(super) async fn subscribe(
     Extension(stop): Extension<watch::Receiver<()>>,
     Extension(policy): Extension<Arc<Policy>>,
     headers: HeaderMap,
-) -> impl IntoResponse {
+) -> Response {
+    // The response never ends, and browsers open few connections to one server. An
+    // article could use them all up with images from here.
+    let accepted = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok());
+    if !accepted.is_some_and(|v| v.contains("text/event-stream")) {
+        return StatusCode::NOT_ACCEPTABLE.into_response();
+    }
     let state = (events.subscribe(), stop, policy, headers, true);
     let stream = stream::unfold(
         state,
@@ -158,11 +164,13 @@ pub(super) async fn subscribe(
         Sse::new(stream)
             .keep_alive(KeepAlive::new().event(Event::default().event("ping").data("1"))),
     )
+        .into_response()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::HeaderValue;
     use futures_util::StreamExt;
 
     #[tokio::test]
@@ -177,10 +185,12 @@ mod tests {
             Extension(events.clone()),
             Extension(stopped),
             Extension(policy),
-            HeaderMap::new(),
+            HeaderMap::from_iter([(
+                header::ACCEPT,
+                HeaderValue::from_static("text/event-stream"),
+            )]),
         )
         .await
-        .into_response()
         .into_body()
         .into_data_stream();
         let reload = body.next().await.unwrap().unwrap();

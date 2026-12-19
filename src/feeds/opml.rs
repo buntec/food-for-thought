@@ -48,9 +48,15 @@ struct Subscription {
 struct Folder {
     name: String,
     depth: usize,
+    /// Length of the name it gets in fft, which includes the folders around it.
+    length: usize,
     parent: Option<usize>,
     id: Option<i64>,
 }
+
+/// Every folder with a feed stores its full path, which grows with the square of the
+/// depth. Feeds in deeper folders go to the last one that fits.
+const MAX_PATH: usize = 1024;
 
 fn folder_id(
     db: &rusqlite::Connection,
@@ -343,10 +349,17 @@ fn parse(xml: &str) -> Result<Plan, ImportError> {
                         if outline.url.is_some() || outline.expects_url {
                             pending_leaf = Some((depth, invalid("missing xmlUrl")));
                         }
-                        if let Some(title) = outline.title {
+                        let length = |title: &String| {
+                            folder.map_or(0, |i: usize| plan.folders[i].length + 3) + title.len()
+                        };
+                        if let Some(title) = outline.title
+                            && let length = length(&title)
+                            && (length <= MAX_PATH || folder.is_none())
+                        {
                             plan.folders.push(Folder {
                                 name: title,
                                 depth,
+                                length,
                                 parent: folder,
                                 id: None,
                             });
@@ -375,6 +388,7 @@ fn parse(xml: &str) -> Result<Plan, ImportError> {
                         Ok(config) => {
                             let folder = feed.folder.map(|name| {
                                 plan.folders.push(Folder {
+                                    length: name.len(),
                                     name,
                                     depth,
                                     parent: None,
@@ -485,5 +499,41 @@ impl Storage {
                 Ok(report)
             })
             .await?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn deep_folders_cannot_multiply_their_names() {
+        let name = "n".repeat(100);
+        let mut opml = String::from("<opml><body>");
+        for i in 0..200 {
+            opml.push_str(&format!(
+                "<outline text='{name}'><outline xmlUrl='https://example.org/{i}'/>"
+            ));
+        }
+        opml.push_str(&"</outline>".repeat(200));
+        // A feed after them is back at the top.
+        opml.push_str("<outline xmlUrl='https://example.org/last'/></body></opml>");
+        let dir = tempfile::tempdir().unwrap();
+        let db = Storage::open(dir.path()).await.unwrap();
+        let report = db.import_opml(opml.as_bytes()).await.unwrap();
+        assert_eq!((report.added.len(), report.invalid.len()), (201, 0));
+        let (folders, longest, loose): (i64, i64, i64) = db
+            .read(|db| {
+                db.query_row(
+                    "SELECT count(*), max(length(name)),
+                        (SELECT count(*) FROM feeds WHERE folder_id IS NULL) FROM folders",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+            })
+            .await
+            .unwrap();
+        assert!((2..=10).contains(&folders) && longest <= MAX_PATH as i64);
+        assert_eq!(loose, 1);
     }
 }

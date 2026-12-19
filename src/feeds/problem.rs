@@ -15,6 +15,7 @@ pub enum Problem {
     TimedOut,
     TooLarge,
     Redirects,
+    LocalHost,
     Other,
 }
 
@@ -37,6 +38,7 @@ impl Problem {
             ("HTTP request failed: ", Self::Unreachable),
             ("response exceeds size limit", Self::TooLarge),
             ("invalid or excessive redirects", Self::Redirects),
+            ("refused to connect to ", Self::LocalHost),
         ]
         .into_iter()
         .find_map(|(prefix, problem)| message.starts_with(prefix).then_some(problem))
@@ -77,6 +79,7 @@ mod tests {
             (http(HttpError::TooLarge), Problem::TooLarge),
             (http(HttpError::Redirect), Problem::Redirects),
             (http(HttpError::InvalidUrl), Problem::Other),
+            (http(HttpError::LocalHost("nas".into())), Problem::LocalHost),
             (http(HttpError::Request(refused)), Problem::Unreachable),
         ] {
             assert_eq!(

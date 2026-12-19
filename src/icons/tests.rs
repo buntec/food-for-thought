@@ -562,3 +562,29 @@ async fn blurred_icons_are_updated_though_the_page_is_refused() {
     assert_eq!(icons[1], icons[2]);
     assert_eq!(library.stored().await, 1);
 }
+
+#[tokio::test]
+async fn sites_cannot_lead_to_other_local_hosts() {
+    let web = Web::start().await;
+    let other = web.base.replace("127.0.0.1", "localhost");
+    web.set("/secret.png", png(64));
+    web.set("/favicon.ico", png(16));
+    web.set(
+        "/blog/",
+        format!("<link rel=icon href='{other}/secret.png'>"),
+    );
+    let mut site = web.site();
+    let found = web.find(&site).await;
+    assert!(found.icon.is_none_or(|icon| icon.size == 16));
+    assert!(!web.requests().contains(&"/secret.png".into()));
+    // Not even if the feed calls them its site.
+    site.site_url = Some(format!("{other}/blog/"));
+    site.icon_urls = vec![format!("{other}/secret.png")];
+    web.find(&site).await;
+    let requests = web.requests();
+    assert!(
+        !requests
+            .iter()
+            .any(|path| path == "/secret.png" || path == "/blog/")
+    );
+}

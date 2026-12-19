@@ -1,4 +1,6 @@
 //! Shared, bounded HTTP transport for source adapters.
+use crate::network::{self, LocalAddress, PublicDns, Trust};
+use hyper_util::client::proxy::matcher::Matcher;
 use reqwest::{
     Client, StatusCode, Url,
     header::{HeaderMap, LOCATION},
@@ -12,12 +14,19 @@ use tokio::sync::Semaphore;
 
 pub(crate) const MAX_REDIRECTS: usize = 10;
 pub(crate) const PER_HOST: usize = 4;
+/// Links resolved against an address repeat it, so a long one multiplies.
+pub(crate) const MAX_URL: usize = 8192;
 
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
 pub struct HttpClient {
-    client: Client,
+    /// Connects only to public addresses, and never through a proxy.
+    public: Client,
+    /// For hosts that may be local, and for a proxy, which can be local itself.
+    open: Client,
+    proxies: Arc<Matcher>,
+    trust: Trust,
     hosts: Arc<Mutex<HashMap<String, Weak<Semaphore>>>>,
     per_host: usize,
     timeout: Duration,
@@ -34,8 +43,24 @@ pub enum HttpError {
     Timeout,
     #[error("response exceeds size limit")]
     TooLarge,
+    #[error(
+        "refused to connect to {0} on this machine or its network. If you trust it, add {0:?} to \
+         local_hosts under [network] in config.toml"
+    )]
+    LocalHost(String),
     #[error("HTTP request failed: {0}")]
     Request(#[source] reqwest::Error),
+}
+
+fn is_local_address(error: &reqwest::Error) -> bool {
+    let mut cause = std::error::Error::source(error);
+    while let Some(error) = cause {
+        if error.is::<LocalAddress>() {
+            return true;
+        }
+        cause = error.source();
+    }
+    false
 }
 
 impl From<reqwest::Error> for HttpError {
@@ -107,17 +132,27 @@ fn retry_after(value: &str) -> Option<Duration> {
 
 impl HttpClient {
     pub fn new() -> Result<Self, HttpError> {
-        let client = Client::builder()
-            .user_agent(concat!(
-                "fft/",
-                env!("CARGO_PKG_VERSION"),
-                " (food-for-thought feed reader)"
-            ))
-            .connect_timeout(Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
+        Self::with_local_hosts(&[])
+    }
+
+    /// Any feed, plugin or redirect may lead to these hosts on the local network.
+    pub fn with_local_hosts(hosts: &[String]) -> Result<Self, HttpError> {
+        let builder = || {
+            Client::builder()
+                .user_agent(concat!(
+                    "fft/",
+                    env!("CARGO_PKG_VERSION"),
+                    " (food-for-thought feed reader)"
+                ))
+                .connect_timeout(Duration::from_secs(10))
+                .redirect(reqwest::redirect::Policy::none())
+        };
         Ok(Self {
-            client,
+            public: builder().no_proxy().dns_resolver(PublicDns).build()?,
+            open: builder().build()?,
+            // The same rules as reqwest's own.
+            proxies: Arc::new(Matcher::from_system()),
+            trust: Trust::new(hosts),
             hosts: Default::default(),
             per_host: PER_HOST,
             timeout: TIMEOUT,
@@ -129,12 +164,53 @@ impl HttpClient {
     /// it never takes a permit that a feed is waiting for.
     pub(crate) fn background(&self) -> Self {
         Self {
-            client: self.client.clone(),
             hosts: Default::default(),
             per_host: 1,
             timeout: Duration::from_secs(10),
-            max_bytes: self.max_bytes,
+            ..self.clone()
         }
+    }
+
+    /// Requests on behalf of something the user chose, such as a subscription. They
+    /// may reach these hosts even if they are local. Never pass a host that came from
+    /// a site. Without this, only hosts from the configuration may be local.
+    pub(crate) fn trusting<'a>(&self, hosts: impl IntoIterator<Item = &'a str>) -> Self {
+        Self {
+            trust: self.trust.with(hosts),
+            ..self.clone()
+        }
+    }
+
+    /// The same for the host of an address.
+    pub(crate) fn trusting_url(&self, url: &str) -> Self {
+        let url = Url::parse(url).ok();
+        self.trusting(url.as_ref().and_then(Url::host_str))
+    }
+
+    /// Whether the name alone shows that this host is local, and nobody trusts it.
+    pub(crate) fn refuses(&self, host: &str) -> bool {
+        network::is_local_host(host) && !self.trust.allows(host)
+    }
+
+    /// The client that may send this request, if any.
+    async fn client(&self, url: &Url) -> Result<&Client, HttpError> {
+        let host = url.host_str().ok_or(HttpError::InvalidUrl)?;
+        if self.trust.allows(host) {
+            return Ok(&self.open);
+        }
+        let refused = || HttpError::LocalHost(host.to_owned());
+        // No DNS is involved when connecting to an address.
+        if network::ip(host).is_some_and(network::is_local) {
+            return Err(refused());
+        }
+        let uri = url.as_str().parse().map_err(|_| HttpError::InvalidUrl)?;
+        if self.proxies.intercept(&uri).is_none() {
+            return Ok(&self.public);
+        }
+        if network::resolves_locally(url).await {
+            return Err(refused());
+        }
+        Ok(&self.open)
     }
 
     /// The same client and host budget with another limit on response bodies.
@@ -186,6 +262,9 @@ impl HttpClient {
         let mut permanent = true;
         for _ in 0..=MAX_REDIRECTS {
             url.set_fragment(None);
+            if url.as_str().len() > MAX_URL {
+                return Err(HttpError::InvalidUrl);
+            }
             if !matches!(url.scheme(), "http" | "https")
                 || !url.username().is_empty()
                 || url.password().is_some()
@@ -199,13 +278,22 @@ impl HttpClient {
             let _permit = limit.acquire().await.expect("host semaphore never closed");
             // Only charge network time, including earlier redirect hops.
             let started = tokio::time::Instant::now();
-            let mut request = self.client.get(url.clone()).timeout(remaining);
+            let client = match tokio::time::timeout(remaining, self.client(&url)).await {
+                Ok(client) => client?,
+                Err(_) => return Err(HttpError::Timeout),
+            };
+            let mut request = client.get(url.clone()).timeout(remaining);
             if let Some((target, headers)) = &scoped
                 && *target == &url
             {
                 request = request.headers(headers.clone());
             }
-            let mut response = request.send().await?;
+            let mut response = request.send().await.map_err(|error| {
+                if is_local_address(&error) {
+                    return HttpError::LocalHost(url.host_str().unwrap_or_default().into());
+                }
+                error.into()
+            })?;
             let status = response.status();
             let headers = response.headers();
             if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
@@ -269,6 +357,10 @@ mod tests {
         url
     }
 
+    fn client() -> HttpClient {
+        HttpClient::new().unwrap().trusting(["127.0.0.1"])
+    }
+
     #[tokio::test]
     async fn limit_counts_expanded_bytes() {
         let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
@@ -280,7 +372,7 @@ mod tests {
             get(|| async { ([("content-encoding", "gzip")], gzip) }),
         ))
         .await;
-        let mut client = HttpClient::new().unwrap();
+        let mut client = client();
         assert_eq!(client.get(&url, None).await.unwrap().body, vec![b'x'; 1024]);
         client.max_bytes = 100;
         assert!(matches!(
@@ -292,7 +384,7 @@ mod tests {
     #[tokio::test]
     async fn clones_share_host_budget_without_charging_queue_time() {
         let url = serve(Router::new().route("/", get(|| async { "ok" }))).await;
-        let client = HttpClient::new().unwrap();
+        let client = client();
         let limit = client.limit("127.0.0.1");
         let permits = limit.acquire_many(PER_HOST as u32).await.unwrap();
         let mut clone = client.clone();
@@ -332,7 +424,7 @@ mod tests {
                 .route("/", get(|| async { std::future::pending::<()>().await })),
         )
         .await;
-        let mut client = HttpClient::new().unwrap();
+        let mut client = client();
         assert!(matches!(
             client.get(&format!("{url}/loop"), None).await,
             Err(HttpError::Redirect)
@@ -341,6 +433,68 @@ mod tests {
         assert!(matches!(
             client.get(&url, None).await,
             Err(HttpError::Timeout)
+        ));
+    }
+
+    #[tokio::test]
+    async fn only_trusted_hosts_may_be_local() {
+        let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = requests.clone();
+        let url = serve(Router::new().route(
+            "/{port}",
+            get(
+                async move |axum::extract::Path(port): axum::extract::Path<String>| {
+                    seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let location = format!("http://localhost:{port}/end");
+                    let status = if port == "end" { 200 } else { 302 };
+                    (
+                        StatusCode::from_u16(status).unwrap(),
+                        [("location", location)],
+                    )
+                },
+            ),
+        ))
+        .await;
+        let port = url.rsplit_once(':').unwrap().1;
+        let redirect = format!("{url}/{port}");
+        let refused = async |client: HttpClient, url: &str, host: &str| {
+            let error = client.get(url, None).await.unwrap_err();
+            assert!(
+                matches!(&error, HttpError::LocalHost(found) if found == host),
+                "{error}"
+            );
+            assert!(error.to_string().contains("local_hosts"));
+        };
+        let anyone = HttpClient::new().unwrap();
+        refused(anyone.clone(), &url, "127.0.0.1").await;
+        // Also found when a name turns out to lead here.
+        let named = format!("http://localhost:{port}/end");
+        refused(anyone.clone(), &named, "localhost").await;
+        assert_eq!(requests.load(std::sync::atomic::Ordering::Relaxed), 0);
+        // Following a feed on one local host gives it no access to others.
+        refused(anyone.trusting_url(&redirect), &redirect, "localhost").await;
+        assert_eq!(requests.load(std::sync::atomic::Ordering::Relaxed), 1);
+
+        anyone.trusting_url(&named).get(&named, None).await.unwrap();
+        let configured =
+            HttpClient::with_local_hosts(&["127.0.0.1".into(), "localhost".into()]).unwrap();
+        configured.get(&redirect, None).await.unwrap();
+        // Trust for one request doesn't replace that from the configuration.
+        let both = configured.trusting(["example.org"]);
+        both.get(&redirect, None).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn redirects_cannot_grow_addresses_without_end() {
+        let location = format!("/{}", "a".repeat(MAX_URL));
+        let url = serve(Router::new().route(
+            "/",
+            get(|| async { (StatusCode::FOUND, [("location", location)]) }),
+        ))
+        .await;
+        assert!(matches!(
+            client().get(&url, None).await,
+            Err(HttpError::InvalidUrl)
         ));
     }
 }

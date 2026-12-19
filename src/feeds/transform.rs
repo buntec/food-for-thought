@@ -99,9 +99,10 @@ pub(super) async fn prepare(
     db: &Storage,
     feed: Option<i64>,
     url: &str,
-    result: FetchResult,
+    mut result: FetchResult,
     plugins: Option<&PluginSource>,
 ) -> Result<Batch, StorageError> {
+    super::limit_entries(&mut result.entries);
     let (mut batch, chain) = db
         .read(move |conn| {
             let tx = conn.unchecked_transaction()?;

@@ -27,9 +27,40 @@ Direct `Source::fetch` does not take the lock. Reserve direct calls for discover
 
 The default success interval is one hour. Use `with_interval(NonZeroU32)` for a different default in seconds across callers. `set_interval(id, Option<NonZeroU32>)` persists an override or clears it and recomputes healthy deadlines from the last success. Errors use exponential backoff with uniform jitter in the upper half of a window starting at two minutes and capped at a day. Retry-After is a minimum even beyond that cap, rounded conservatively for integer timestamps and limited to seven days to avoid indefinite lockouts. Success or an error without a valid Retry-After clears retry_after_until. HTTP 410 sets gone_at, retains the subscription and entries and clears next_fetch_at to NULL. Only explicit refresh can probe a gone feed. Failure keeps it gone. Success including 304 revives it, resets errors and schedules the next fetch.
 
+## The local network (task 222)
+
+A site must not be able to send fft to a service that trusts this machine or its network. `HttpClient` refuses every
+address that isn't public, at every hop, unless the host is trusted. `src/network.rs` has the rules, and the
+[configuration guide](configuration.md#feeds-on-your-own-network) explains them to users.
+
+- Hosts in `[network] local_hosts` are always trusted. Build clients with `NetworkConfig::client`, not `HttpClient::new`.
+- `trusting` and `trusting_url` add hosts that the **user** chose, and only count if the name is local by its spelling. The
+  owner of any other name could point it at a local address later. Pass the subscription URL or a plugin's declared hosts.
+  Never pass anything from a response, such as a site URL, link, icon or redirect.
+- Names are checked when connecting, in the DNS resolver of the client. A check before that could get another answer.
+- A refused feed fails with `HttpError::LocalHost`, which clients see as the problem `local_host`. Discovery leaves out links that
+  lead to refused hosts, or one click would subscribe to them. Icons skip them.
+
+## Limits on hostile feeds (task 222)
+
+Anything that multiplies or takes the square of its input needs a limit. Besides the 8 MiB for a response:
+
+| What | Limit |
+| --- | --- |
+| Entries used from one response, in its order | 5000 |
+| Title, before parsing its HTML | 16 KiB |
+| Feed author repeated for entries | 1 KiB |
+| URL, also after resolving it | 8 KiB |
+| Copies of `xml:base` while parsing a feed | 128 MiB in total, or the feed is rejected |
+| Nodes of a web page | 500,000 |
+| Stored entries compared for one shared ID or link | The newest 1000 |
+| Folder path in OPML | 1 KiB. Feeds in deeper folders go to the last one that fits |
+
+A feed without IDs where more than 1000 entries share one link can add the older ones again.
+
 ## Built-in feeds (task 194)
 
-Create one `fft_core::http::HttpClient::new()?` per process and pass a clone to `fft_core::feeds::FeedSource::new(http.clone())`. Clones share connections and four in-flight GETs per host, including across redirects. Each fetch has a 30-second network budget shared across redirect hops, a 10-second connect timeout, at most ten redirects and an 8 MiB limit on the decompressed response. Waiting for a host permit at any hop does not consume the budget. Use HTTP(S) URLs without embedded credentials.
+Create one `HttpClient` per process and pass a clone to `fft_core::feeds::FeedSource::new(http.clone())`. Clones share connections and four in-flight GETs per host, including across redirects. Each fetch has a 30-second network budget shared across redirect hops, a 10-second connect timeout, at most ten redirects and an 8 MiB limit on the decompressed response. Waiting for a host permit at any hop does not consume the budget. Use HTTP(S) URLs without embedded credentials.
 
 The built-in source tries feed parsing regardless of MIME type. Discovery reuses the first successful response and resolves links against the final response URL, respecting the HTML base element. The public Source interface still returns `NotFeed` for unrecognized documents. Malformed JSON and recognized XML feed roots stop discovery so a broken feed cannot silently subscribe to an unrelated root feed. Generic XML and JSON MIME types on links with unrelated relations such as API metadata are insufficient to advertise a feed. The plugin host checks declared hosts at **every hop** before sending. Built-in and plugin requests share rate-limit parsing. On a failed hook, `FetchError::Plugin` carries `PluginError.rate_limit`. It preserves the longest Retry-After seen during that invocation, even if the plugin caught the HTTP error. A successful hook remains successful.
 

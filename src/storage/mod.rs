@@ -96,7 +96,7 @@ impl Storage {
     }
 
     fn initialize(dir: &Path, migrations: &[&str]) -> Result<Self> {
-        fs::create_dir_all(dir)?;
+        create_private_dir(dir)?;
         // Serialize even the switch to WAL, which can race before BEGIN IMMEDIATE.
         let lock = File::options()
             .read(true)
@@ -106,6 +106,7 @@ impl Storage {
             .open(dir.join("fft.lock"))?;
         lock.lock()?;
         let path = dir.join(DATABASE);
+        restrict_database(&path)?;
         let mut writer = Connection::open(&path)?;
         writer.set_transaction_behavior(TransactionBehavior::Immediate);
         configure(&writer, false)?;
@@ -210,6 +211,51 @@ async fn run<T: Send + 'static>(
         Ok(result?)
     })
     .await?
+}
+
+/// Private feeds have secrets in their addresses, so other users of the machine get no
+/// access. Directories that exist keep their permissions, as the user may have set them.
+pub(crate) fn create_private_dir(dir: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
+}
+
+/// SQLite would apply the umask, and gives its other files the mode of the database.
+#[cfg(unix)]
+fn restrict_database(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path)?;
+    // Older versions created them with the umask.
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        let result = fs::metadata(&file).and_then(|found| {
+            let mode = found.permissions().mode();
+            if mode & 0o077 == 0 {
+                return Ok(());
+            }
+            fs::set_permissions(&file, fs::Permissions::from_mode(mode & 0o700))
+        });
+        if let Err(error) = result
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            tracing::warn!(path = %Path::new(&file).display(), %error, "cannot restrict permissions");
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn restrict_database(_: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -332,7 +378,7 @@ fn remove_backup(path: &Path) {
 
 fn backup(reader: &Connection, dir: &Path) -> Result<Snapshot> {
     let dir = dir.join("backups");
-    fs::create_dir_all(&dir)?;
+    create_private_dir(&dir)?;
     let mut previous = Vec::new();
     for entry in fs::read_dir(&dir)? {
         let entry = entry?;

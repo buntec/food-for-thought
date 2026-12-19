@@ -332,7 +332,12 @@ mod serve {
         let (mut child, _logs, addr) = start(tmp.path()).await;
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let url = format!("http://{addr}/api/events");
-        let mut stream = client.get(&url).send().await.unwrap();
+        let mut stream = client
+            .get(&url)
+            .header("accept", "text/event-stream")
+            .send()
+            .await
+            .unwrap();
         assert_eq!(stream.headers()["content-type"], "text/event-stream");
         let mut buffer = String::new();
         let mut next = async || next_event(&mut stream, &mut buffer).await;
@@ -428,6 +433,7 @@ mod serve {
 
         let mut reconnect = client
             .get(url)
+            .header("accept", "text/event-stream")
             .header("last-event-id", "old")
             .send()
             .await
@@ -567,7 +573,12 @@ mod serve {
         let (mut child, _logs, addr) = start(tmp.path()).await;
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let api = format!("http://{addr}/api");
-        let mut stream = client.get(format!("{api}/events")).send().await.unwrap();
+        let mut stream = client
+            .get(format!("{api}/events"))
+            .header("accept", "text/event-stream")
+            .send()
+            .await
+            .unwrap();
         let mut buffer = String::new();
         assert_eq!(next_event(&mut stream, &mut buffer).await["type"], "reload");
 

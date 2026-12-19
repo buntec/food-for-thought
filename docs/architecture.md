@@ -30,6 +30,9 @@ Every food-for-thought epic holds a copy of this file. Epic E26 commits it to th
 - Built-in feeds and plugins implement the same internal `Source` interface. [Feed ingestion](ingestion.md) has the details.
 - OPML export keeps everything that import can restore. Feeds that only fft can read are in the document's head, out of sight of other readers. [Feed ingestion](ingestion.md#opml-export-task-214) has the format.
 
+- fft [refuses to connect to the local network](ingestion.md#the-local-network-task-222) by default. Only the host of a feed the user follows or a plugin declares may be local, and only if its name shows that. Users list others in `[network] local_hosts`. This keeps feeds at home working without setup, while no site can lead fft to another local service.
+- Both `just audit` and a weekly workflow check dependencies for known problems. [SECURITY.md](../SECURITY.md) has the threat model and accepted risks.
+
 ## Persistence
 - SQLite through `rusqlite` with bundled SQLite (includes FTS5). No database abstraction layer.
 - One dedicated writer and a small pool of readers behind an async wrapper.
@@ -73,7 +76,7 @@ Every food-for-thought epic holds a copy of this file. Epic E26 commits it to th
 - `tailscale.json` records each running session. Change it only through `Saved::change`, which locks it, as several servers can share a data directory. Remove a record only once its processes are gone, and keep the session's local port taken until then, as a leftover `tailscale serve` would publish whatever listens there next.
 - The passwordless listener refuses requests with forwarding headers. Checking Host isn't enough, as `tailscale serve` picks the route by TLS name and passes on any Host the client chose.
 - Tests run a fake command through `FFT_TAILSCALE`. No test may reach the real one, as that would change the developer's tailnet setup.
-- Each configured listener owns its policy. Check Host and Origin before routing, including for embedded files. Require Origin on all methods except GET and HEAD. Allow top-level links to the shell from other sites. Keep private endpoints under `/api`, including live events, where cross-site navigations are denied.
+- Each configured listener owns its policy. Check Host and Origin before routing, including for embedded files. Require Origin on all methods except GET and HEAD. Allow top-level links to the shell from other sites. Keep private endpoints under `/api`, including live events, where cross-site navigations are denied. Live events also need `Accept: text/event-stream`, or images in an article could use up the browser's connections.
 - Limit failed and pending password checks independently per listener and socket peer IP. Ignore forwarded addresses. Proxied clients share the proxy's limit.
 - `fft set-password` atomically replaces a salted Argon2id hash in the data directory. In-memory sessions belong to one listener and password hash. Check the current hash on every authenticated request. TLS terminates at an external proxy, with the public origin configured explicitly.
 

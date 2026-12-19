@@ -53,6 +53,28 @@ the listener address and reason for policy rejections.
 
 `local` and `proxy` listeners refuse requests from Tailscale Funnel.
 
+## Feeds on your own network
+
+A site can try to send fft to your router or another service that trusts your network, with a redirect or a link. So fft
+refuses to connect to this machine and private networks, except for
+
+* the host of a feed you follow, and the `hosts` a plugin declares, if their name or address shows that they are local: an
+  IP address, a name without dots, or one that ends in `.localhost`, `.local`, `.lan`, `.home`, `.home.arpa`,
+  `.internal` or `.ts.net`. You can follow `http://nas.local/feed` or `http://192.168.1.20:8080/rss` without any setup.
+* the hosts you list in config.toml. Feeds, plugins and redirects may all lead there:
+
+```toml
+[network]
+local_hosts = ["wiki.example.org", "192.168.1.20"]
+```
+
+Use this for a name that looks public but leads to your network, as with a DNS server of your own, or when a feed redirects to
+another local host. Name each host without a port. Restart fft after a change. The error for a refused address names the
+host to add. Images in articles follow the same rules, as far as their address shows where they lead.
+
+fft uses the system's proxy and the `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` variables. With a proxy, the proxy looks up names. fft
+checks them first, but can't be sure that the proxy gets the same answer.
+
 ## Tailscale
 
 With [Tailscale](https://tailscale.com/) on this machine and your phone, you can read from anywhere without a

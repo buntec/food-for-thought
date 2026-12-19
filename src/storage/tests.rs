@@ -823,3 +823,33 @@ async fn icon_upgrade_fetches_feeds_once_in_full() {
     assert_eq!(feeds[0].details.title.as_deref(), Some("A"));
     assert_eq!(feeds[1].state.etag.as_deref(), Some("x"));
 }
+
+#[cfg(unix)]
+#[test]
+fn other_users_cannot_read_the_library_or_its_backups() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempdir().unwrap();
+    let dir = root.path().join("new/fft");
+    let mode = |path: &str| {
+        let found = fs::metadata(dir.join(path)).unwrap();
+        found.permissions().mode() & 0o777
+    };
+    let migrations = ["CREATE TABLE items(value)", "INSERT INTO items VALUES(1)"];
+    let first = Storage::initialize(&dir, &migrations[..1]).unwrap();
+    assert_eq!(mode(""), 0o700);
+    for file in ["fft.sqlite3", "fft.sqlite3-wal", "fft.sqlite3-shm"] {
+        assert_eq!(mode(file), 0o600, "{file}");
+        // As older versions left them.
+        fs::set_permissions(dir.join(file), fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    let _second = Storage::initialize(&dir, &migrations).unwrap();
+    drop(first);
+    for file in ["fft.sqlite3", "fft.sqlite3-wal", "fft.sqlite3-shm"] {
+        assert_eq!(mode(file), 0o600, "{file}");
+    }
+    assert_eq!(mode("backups"), 0o700);
+    assert_eq!(mode("backups/fft-1.sqlite3"), 0o600);
+    // The user may share the directory on purpose.
+    assert_eq!(mode(""), 0o755);
+}

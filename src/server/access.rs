@@ -66,7 +66,7 @@ fn save_password(dir: &Path, password: &str) -> Result<(), ServerError> {
     let hash = Argon2::default()
         .hash_password(password.as_bytes(), &salt)
         .map_err(|_| Invalid("cannot hash password"))?;
-    fs::create_dir_all(dir)?;
+    crate::storage::create_private_dir(dir)?;
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
     write!(file, "{hash}")?;
     file.persist(dir.join(FILE)).map_err(|e| e.error)?;
@@ -516,6 +516,7 @@ pub(super) async fn guard(State(policy): State<Arc<Policy>>, req: Request, next:
         ("x-content-type-options", "nosniff"),
         ("referrer-policy", "same-origin"),
         ("cross-origin-resource-policy", "same-origin"),
+        ("cross-origin-opener-policy", "same-origin"),
         ("x-frame-options", "DENY"),
         (
             "permissions-policy",
@@ -659,6 +660,7 @@ mod tests {
         );
         let mut headers = HeaderMap::new();
         headers.insert(header::COOKIE, "fft_session_3000=token".parse().unwrap());
+        headers.insert(header::ACCEPT, "text/event-stream".parse().unwrap());
         assert!(policy.authenticated(&headers).await.unwrap());
         fs::remove_file(&policy.path).unwrap();
         assert_eq!(

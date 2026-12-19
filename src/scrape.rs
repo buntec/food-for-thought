@@ -8,6 +8,8 @@ use std::{cell::Cell, time::Instant};
 
 pub(crate) const SELECTOR_LIMIT: usize = 1024;
 pub(crate) const PAGE_LIMIT: usize = 8 * 1024 * 1024;
+/// Repairing misnested markup can copy hundreds of elements for every few bytes.
+const NODE_LIMIT: usize = 500_000;
 
 pub struct Document {
     pub html: Html,
@@ -57,6 +59,12 @@ impl Document {
             parser.tokenizer.sink.trace_handles(&handles);
             if handles.0.get() > 256 {
                 complete = Err("HTML nesting exceeds parser limit (256 active handles)".into());
+                break;
+            }
+            let mut html = parser.tokenizer.sink.sink.0.borrow_mut();
+            html.errors.clear();
+            if html.tree.nodes().len() > NODE_LIMIT {
+                complete = Err("HTML exceeds parser limit (500,000 nodes)".into());
                 break;
             }
         }
@@ -308,6 +316,21 @@ mod tests {
             assert!(html.contains(attr), "{html}");
         }
         assert!(doc.content(article, 32).is_err());
+    }
+
+    #[test]
+    fn bounds_nodes_that_repairs_multiply() {
+        let mut body = String::from("<p>");
+        for i in 0..100 {
+            body.push_str(&format!("<b a{i}>"));
+        }
+        // Each paragraph repeats all of the open formatting.
+        body.push_str(&"<p>x".repeat(PAGE_LIMIT / 4));
+        let url = Url::parse("https://example.org/").unwrap();
+        let deadline = Instant::now() + std::time::Duration::from_secs(60);
+        let (page, complete) = Document::parse_partial(&body, url, deadline);
+        assert!(complete.is_err_and(|e| e.contains("nodes")));
+        assert!(page.html.tree.nodes().len() < NODE_LIMIT + 512 * 100);
     }
 
     #[test]

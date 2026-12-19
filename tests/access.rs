@@ -127,6 +127,106 @@ fn distinguishes_missing_malformed_and_unreadable_passwords() {
     );
 }
 
+/// Every path in the routers, so that new routes are covered too.
+fn routes() -> Vec<String> {
+    let mut paths = vec!["/login".to_owned(), "/missing".into()];
+    for source in [
+        include_str!("../src/server/api.rs"),
+        include_str!("../src/server.rs"),
+    ] {
+        paths.extend(source.split(".route(").skip(1).map(|rest| {
+            let path = rest.split('"').nth(1).unwrap();
+            path.replace("{id}", "1").replace("{hash}", "00")
+        }));
+    }
+    assert!(paths.len() > 20 && paths.iter().all(|path| path.starts_with('/')));
+    paths
+}
+
+#[tokio::test]
+async fn every_route_refuses_strangers_on_every_listener() {
+    let dir = tempfile::tempdir().unwrap();
+    password(&dir, "example password");
+    fs::write(
+        dir.path().join("config.toml"),
+        r#"
+[[listeners]]
+bind="127.0.0.1:0"
+auth="local"
+[[listeners]]
+bind="127.0.0.1:0"
+auth="password"
+[[listeners]]
+bind="127.0.0.1:0"
+auth="proxy"
+origin="https://proxy.example"
+identity="reader@example.org"
+"#,
+    )
+    .unwrap();
+    let mut server = Server(
+        fft(&dir)
+            .arg("serve")
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut logs = BufReader::new(server.0.stderr.take().unwrap()).lines();
+    let addresses: [String; 3] = std::array::from_fn(|_| {
+        let event: serde_json::Value =
+            serde_json::from_str(&logs.next().unwrap().unwrap()).unwrap();
+        event["fields"]["address"].as_str().unwrap().to_owned()
+    });
+    let client = Client::builder().no_proxy().build().unwrap();
+    let [local, protected, proxy] = &addresses;
+    for path in routes() {
+        for method in ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] {
+            let method = reqwest::Method::from_bytes(method.as_bytes()).unwrap();
+            let send = async |address: &str, host: &str, origin: &str, more: &[(&str, &str)]| {
+                let mut request = client
+                    .request(method.clone(), format!("http://{address}/api{path}"))
+                    .header(header::HOST, host)
+                    .header(header::ORIGIN, origin)
+                    .header(header::ACCEPT, "text/event-stream")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body("{}");
+                for (name, value) in more {
+                    request = request.header(*name, *value);
+                }
+                request.send().await.unwrap().status()
+            };
+            let own = |address: &str| format!("http://{address}");
+            let user = ("tailscale-user-login", "reader@example.org");
+            for (address, host, origin) in [
+                (local, local.as_str(), own(local)),
+                (protected, protected, own(protected)),
+                (proxy, "proxy.example", "https://proxy.example".into()),
+            ] {
+                // Another site, also one whose name now leads here.
+                for (host, origin, more) in [
+                    (host, "https://evil.example", &[user][..]),
+                    ("evil.example", "http://evil.example", &[user]),
+                    (host, &origin, &[user, ("sec-fetch-site", "cross-site")]),
+                ] {
+                    let status = send(address, host, origin, more).await;
+                    assert_eq!(status, 403, "{method} {path} {host} {origin}");
+                }
+            }
+            // Through a proxy that must not be there.
+            let status = send(local, local, &own(local), &[user]).await;
+            assert_eq!(status, 403, "{method} {path}");
+            let status = send(proxy, "proxy.example", "https://proxy.example", &[]).await;
+            assert_eq!(status, 403, "{method} {path}");
+            if path != "/login" {
+                let stolen = format!("fft_session_{}=00", protected.rsplit_once(':').unwrap().1);
+                let cookie = ("cookie", stolen.as_str());
+                let status = send(protected, protected, &own(protected), &[user, cookie]).await;
+                assert_eq!(status, 401, "{method} {path}");
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn simultaneous_listener_policies() {
     let dir = tempfile::tempdir().unwrap();
@@ -187,7 +287,10 @@ auth="password"
     let identity = "Tailscale-User-Login";
     let user = "reader@example.org";
     for (i, expected) in [200, 401, 403, 401].into_iter().enumerate() {
-        let stream = client.get(url(i, "events")).header(header::HOST, &hosts[i]);
+        let stream = client
+            .get(url(i, "events"))
+            .header(header::HOST, &hosts[i])
+            .header(header::ACCEPT, "text/event-stream");
         assert_eq!(
             stream.try_clone().unwrap().send().await.unwrap().status(),
             expected
@@ -240,6 +343,12 @@ auth="password"
         let expected = [403, expected, 200, expected][i];
         assert_eq!(forged.status(), expected);
     }
+    // Neither an article's images nor a plain request can hold connections open.
+    let image = client
+        .get(url(0, "events"))
+        .header(header::ACCEPT, "image/avif,image/*,*/*;q=0.8")
+        .header("sec-fetch-site", "same-origin");
+    assert_eq!(image.send().await.unwrap().status(), 406);
     let denial = get(2).send().await.unwrap().text().await.unwrap();
     assert!(denial.contains("Proxy identity") && !denial.contains(user));
     assert_eq!(
@@ -318,6 +427,7 @@ auth="password"
     let mut stream = client
         .get(url(1, "events"))
         .header(header::HOST, &hosts[1])
+        .header(header::ACCEPT, "text/event-stream")
         .header(header::COOKIE, &cookies[0])
         .send()
         .await
