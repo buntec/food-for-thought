@@ -46,8 +46,12 @@ const screens: Record<string, { hash?: string, library?: Parameters<typeof serve
     await button(page, 'Tags').click()
     await expect(page.getByRole('dialog')).toBeVisible()
   } },
-  'search results': { hash: 'library/all/best/Story' },
-  'search results of a folder by date': { hash: 'folder-1/all/date/Story', open: page => expect(button(page, 'Sort by relevance')).toBeVisible() },
+  // The buttons fade in once the results have loaded.
+  'search results': { hash: 'library/all/best/Story', open: page => expect(button(page, 'Tags')).toBeEnabled() },
+  'search results of a folder by date': { hash: 'folder-1/all/date/Story', async open(page) {
+    await expect(button(page, 'Sort by relevance')).toBeVisible()
+    await expect(button(page, 'Tags')).toBeEnabled()
+  } },
   'an article': { hash: 'library/unread/119', open: page => expect(page.getByText('The end')).toBeAttached() },
   'a missing article': { hash: 'library/unread/999', async open(page) {
     await page.route('**/entries/999', route => route.fulfill({ status: 404 }))
