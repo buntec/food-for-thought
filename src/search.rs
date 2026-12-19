@@ -194,7 +194,19 @@ impl Search {
             }
         }
         if let Some((rank, id)) = before {
-            sql.push_str(&format!(" AND ({score},-s.entry_id)>(?,-?)"));
+            // BM25 uses statistics across the entire index, even for a fixed
+            // arrival snapshot. Compare against the cursor row in this same
+            // query, falling back to the saved score if it no longer matches.
+            let boundary = if self.date {
+                "?".to_owned()
+            } else {
+                args.push(id.into());
+                format!(
+                    "coalesce((SELECT {score} FROM entries_fts
+                    WHERE rowid=? AND entries_fts MATCH ?1),?)"
+                )
+            };
+            sql.push_str(&format!(" AND ({score},-s.entry_id)>({boundary},-?)"));
             args.extend([rank.into(), id.into()]);
         }
         // Only read stored text and calculate snippets for the winning rows.

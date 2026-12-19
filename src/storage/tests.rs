@@ -617,3 +617,45 @@ async fn search_backfill_edits_and_cascades() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn search_cursor_survives_new_arrivals() {
+    use crate::search::Search;
+    let dir = tempdir().unwrap();
+    let db = Storage::open(dir.path()).await.unwrap();
+    db.write(|db| {
+        db.execute_batch(
+            "INSERT INTO feeds(id,url,source,config) VALUES(1,'https://a','feed','null');
+            INSERT INTO entry_identities(id,feed_id) VALUES(1,1),(2,1),(3,1);
+            INSERT INTO entries(id,feed_id,title) VALUES(1,1,'rust one'),(2,1,'rust two');
+            UPDATE entries SET published_at=id;
+            INSERT INTO entry_state SELECT id,feed_id,NULL,NULL FROM entries;",
+        )?;
+        let search = Search {
+            query: "rust".into(),
+            ..Default::default()
+        };
+        let first = search.page(db, 2, None, 1)?.pop().unwrap();
+        assert_eq!(first.id, 2);
+        // Even a nonmatching arrival changes the average document length.
+        db.execute_batch(
+            "INSERT INTO entries(id,feed_id,title)
+            VALUES(3,1,'a much longer article with more words');
+            INSERT INTO entry_state VALUES(3,1,NULL,NULL);",
+        )?;
+        let next = search.page(db, 2, Some((first.score, first.id)), 2)?;
+        assert_eq!(next.iter().map(|h| h.id).collect::<Vec<_>>(), [1]);
+
+        // Date pagination uses the saved timestamp directly.
+        let date = Search {
+            date: true,
+            ..search
+        };
+        let newest = date.page(db, 2, None, 1)?.pop().unwrap();
+        let older = date.page(db, 2, Some((newest.score, newest.id)), 1)?;
+        assert_eq!(older[0].id, 1);
+        Ok(())
+    })
+    .await
+    .unwrap();
+}

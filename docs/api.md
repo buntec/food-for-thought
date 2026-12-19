@@ -107,7 +107,9 @@ Search pages use relevance or date order. Render each entry's `excerpt` as
 plain text, highlighting odd array indices. On subsequent pages also pass
 `next_score` as `score` together with `before`. For new matches only, pass
 `after` with the previous arrival snapshot as an exclusive lower ID bound.
-Edits and changes in corpus statistics may change relevance between requests.
+The server recomputes the cursor entry’s relevance using current index statistics
+and falls back to the saved score if that entry disappears or stops matching.
+Edits and changes in corpus statistics can still reorder results between requests.
 
 Without search, entries are sorted by descending arrival ID. Keep the first EntryPage's snapshot.
 For subsequent pages send that snapshot, the same filters and the previous
