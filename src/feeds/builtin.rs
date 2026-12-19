@@ -15,7 +15,8 @@ use quick_xml::{
     events::{BytesStart, Event},
 };
 use reqwest::{StatusCode, Url, header::*};
-use std::{borrow::Cow, time::Duration};
+use serde_json::value::RawValue;
+use std::{borrow::Cow, collections::BTreeMap, time::Duration};
 
 #[derive(Clone)]
 pub struct FeedSource {
@@ -444,47 +445,91 @@ struct JsonFeed {
     truncated: bool,
 }
 
+/// Values stay text until needed. Parsing everything takes a hundred times the size of
+/// a document that consists of tiny objects. As in most parsers, the last of repeated
+/// names counts.
+type Fields<'a> = BTreeMap<String, &'a RawValue>;
+
+fn json<'a, T: serde::Deserialize<'a>>(value: &'a RawValue) -> Result<T, FetchError> {
+    serde_json::from_str(value.get()).map_err(|_| FetchError::NotFeed)
+}
+
+fn raw(value: &impl serde::Serialize) -> Box<RawValue> {
+    serde_json::value::to_raw_value(value).expect("JSON values and strings serialize")
+}
+
+/// The fields that fft uses. feed-rs checks their types.
+fn pick(fields: &Fields, names: &[&'static str]) -> BTreeMap<&'static str, Box<RawValue>> {
+    let found = names
+        .iter()
+        .filter_map(|&name| Some((name, (*fields.get(name)?).to_owned())));
+    found.collect()
+}
+
 fn normalize_json(text: &str, base: &Url) -> Result<JsonFeed, FetchError> {
-    let mut json: serde_json::Value =
-        serde_json::from_str(text).map_err(|_| FetchError::NotFeed)?;
+    let feed: Fields = serde_json::from_str(text).map_err(|_| FetchError::NotFeed)?;
+    let string = |value: &&RawValue| json::<String>(value).ok();
     // feed-rs combines home_page_url and feed_url into unlabelled links.
-    let site = json["home_page_url"]
-        .as_str()
-        .and_then(|s| resolve(base, s));
+    let site = feed
+        .get("home_page_url")
+        .and_then(string)
+        .and_then(|url| resolve(base, &url));
     // feed-rs would copy all authors in full to every item without one.
-    let fields = json.as_object_mut().ok_or(FetchError::NotFeed)?;
-    let (author, authors) = (fields.remove("author"), fields.remove("authors"));
-    let listed = authors.as_ref().and_then(|list| list.as_array());
-    let people = author.iter().chain(listed.into_iter().flatten());
-    let author = join_names(people.filter_map(|person| person["name"].as_str()));
-    let items = json["items"].as_array_mut().ok_or(FetchError::NotFeed)?;
+    let listed = feed.get("authors").and_then(|list| json(list).ok());
+    let listed: Vec<&RawValue> = listed.unwrap_or_default();
+    let people = feed.get("author").copied().into_iter().chain(listed);
+    let names: Vec<String> = people
+        .filter_map(|person| string(json::<Fields>(person).ok()?.get("name")?))
+        .collect();
+    let author = join_names(names.iter().map(String::as_str));
+
+    let mut items: Vec<&RawValue> = json(feed.get("items").ok_or(FetchError::NotFeed)?)?;
     let truncated = items.len() > MAX_ENTRIES;
     items.truncate(MAX_ENTRIES);
-    for item in items {
-        if let Some(fields) = item.as_object_mut() {
-            fields.remove("attachments");
-            fields.remove("tags");
-            if let Some(serde_json::Value::Array(authors)) = fields.get_mut("authors") {
-                authors.truncate(MAX_AUTHORS);
+    let items = items
+        .into_iter()
+        .map(|item| {
+            let fields: Fields = json(item)?;
+            let mut item = pick(
+                &fields,
+                &[
+                    "id",
+                    "url",
+                    "external_url",
+                    "title",
+                    "content_html",
+                    "content_text",
+                    "summary",
+                    "date_published",
+                    "date_modified",
+                    "author",
+                    "authors",
+                ],
+            );
+            if let Some(id) = fields.get("id")
+                && id.get() != "null"
+                && !id.get().starts_with('"')
+            {
+                item.insert("id", raw(&id.get()));
             }
-        }
-        if let Some(id) = item.get_mut("id")
-            && !id.is_string()
-            && !id.is_null()
-        {
-            *id = serde_json::Value::String(id.to_string());
-        }
-        // Let feed-rs prefer content_text over summary when HTML is blank.
-        if item["content_html"]
-            .as_str()
-            .is_some_and(|s| s.trim().is_empty())
-        {
-            item["content_html"] = serde_json::Value::Null;
-        }
-    }
-    let bytes = serde_json::to_vec(&json).map_err(|_| FetchError::NotFeed)?;
+            // Let feed-rs prefer content_text over summary when HTML is blank.
+            let html = fields.get("content_html").and_then(string);
+            if html.is_some_and(|html| html.trim().is_empty()) {
+                item.remove("content_html");
+            }
+            if let Some(authors) = fields.get("authors")
+                && let Ok(mut authors) = json::<Vec<&RawValue>>(authors)
+            {
+                authors.truncate(MAX_AUTHORS);
+                item.insert("authors", raw(&authors));
+            }
+            Ok(item)
+        })
+        .collect::<Result<Vec<_>, FetchError>>()?;
+    let mut normalized = pick(&feed, &["version", "title", "icon", "favicon"]);
+    normalized.insert("items", raw(&items));
     Ok(JsonFeed {
-        bytes,
+        bytes: serde_json::to_vec(&normalized).map_err(|_| FetchError::NotFeed)?,
         site,
         author,
         truncated,
@@ -668,5 +713,26 @@ mod tests {
         assert_eq!(author(0).len(), MAX_AUTHOR);
         assert_eq!(author(1), "Own");
         assert!(author(2).starts_with("Writer 0, "));
+    }
+
+    #[test]
+    fn json_keeps_only_known_fields_and_the_last_of_repeated_ones() {
+        let feed = r#"{"version": "https://jsonfeed.org/version/1.1", "title": "Old", "title": "New",
+            "extra": [{"": 0}],
+            "items": [{"id": {"a": 1}, "id": 1.50, "title": "x", "extra": [{"": 0}], "tags": 5}]}"#;
+        let base = Url::parse("https://example.org/").unwrap();
+        let json = normalize_json(feed, &base).unwrap();
+        assert_eq!(
+            String::from_utf8(json.bytes).unwrap(),
+            r#"{"items":[{"id":"1.50","title":"x"}],"title":"New","version":"https://jsonfeed.org/version/1.1"}"#
+        );
+        for wrong in [
+            "{}",
+            r#"{"items":{}}"#,
+            r#"{"items":[1]}"#,
+            r#"{"items":[]"#,
+        ] {
+            assert!(normalize_json(wrong, &base).is_err(), "{wrong}");
+        }
     }
 }

@@ -48,6 +48,7 @@ Anything that multiplies or takes the square of its input needs a limit. Besides
 | What | Limit |
 | --- | --- |
 | Entries used from one response, in its order | 5000, cut before feed-rs parses them |
+| Fields of a JSON Feed | Only those that fft uses. The rest is skipped, as parsed values take up to a hundred times their size |
 | Title, before parsing its HTML | 16 KiB |
 | Feed authors repeated for entries, as one text | 1 KiB |
 | Authors of a JSON Feed item | 64 |

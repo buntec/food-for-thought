@@ -23,7 +23,7 @@ everyone else on the network are not.
 | Other users reading your library | Database, backups and plugin recordings are readable only by you. fft's own log messages leave out feed addresses, cookies, passwords and the text of plugin errors |
 | Known problems in dependencies | Checked on every change and weekly |
 
-`tests/access.rs` and `tests/feed_source.rs` test many of these.
+`tests/access.rs`, `tests/feed_source.rs` and `tests/memory.rs` test many of these.
 
 ## Accepted risks
 
