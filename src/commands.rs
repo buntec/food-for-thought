@@ -349,6 +349,10 @@ impl Command {
     }
 }
 
+fn count(n: i64, noun: &str) -> String {
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
+}
+
 fn folder_name(name: String) -> Result<String> {
     let name = name.trim();
     if name.is_empty() {
@@ -368,8 +372,11 @@ impl FolderCommand {
             Self::List => {
                 return print_rows(json, &db.folder_summaries().await?, |f| {
                     format!(
-                        "{}  {}  {} feeds  {} unread",
-                        f.id, f.name, f.feeds, f.unread
+                        "{}  {}  {}  {} unread",
+                        f.id,
+                        f.name,
+                        count(f.feeds, "feed"),
+                        f.unread
                     )
                 });
             }
@@ -427,10 +434,8 @@ impl FolderCommand {
                         "unknown feed {id}, nothing was moved"
                     )));
                 }
-                let place = to.map_or("out of their folders".into(), |id| {
-                    format!("to folder {id}")
-                });
-                let text = format!("Moved {} feeds {place}", feeds.len());
+                let place = to.map_or("out of any folder".into(), |id| format!("to folder {id}"));
+                let text = format!("Moved {} {place}", count(feeds.len() as i64, "feed"));
                 (json!({"feeds":feeds,"folder_id":to}), text)
             }
         };

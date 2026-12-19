@@ -3004,14 +3004,14 @@ fn folders_are_managed_by_id_and_survive_export_and_import() {
     success(fft(root).args(["folder", "move", "1", "--none"]));
     assert_eq!(
         success(fft(root).args(["folder", "list"])),
-        "1  News  0 feeds  0 unread\n2  Science  1 feeds  0 unread\n"
+        "1  News  0 feeds  0 unread\n2  Science  1 feed  0 unread\n"
     );
     assert!(success(fft(root).arg("list")).contains("https://b.example/  folder: Science"));
 
     let other = root.join("other");
     fs::write(&file, success(fft(root).arg("export"))).unwrap();
     success(fft(&other).arg("import").arg(&file));
-    assert!(success(fft(&other).args(["folder", "list"])).contains("Science  1 feeds"));
+    assert!(success(fft(&other).args(["folder", "list"])).contains("Science  1 feed"));
     assert!(success(fft(&other).args(["folder", "list"])).contains("News  0 feeds"));
 
     assert_eq!(
