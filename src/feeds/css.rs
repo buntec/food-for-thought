@@ -1,7 +1,11 @@
 use super::{
-    Entry, FeedConfig, FeedDetails, FeedSource, FetchError, FetchResult, FetchState, TemporaryError,
+    Entry, FeedConfig, FeedDetails, FeedSource, FetchError, FetchResult, FetchState, MAX_ENTRIES,
+    TemporaryError,
 };
-use crate::scrape::{self, Document};
+use crate::{
+    http::MAX_URL,
+    scrape::{self, Document},
+};
 use scraper::{ElementRef, Selector};
 use serde::Serialize;
 
@@ -183,6 +187,10 @@ impl Selectors {
         let mut bytes = 0;
         for el in doc.select(&item.selector) {
             scrape::check_deadline(deadline).map_err(invalid)?;
+            if result.entries.len() == MAX_ENTRIES {
+                result.truncated = true;
+                break;
+            }
             count += 1;
             let Some(anchor) = link.find(el) else {
                 continue;
@@ -192,6 +200,7 @@ impl Selectors {
                 .filter(|href| !href.trim().is_empty())
                 .and_then(|href| doc.link(href))
                 .filter(|u| u.username().is_empty() && u.password().is_none())
+                .filter(|u| u.as_str().len() <= MAX_URL)
             else {
                 continue;
             };

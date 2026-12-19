@@ -360,6 +360,7 @@ impl Test {
         let source = PluginSource::trial(plugins, network.client()?, state.clone());
         let mut results = vec![];
         let mut dropped = 0;
+        let mut truncated = false;
         let mut details = None;
         let mut failure = None;
         if transform {
@@ -390,13 +391,14 @@ impl Test {
             match source.fetch(&config, &FetchState::default()).await {
                 Ok(result) => {
                     details = result.details;
+                    truncated = result.truncated;
                     results = result.entries.into_iter().map(|e| json!(e)).collect();
                 }
                 Err(e) => failure = Some(e.to_string()),
             }
         }
         let mut state = state.lock().unwrap();
-        let output = print_test(json, &state.logs, details, results, dropped);
+        let output = print_test(json, &state.logs, details, results, dropped, truncated);
         if let Some((line, error)) = &state.failure {
             return Err(CliError::Message(format!(
                 "{}:{line}: {error}",
@@ -417,10 +419,12 @@ fn print_test(
     details: Option<FeedDetails>,
     results: Vec<Value>,
     dropped: usize,
+    truncated: bool,
 ) -> Result<()> {
     let mut out = io::stdout().lock();
     if json {
-        let report = json!({"details":details,"entries":results,"dropped":dropped,"logs":logs});
+        let report = json!({"details":details,"entries":results,"dropped":dropped,
+            "truncated":truncated,"logs":logs});
         writeln!(out, "{report}")?;
     } else {
         for log in logs {
@@ -430,6 +434,9 @@ fn print_test(
             writeln!(out, "Feed: {}", plain(&json!(details).to_string()))?;
         }
         writeln!(out, "Entries: {} ({} dropped)", results.len(), dropped)?;
+        if truncated {
+            writeln!(out, "fft uses only the first {} entries", results.len())?;
+        }
         for (index, entry) in results.iter().enumerate() {
             writeln!(out, "  {}. {}", index + 1, plain(&entry.to_string()))?;
         }

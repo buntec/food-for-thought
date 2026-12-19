@@ -47,16 +47,23 @@ Anything that multiplies or takes the square of its input needs a limit. Besides
 
 | What | Limit |
 | --- | --- |
-| Entries used from one response, in its order | 5000 |
+| Entries used from one response, in its order | 5000, cut before feed-rs parses them |
 | Title, before parsing its HTML | 16 KiB |
-| Feed author repeated for entries | 1 KiB |
-| URL, also after resolving it | 8 KiB |
+| Feed authors repeated for entries, as one text | 1 KiB |
+| Authors of a JSON Feed item | 64 |
+| URL of a feed, entry or candidate, also after resolving it or taken from a GUID | 8 KiB |
+| Entry links of one feed | 16 MiB in total, or the feed is rejected |
 | Copies of `xml:base` while parsing a feed | 128 MiB in total, or the feed is rejected |
 | Nodes of a web page | 500,000 |
-| Stored entries compared for one shared ID or link | The newest 1000 |
+| Attributes of a web page, with the copies that HTML repairs make | 64 MiB, counting 64 bytes for each and its text |
+| Stored entries compared for one shared ID or link | 500. With more, only an unchanged title, date and content identify an entry |
 | Folder path in OPML | 1 KiB. Feeds in deeper folders go to the last one that fits |
 
-A feed without IDs where more than 1000 entries share one link can add the older ones again.
+In a feed without IDs where more than 500 entries share one link, an edited article counts as a new one. Comparing with only
+some of them could overwrite another article and pass on its star.
+
+`FetchResult.truncated` says that a source left out entries. Set it in every source that applies the limit. Such a response
+says nothing about the entries it leaves out, so it never counts as a miss for [retention](#state-and-retention).
 
 ## Built-in feeds (task 194)
 
@@ -94,7 +101,9 @@ selectors (1024 bytes each) and the Luau date parser. After BOM and HTTP charset
 check the first 1024 bytes for meta charset and http-equiv Content-Type.
 CSS parsing checks for excessive nesting every 512 bytes (256 active parser
 handles including open elements and formatting). Parsing and extraction share
-a five-second cooperative deadline checked between chunks and items.
+a five-second cooperative deadline checked between chunks and items. HTML repairs
+copy open formatting elements with their attributes, so chunks get smaller while
+those hold much text (`fragment::Usage`, shared with the article sanitizer).
 
 Use link text when no title selector was supplied. Try the datetime attribute,
 then element text if missing, blank or invalid. Serialize content after selection,
@@ -196,8 +205,8 @@ Keep `entry_identities` and `entry_keys`. An identity with no payload is a tombs
 
 Prune a tombstone only after **both** 30 days since deletion or its latest
 match and two consecutive misses on nonempty successful responses with
-details. Each match resets both conditions. Empty responses, errors and
-304s never count as misses. Migration 014 gives existing tombstones a fresh
+details. Each match resets both conditions. Empty responses, errors, 304s and
+responses with more entries than fft uses never count as misses. Migration 014 gives existing tombstones a fresh
 30 days. Each successful fetch may prune up to 64 eligible identities and
 their keys under the feed lock. A source that republishes a removed item
 after pruning may deliver it as a new arrival.
@@ -316,7 +325,8 @@ Migration 010 compares existing payloads directly on first observation.
 
 If a hook fails or returns invalid data, discard the chain's edits and tags for
 that item and store the publisher version. Other items continue. The feed keeps
-the first diagnostic in last_error until the next successful refresh and honors
+the first diagnostic in last_error until the next successful refresh (the server log
+only gets the feed, plugin, entry and line, as the text can hold secrets) and honors
 the longest failed hook Retry-After. The source fetch still succeeds.
 
 After a failed invocation reports a rate limit, fft skips that plugin by name

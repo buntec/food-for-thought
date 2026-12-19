@@ -634,6 +634,66 @@ mod serve {
     }
 
     #[tokio::test]
+    async fn logs_of_failed_transforms_leave_out_what_the_plugin_knows() {
+        use fft_core::storage::Storage;
+        use serde_json::json;
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut child, mut logs, addr) = start(tmp.path()).await;
+        let dir = tmp.path().join("config/plugins");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(
+            dir.join("source.lua"),
+            r#"return {name="source",api_version=1,hosts={},
+                fetch=function(ctx) return {entries={{title="Story"}}} end}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("leaky.lua"),
+            r#"return {name="leaky",api_version=1,hosts={},config={token="string"},
+                transform=function(ctx,entry)
+                    error(ctx.config.token.." "..ctx.config.url)
+                end}"#,
+        )
+        .unwrap();
+        let db = Storage::open(tmp.path().join("data")).await.unwrap();
+        let step = fft_core::feeds::Transform {
+            name: "leaky".into(),
+            config: json!({"token": "TOKENSECRET"}),
+        };
+        db.set_transforms(None, vec![step]).await.unwrap();
+        let id = db
+            .add_feed(
+                fft_core::feeds::FeedConfig {
+                    source: "plugin:source".into(),
+                    config: json!({}),
+                    url: "https://example.org/?key=URLSECRET".into(),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let refresh = format!("http://{addr}/api/feeds/{id}/refresh");
+        let origin = format!("http://{addr}");
+        let request = client.post(refresh).header("origin", origin);
+        request.send().await.unwrap();
+        let line = timeout(LIMIT, logs.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        child.kill().await.unwrap();
+        assert!(!line.contains("SECRET"), "{line}");
+        let fields = &serde_json::from_str::<serde_json::Value>(&line).unwrap()["fields"];
+        assert_eq!(fields["plugin"], "leaky");
+        assert_eq!((&fields["feed"], &fields["entry"]), (&json!(id), &json!(1)));
+        assert_eq!(fields["line"], 3);
+        // The owner still finds the reason in the library.
+        let error = db.feed(id).await.unwrap().last_error.unwrap();
+        assert!(error.contains("TOKENSECRET"), "{error}");
+    }
+
+    #[tokio::test]
     async fn plugin_feeds_use_server_plugins_and_shared_refresh_routes() {
         let tmp = tempfile::tempdir().unwrap();
         let (mut child, _logs, addr) = start(tmp.path()).await;
@@ -2061,6 +2121,12 @@ mod subscriptions {
         )
         .await;
         assert_eq!(live["entries"][0]["url"], format!("{site}/story"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&fixture).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
         assert_eq!(live["logs"][0], "Found 1 links");
         server.abort();
         let _ = server.await;
@@ -2190,6 +2256,62 @@ mod subscriptions {
                 .exists([])
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn plugin_tools_print_untrusted_text_safely() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("noisy.lua");
+        // U+009B starts a control sequence in some terminals. JSON doesn't escape it.
+        std::fs::write(
+            &file,
+            r#"return {name="noisy",api_version=1,hosts={},fetch=function(ctx)
+            return {title="feed\u{9b}2J",entries={{title="a\u{9b}2J",content="x\u{9b}2J"}}}
+        end}"#,
+        )
+        .unwrap();
+        let test = |args: &[&str]| {
+            let mut command = super::fft(tmp.path());
+            let output = command.args(["plugin", "test"]).args(args).arg(&file);
+            let output = output.output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let text = test(&[]);
+        assert!(text.contains("feed 2J") && text.contains("x 2J"), "{text}");
+        assert!(!text.contains(|c: char| c.is_control() && c != '\n'));
+        let json: Value = serde_json::from_str(&test(&["--json"])).unwrap();
+        assert_eq!(json["entries"][0]["content"], "x\u{9b}2J");
+    }
+
+    #[test]
+    fn plugin_tools_show_what_a_subscription_would_use() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("many.lua");
+        std::fs::write(
+            &file,
+            r#"return {name="many",api_version=1,hosts={},fetch=function(ctx)
+            local entries={}
+            for i=1,5010 do entries[i]={title=tostring(i)} end
+            return {entries=entries}
+        end}"#,
+        )
+        .unwrap();
+        let output = super::fft(tmp.path())
+            .args(["plugin", "test", "--json"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(json["truncated"], true);
+        assert_eq!(json["entries"].as_array().unwrap().len(), 5000);
+        let output = super::fft(tmp.path())
+            .args(["plugin", "test"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains("uses only the first 5000 entries"));
     }
 
     #[test]

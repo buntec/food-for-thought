@@ -1,4 +1,4 @@
-use super::{Entry, FetchError, FetchResult, PluginSource, identity, plugin};
+use super::{Entry, FetchError, FetchResult, MAX_ENTRIES, PluginSource, identity, plugin};
 use crate::storage::{Storage, StorageError};
 use rusqlite::params;
 use serde_json::Value;
@@ -102,7 +102,13 @@ pub(super) async fn prepare(
     mut result: FetchResult,
     plugins: Option<&PluginSource>,
 ) -> Result<Batch, StorageError> {
-    super::limit_entries(&mut result.entries);
+    if result.entries.len() > MAX_ENTRIES {
+        result.entries.truncate(MAX_ENTRIES);
+        result.truncated = true;
+    }
+    if result.truncated {
+        tracing::warn!(feed, "using only the first {MAX_ENTRIES} entries of a feed");
+    }
     let (mut batch, chain) = db
         .read(move |conn| {
             let tx = conn.unchecked_transaction()?;
@@ -157,9 +163,18 @@ pub(super) async fn prepare(
                     if error.rate_limit.is_some() {
                         limited.insert(&step.name);
                     }
+                    let entry = item.index + 1;
+                    // The text belongs to the plugin, which knows the feed's address and
+                    // its own options. Keep it in the library.
+                    tracing::warn!(
+                        feed,
+                        plugin = step.name,
+                        entry,
+                        line = error.line(),
+                        "transform failed, see the feed's last error"
+                    );
                     let error = FetchError::Plugin(error);
-                    let message = format!("entry {}: {error}", item.index + 1);
-                    tracing::warn!(?feed, "{message}");
+                    let message = format!("entry {entry}: {error}");
                     batch.warning.get_or_insert(message);
                     batch.retry = batch.retry.max(error.retry_delay());
                     continue 'entries;

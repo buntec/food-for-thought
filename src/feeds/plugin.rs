@@ -1,5 +1,6 @@
 use super::{
-    Entry, FeedConfig, FeedDetails, FetchError, FetchFuture, FetchResult, FetchState, Source,
+    Entry, FeedConfig, FeedDetails, FetchError, FetchFuture, FetchResult, FetchState, MAX_ENTRIES,
+    Source,
 };
 use crate::{
     http::HttpClient,
@@ -197,11 +198,13 @@ pub(crate) fn result(value: Value) -> Result<FetchResult, String> {
         return Err("fetch must return a table with entries".into());
     };
     check_keys(&fields, &FEED_FIELDS)?;
-    let items = match fields.remove("entries") {
+    let mut items = match fields.remove("entries") {
         Some(Value::Array(items)) => items,
         Some(Value::Object(map)) if map.is_empty() => vec![],
         _ => return Err("fetch.entries must be a dense array".into()),
     };
+    let truncated = items.len() > MAX_ENTRIES;
+    items.truncate(MAX_ENTRIES);
     let details = FeedDetails {
         title: display_text(&mut fields, "title")?,
         site_url: link(&mut fields, "site_url")?,
@@ -215,6 +218,7 @@ pub(crate) fn result(value: Value) -> Result<FetchResult, String> {
     Ok(FetchResult {
         entries,
         details: Some(details),
+        truncated,
         ..Default::default()
     })
 }

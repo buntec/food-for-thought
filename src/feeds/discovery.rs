@@ -89,6 +89,8 @@ fn links(page: &Url, body: &str) -> Vec<Url> {
             && url.username().is_empty()
             && url.password().is_none()
             && matches!(url.scheme(), "http" | "https")
+            // It would fail later, in the place of one that works.
+            && url.as_str().len() <= MAX_URL
         {
             urls.push(url);
             if urls.len() == 16 {
@@ -356,5 +358,10 @@ mod tests {
         let found = links(&page, &with_base("news"));
         assert_eq!(found[0].as_str(), "https://example.org/news/feed.xml");
         assert!(links(&page, &with_base(&"a".repeat(MAX_URL))).is_empty());
+        // Links that are too long by themselves don't take the place of others.
+        let long = format!("<a href='/{}.rss'>RSS</a>", "a".repeat(MAX_URL));
+        let found = links(&page, &(long.repeat(20) + link));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].as_str(), "https://example.org/blog/feed.xml");
     }
 }

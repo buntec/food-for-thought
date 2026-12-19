@@ -1,15 +1,17 @@
 //! HTML and date primitives shared with the Luau host.
-use crate::http::Response;
+use crate::{fragment::Usage, http::Response};
 use encoding_rs::Encoding;
-use html5ever::{tendril::TendrilSink, tree_builder::Tracer};
+use html5ever::tendril::TendrilSink;
 use reqwest::Url;
 use scraper::{ElementRef, Html, Selector};
-use std::{cell::Cell, time::Instant};
+use std::time::Instant;
 
 pub(crate) const SELECTOR_LIMIT: usize = 1024;
 pub(crate) const PAGE_LIMIT: usize = 8 * 1024 * 1024;
 /// Repairing misnested markup can copy hundreds of elements for every few bytes.
 const NODE_LIMIT: usize = 500_000;
+/// They copy the attributes too. Counts 64 bytes for each besides its text.
+const ATTRIBUTE_LIMIT: usize = 64 * 1024 * 1024;
 
 pub struct Document {
     pub html: Html,
@@ -34,37 +36,31 @@ impl Document {
         base: Url,
         deadline: Instant,
     ) -> (Self, Result<(), String>) {
-        struct Handles(Cell<usize>);
-        impl Tracer for Handles {
-            type Handle = ego_tree::NodeId;
-            fn trace_handle(&self, _: &Self::Handle) {
-                self.0.set(self.0.get() + 1)
-            }
-        }
         let mut parser = html5ever::parse_document(
             scraper::HtmlTreeSink::new(Html::new_document()),
             Default::default(),
         );
         let mut complete = Ok(());
+        let mut usage = Usage::default();
         while !body.is_empty() {
             complete = check_deadline(deadline);
             if complete.is_err() {
                 break;
             }
-            let (chunk, rest) = body.split_at(body.floor_char_boundary(512));
+            let (chunk, rest) = usage.chunk(body, 512);
             parser.process(chunk.into());
             body = rest;
-            // Includes open elements and active formatting handles.
-            let handles = Handles(Cell::new(0));
-            parser.tokenizer.sink.trace_handles(&handles);
-            if handles.0.get() > 256 {
-                complete = Err("HTML nesting exceeds parser limit (256 active handles)".into());
-                break;
-            }
-            let mut html = parser.tokenizer.sink.sink.0.borrow_mut();
-            html.errors.clear();
-            if html.tree.nodes().len() > NODE_LIMIT {
-                complete = Err("HTML exceeds parser limit (500,000 nodes)".into());
+            usage.update(&parser.tokenizer.sink);
+            complete = if usage.handles > 256 {
+                Err("HTML nesting exceeds parser limit (256 active handles)".into())
+            } else if usage.nodes > NODE_LIMIT {
+                Err("HTML exceeds parser limit (500,000 nodes)".into())
+            } else if usage.attributes > ATTRIBUTE_LIMIT {
+                Err("HTML exceeds parser limit (64 MiB of attributes)".into())
+            } else {
+                Ok(())
+            };
+            if complete.is_err() {
                 break;
             }
         }
@@ -331,6 +327,29 @@ mod tests {
         let (page, complete) = Document::parse_partial(&body, url, deadline);
         assert!(complete.is_err_and(|e| e.contains("nodes")));
         assert!(page.html.tree.nodes().len() < NODE_LIMIT + 512 * 100);
+    }
+
+    #[test]
+    fn bounds_attributes_that_repairs_multiply() {
+        let url = Url::parse("https://example.org/").unwrap();
+        let attributes = |count: usize| {
+            let names = (0..count).map(|i| format!(" a{i}"));
+            names.collect::<String>()
+        };
+        // A few nodes with many attributes, and many with few.
+        for (elements, count) in [(1, 20_000), (4, 2_000), (50, 100)] {
+            let tags = (0..elements).map(|i| format!("<b i{i}{}>", attributes(count)));
+            let body = format!("<p>{}{}", tags.collect::<String>(), "<p>x".repeat(500_000));
+            let deadline = Instant::now() + std::time::Duration::from_secs(60);
+            let (page, complete) = Document::parse_partial(&body, url.clone(), deadline);
+            assert!(complete.is_err_and(|e| e.contains("attributes")));
+            assert!(page.html.tree.nodes().len() < NODE_LIMIT / 4);
+            let nodes = page.html.tree.values();
+            let copied: usize = nodes
+                .filter_map(|node| Some(node.as_element()?.attrs().count()))
+                .sum();
+            assert!(64 * copied < 2 * ATTRIBUTE_LIMIT, "{elements} {copied}");
+        }
     }
 
     #[test]

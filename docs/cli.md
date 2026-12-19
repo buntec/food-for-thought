@@ -137,8 +137,8 @@ it. KV starts empty, persists across entries and disappears when the test ends.
 A failing transform stops the test at the first error.
 
 `--save` creates a new JSON Lines file with each requested URL and either
-the final URL and decoded body or the HTTP service error. Check for sensitive
-URLs and content before sharing. `--replay` makes no network requests.
+the final URL and decoded body or the HTTP service error. Only your user can
+read the file, as it can contain tokens in URLs and private pages. Check it before sharing. `--replay` makes no network requests.
 Use the same URLs in the same order and consume every record. Missing,
 mismatched, malformed and unused records fail the command, even when the
 plugin catches an HTTP call error. Diagnostics include the recording path
@@ -159,7 +159,8 @@ but exits 1 because assignment information is unavailable. For an older
 library, run `fft list` to upgrade it. A newer library requires a newer fft.
 
 For CI, check the exit status of `test --json`. A run prints `details`,
-`entries`, a `dropped` count and `logs` on stdout. Look for `source_id` for the
+`entries`, a `dropped` count, `truncated` and `logs` on stdout. `truncated` is true
+if the plugin returned more entries than fft uses. `entries` then has those it uses. Look for `source_id` for the
 publisher ID and `tags` for transform contributions. On failure, stderr
 contains a JSON object with `error`. Logs and partial results may still appear
 on stdout. Exit 1 means a failed run or setup error and exit 2 means invalid

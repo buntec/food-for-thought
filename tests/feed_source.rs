@@ -547,14 +547,131 @@ async fn long_base_addresses_cannot_multiply() {
 
 #[tokio::test]
 async fn feed_authors_are_not_copied_at_full_length() {
-    let authors = "<author><name>Someone with a long name</name></author>".repeat(1_000);
-    let entries = "<entry><id>1</id><title>a</title></entry>";
-    let feed = format!(
-        "<feed xmlns='http://www.w3.org/2005/Atom'><title>x</title>{authors}{entries}</feed>"
+    let entry = "<entry><id>1</id><title>a</title></entry>";
+    let many: String = (0..1_000)
+        .map(|i| format!("<author><name>Someone called {i}</name></author>"))
+        .collect();
+    let long = format!(
+        "<author><name>Someone {}</name></author>",
+        "é".repeat(5_000)
     );
+    for authors in [many, long] {
+        let feed = format!(
+            "<feed xmlns='http://www.w3.org/2005/Atom'><title>x</title>{authors}{entry}</feed>"
+        );
+        let result = fetch_bytes(feed).await;
+        let author = result.entries[0].author.as_ref().unwrap();
+        assert!(author.starts_with("Someone"));
+        assert!((1_000..=1024).contains(&author.len()));
+    }
+}
+
+#[tokio::test]
+async fn only_the_first_entries_are_parsed() {
+    const LIMIT: usize = 5_000;
+    let items = |count: usize, item: &dyn Fn(usize) -> String| -> String {
+        (0..count).map(|i| item(i) + "\n <!-- next --> ").collect()
+    };
+    let rss = |i| format!("<item><guid>{i}</guid><title>é{i}</title><a><item/></a></item>");
+    let atom = |i| format!("<x:entry><x:id>{i}</x:id><x:title>é{i}</x:title></x:entry>");
+    for count in [LIMIT, LIMIT + 10] {
+        let feeds = [
+            // With something after the items, which must stay.
+            format!(
+                "<rss version='2.0'><channel>{}<title>Name</title></channel></rss>",
+                items(count, &rss)
+            ),
+            format!(
+                "<x:feed xmlns:x='http://www.w3.org/2005/Atom'>{}<x:title>Name</x:title></x:feed>",
+                items(count, &atom)
+            ),
+            serde_json::json!({
+                "version": "https://jsonfeed.org/version/1.1",
+                "title": "Name",
+                "items": (0..count)
+                    .map(|i| serde_json::json!({"id": i.to_string(), "title": format!("é{i}")}))
+                    .collect::<Vec<_>>(),
+            })
+            .to_string(),
+        ];
+        for feed in feeds {
+            let result = fetch_bytes(feed).await;
+            assert_eq!(result.details.unwrap().title.as_deref(), Some("Name"));
+            assert_eq!(result.entries.len(), LIMIT);
+            assert_eq!(result.truncated, count > LIMIT);
+            let last = &result.entries[LIMIT - 1];
+            assert_eq!(last.title.as_deref(), Some("é4999"));
+            assert_eq!(last.source_id.as_deref(), Some("4999"));
+        }
+    }
+    // Empty elements count too, and what is left out must still be complete.
+    let empty = with_item(&"<item/>".repeat(LIMIT + 10));
+    let result = fetch_bytes(empty).await;
+    assert!(result.truncated && result.entries.len() <= LIMIT);
+    let broken = with_item(&items(LIMIT + 10, &rss)).replace("<guid>5005</guid>", "<guid>");
+    let url = server(Router::new().route("/", get(|| async { broken }))).await;
+    let error = source().fetch(&config(url), &FetchState::default()).await;
+    assert!(matches!(error, Err(FetchError::NotFeed)));
+}
+
+#[tokio::test]
+async fn links_cannot_multiply_a_long_address() {
+    // Each item repeats the address that the feed was found at.
+    let items: Vec<_> = (0..4_000)
+        .map(|i| serde_json::json!({"id": i.to_string(), "url": "?", "title": "x"}))
+        .collect();
+    let feed = serde_json::json!({
+        "version": "https://jsonfeed.org/version/1.1", "title": "x", "items": items,
+    })
+    .to_string();
+    let url = server(Router::new().fallback(get(|| async { feed }))).await;
+    let fetch = async |path: String| {
+        let config = config(format!("{url}/{path}"));
+        source().fetch(&config, &FetchState::default()).await
+    };
+    assert_eq!(fetch("a".into()).await.unwrap().entries.len(), 4_000);
+    let error = fetch("a".repeat(8_000)).await;
+    assert!(matches!(error, Err(FetchError::NotFeed)));
+}
+
+#[tokio::test]
+async fn entries_have_no_overlong_links() {
+    let long = format!("https://example.org/{}", "a".repeat(8 * 1024));
+    let feed = with_item(&format!(
+        "<item><title>a</title><link>{long}</link><guid>{long}</guid></item>\
+         <item><title>b</title><guid>https://example.org/b</guid></item>"
+    ));
     let result = fetch_bytes(feed).await;
-    let author = result.entries[0].author.as_ref().unwrap();
-    assert!(author.starts_with("Someone") && author.len() <= 1024);
+    assert_eq!(result.entries[0].url, None);
+    assert_eq!(
+        result.entries[1].url.as_deref(),
+        Some("https://example.org/b")
+    );
+
+    let page = |base: &str| {
+        format!(
+            "<base href='https://example.org/{base}/'><p><a href='one'>One</a></p>\
+             <p><a href='https://example.org/two'>Two</a></p>"
+        )
+    };
+    let url = server(Router::new().route(
+        "/{length}",
+        get(
+            async move |axum::extract::Path(length): axum::extract::Path<usize>| {
+                axum::response::Html(page(&"a".repeat(length)))
+            },
+        ),
+    ))
+    .await;
+    for (length, expected) in [(10, 2), (8 * 1024, 1)] {
+        let config = FeedConfig {
+            url: format!("{url}/{length}"),
+            source: "css".into(),
+            config: serde_json::json!({"item": "p", "link": "a"}),
+        };
+        let result = source().fetch(&config, &FetchState::default()).await;
+        assert_eq!(result.unwrap().entries.len(), expected);
+    }
 }
 
 #[tokio::test]

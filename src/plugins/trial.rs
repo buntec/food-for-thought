@@ -25,7 +25,12 @@ pub struct Trial {
 
 impl Trial {
     pub fn save(&mut self, path: &Path) -> std::io::Result<()> {
-        self.record = Some((path.into(), BufWriter::new(File::create_new(path)?)));
+        let mut options = File::options();
+        options.write(true).create_new(true);
+        // Addresses and pages can contain secrets.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        self.record = Some((path.into(), BufWriter::new(options.open(path)?)));
         Ok(())
     }
 

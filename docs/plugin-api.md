@@ -146,7 +146,8 @@ at once and stays even if the run fails later. It starts empty in `fft plugin te
 
 ### `ctx.log(message: string): nil`
 
-Returns nil. Writes to the log of `fft serve`. `fft plugin test` prints it.
+Returns nil. Writes to the log of `fft serve`. `fft plugin test` prints it. Don't log secrets, such as tokens from
+options. fft keeps them out of its own messages, but writes yours as they are.
 
 ### `ctx.date(text: string): number`
 
@@ -256,6 +257,7 @@ Running out of time, calls or total memory ends the run, even inside `pcall`.
 | Host name | 253 bytes |
 | Part of a host name between dots | 63 bytes |
 | Dates, as Unix seconds, inclusive | -210866760000 to 253402300799 |
+| Entries used from one fetch, in order | 5000 |
 | Page, decompressed | 8 MiB |
 | URL | 8 KiB |
 | Time for a page, with redirects | 30 s |

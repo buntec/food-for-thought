@@ -74,9 +74,17 @@ enum Match {
     Missing,
 }
 
-/// How many of the newest entries that share an ID or link to compare with. Otherwise,
-/// a feed that repeats one thousands of times takes the square of that.
-const MAX_SHARED: i64 = 1000;
+/// How many entries that share an ID or link to compare with. A feed that repeats
+/// one thousands of times would otherwise take the square of that. With more than
+/// this, only an unchanged title, date and content identify an entry. Choosing the
+/// best of just some could give an article the state of another one.
+const MAX_SHARED: i64 = 500;
+
+fn is_crowded(tx: &Transaction<'_>, feed: i64, key: Option<&str>) -> Result<bool> {
+    let Some(key) = key else { return Ok(false) };
+    tx.prepare_cached("SELECT 1 FROM entry_keys WHERE feed_id=? AND key=? LIMIT 1 OFFSET ?")?
+        .exists(params![feed, key, MAX_SHARED])
+}
 
 fn best_match(
     tx: &Transaction<'_>,
@@ -85,18 +93,27 @@ fn best_match(
     repeated_id: bool,
     claimed: &HashSet<i64>,
 ) -> Result<Match> {
+    let crowded_id = is_crowded(tx, feed, keys.id.as_deref())?;
+    let crowded_fallback = is_crowded(tx, feed, Some(&keys.fallback))?;
     let mut query = tx.prepare_cached(
-        "SELECT k.entry_id, max(k.key=?2), max(k.key=?3),
+        "WITH found(id) AS (
+            SELECT entry_id FROM entry_keys WHERE ?6 AND feed_id=?1 AND key=?2
+            UNION SELECT entry_id FROM entry_keys WHERE ?7 AND feed_id=?1 AND key=?3
+            UNION SELECT * FROM (
+                SELECT id FROM entry_identities
+                WHERE NOT (?6 AND ?7) AND feed_id=?1 AND title_date IS ?4 AND body IS ?5
+                ORDER BY id DESC LIMIT ?8)),
+         keyed AS (
+            SELECT id, EXISTS (SELECT 1 FROM entry_keys
+                               WHERE feed_id=?1 AND key=?2 AND entry_id=found.id) AS by_id,
+                   EXISTS (SELECT 1 FROM entry_keys
+                           WHERE feed_id=?1 AND key=?3 AND entry_id=found.id) AS by_fallback
+            FROM found)
+         SELECT i.id, by_id, by_fallback,
                 i.title_date IS ?4, i.body IS ?5, e.id IS NOT NULL
-         FROM entry_keys k JOIN entry_identities i ON i.id=k.entry_id
+         FROM keyed JOIN entry_identities i USING(id)
          LEFT JOIN entries e ON e.id=i.id
-         WHERE k.feed_id=?1 AND k.key IN (?2,?3) AND k.entry_id IN (
-            SELECT * FROM (SELECT entry_id FROM entry_keys WHERE feed_id=?1 AND key=?2
-                           ORDER BY entry_id DESC LIMIT ?6)
-            UNION ALL
-            SELECT * FROM (SELECT entry_id FROM entry_keys WHERE feed_id=?1 AND key=?3
-                           ORDER BY entry_id DESC LIMIT ?6))
-         GROUP BY k.entry_id",
+         WHERE by_id OR by_fallback",
     )?;
     let mut candidates = query
         .query_map(
@@ -106,11 +123,12 @@ fn best_match(
                 keys.fallback,
                 keys.title_date,
                 keys.body,
+                !crowded_id,
+                !crowded_fallback,
                 MAX_SHARED
             ],
             |row| {
-                let id = row.get::<_, Option<bool>>(1)?.unwrap_or(false);
-                let alt = row.get::<_, bool>(2)?;
+                let (id, alt) = (row.get(1)?, row.get(2)?);
                 Ok(Candidate {
                     key: row.get(0)?,
                     strength: match (id, alt) {
@@ -128,6 +146,7 @@ fn best_match(
 
     // A known repeated GUID alone must never absorb a new article.
     let ambiguous_id = repeated_id
+        || crowded_id
         || candidates
             .iter()
             .filter(|c| c.strength != Strength::Fallback)
@@ -428,4 +447,61 @@ pub(super) fn store(
         }
     }
     Ok(added)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{feeds::FeedConfig, storage::Storage};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    #[tokio::test]
+    async fn work_per_entry_stays_bounded_as_shared_history_grows() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Storage::open(dir.path()).await.unwrap();
+        let config = FeedConfig::builtin("https://example.org/".into());
+        let feed = db.add_feed(config, None).await.unwrap();
+        let entry = |id: &str, title: usize| Entry {
+            source_id: Some(id.into()),
+            url: Some("home".into()),
+            title: Some(title.to_string()),
+            ..Default::default()
+        };
+        let mut steps = Vec::new();
+        for round in 0..3 {
+            let work = db
+                .write(move |db| {
+                    let tx = db.transaction()?;
+                    // Also one GUID for all, the other way to share a key.
+                    let history: Vec<_> = (0..2_000)
+                        .map(|i| entry("same", round * 2_000 + i))
+                        .collect();
+                    let planned = plan(&tx, feed, &history)?;
+                    store(&tx, feed, &history, planned)?;
+                    tx.commit()?;
+                    let count = Arc::new(AtomicUsize::new(0));
+                    let seen = count.clone();
+                    let step = move || {
+                        seen.fetch_add(1, Ordering::Relaxed);
+                        false
+                    };
+                    db.progress_handler(10, Some(step))?;
+                    let tx = db.transaction()?;
+                    let known = plan(&tx, feed, &[entry("same", 1)])?;
+                    let new = plan(&tx, feed, &[entry("other", 999_999)])?;
+                    drop(tx);
+                    db.progress_handler(0, None::<fn() -> bool>)?;
+                    assert_eq!(known.items[0].existing, Some(2));
+                    assert_eq!(new.items[0].existing, None);
+                    Ok(count.load(Ordering::Relaxed))
+                })
+                .await
+                .unwrap();
+            steps.push(work);
+        }
+        assert!(steps[0] > 0 && steps[2] <= steps[0] * 11 / 10, "{steps:?}");
+    }
 }

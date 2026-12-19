@@ -75,7 +75,8 @@ CLI commands send results to stdout and readable errors to stderr with a failing
 At server startup call `fft_core::init_server_logging` once and use `tracing`
 events with named fields. The subscriber writes JSON lines to stderr at the
 configured `log_level` (default `info`). Logs of libraries stay at `info` or less, as more
-would include addresses, headers and pages. Never log a feed's address or a plugin's options, which can hold secrets.
+would include addresses, headers and pages. Never log a feed's address, a plugin's options or
+the text of a plugin's error, which can hold secrets. Log the feed's ID, and the plugin's name and line.
 
 ## Security
 

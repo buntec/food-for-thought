@@ -20,7 +20,7 @@ everyone else on the network are not.
 | Others on your network | fft listens on localhost. Any other address requires a password, stored as a salted Argon2id hash, with limited attempts |
 | Others on your tailnet | Only the machine's owner and logins you allow. Tailscale sets the identity, on a local port of its own. Traffic from Tailscale Funnel is refused |
 | Plugins | Each run is a separate process with limited memory and time, without access to files, programs or the network. fft makes its requests, only to the hosts it declares |
-| Other users reading your library | Database and backups are readable only by you. Logs leave out feed addresses, cookies and passwords |
+| Other users reading your library | Database, backups and plugin recordings are readable only by you. fft's own log messages leave out feed addresses, cookies, passwords and the text of plugin errors |
 | Known problems in dependencies | Checked on every change and weekly |
 
 `tests/access.rs` and `tests/feed_source.rs` test many of these.
@@ -33,6 +33,7 @@ everyone else on the network are not.
   use these on a machine shared with people you don't trust. A `password` listener on its own doesn't help there unless
   you also [replace the local one](docs/configuration.md#listeners).
 - Backups and the database aren't encrypted. They and OPML exports contain private feed addresses and plugin options, such as tokens.
+  Recordings from `fft plugin test --save` contain the pages and addresses that the plugin requested.
 - OPML files are trusted like addresses you type. They can contain feeds on your own network.
 
 **On the network**
@@ -58,4 +59,5 @@ everyone else on the network are not.
 **From plugins**
 
 - A plugin can send what it sees to the hosts it declares. A transform sees every entry it runs on, and any plugin its own options.
+- What a plugin writes with `ctx.log` goes to the server log as it is, even if it contains a secret.
 - The sandbox relies on Luau and process limits, without further isolation by the operating system. Install only plugins you trust.
