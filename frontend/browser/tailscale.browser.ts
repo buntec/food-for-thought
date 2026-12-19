@@ -187,6 +187,25 @@ test('what is shown goes away while fft can’t be reached', async ({ page }) =>
   }
 })
 
+/** Shortens the time limit that only requests about Tailscale have. */
+const hurry = (page: Page) => page.addInitScript(() => {
+  const timeout = AbortSignal.timeout.bind(AbortSignal)
+  AbortSignal.timeout = limit => timeout(limit === 10_000 ? 1000 : limit)
+})
+
+test('an address goes away when fft stops answering', async ({ page }) => {
+  await hurry(page)
+  const { dialog } = await open(page, 'Open on phone', on)
+  await expect(dialog.getByRole('img', { name: /^QR code/ })).toBeVisible()
+  let stalls = true
+  await page.route('**/api/tailscale', route => stalls ? undefined : route.fallback())
+  await expect(dialog.getByRole('alert')).toContainText('Couldn’t reach fft', { timeout: 10_000 })
+  await expect(dialog.getByRole('img', { name: /^QR code/ })).toHaveCount(0)
+  stalls = false
+  await expect(dialog.getByRole('img', { name: /^QR code/ })).toBeVisible({ timeout: 10_000 })
+  await expect(dialog.getByRole('alert')).toHaveCount(0)
+})
+
 /** Loses every answer to a change. Returns how to answer the next status requests, which fail until then. */
 async function lose(page: Page, { stalls = false } = {}) {
   let status: TailscaleStatus | null = null
@@ -202,11 +221,7 @@ async function lose(page: Page, { stalls = false } = {}) {
 }
 
 for (const stalls of [false, true]) test(`a change whose answer ${stalls ? 'never comes' : 'gets lost'} is checked afterwards`, async ({ page }) => {
-  // Only changes wait this long.
-  if (stalls) await page.addInitScript(() => {
-    const timeout = AbortSignal.timeout.bind(AbortSignal)
-    AbortSignal.timeout = limit => timeout(limit === 10_000 ? 1000 : limit)
-  })
+  if (stalls) await hurry(page)
   const { dialog } = await open(page, 'Settings', off)
   const access = dialog.getByRole('switch', { name: 'Tailscale access' })
   const state = dialog.getByRole('status', { name: 'Tailscale status' })

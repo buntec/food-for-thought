@@ -25,8 +25,8 @@ function isThrough({ url }: TailscaleStatus) {
   return url ? url === location.origin : location.hostname.endsWith('.ts.net')
 }
 
-// fft answers a change right away, so a longer wait means that the connection is gone.
-const CHANGE_LIMIT = 10_000
+// fft answers right away, so a longer wait means that the connection is gone. Until then an old address stays visible.
+const LIMIT = 10_000
 
 type Known = { data?: TailscaleStatus, dataUpdatedAt: number }
 
@@ -35,7 +35,7 @@ function useTailscale() {
   const queryKey = ['tailscale']
   const change = useMutation({
     mutationFn: ({ enabled }: { enabled: boolean, isCut?: boolean }) => send<TailscaleStatus>(
-      'PUT', 'tailscale', { enabled } satisfies TailscaleSwitch, AbortSignal.timeout(CHANGE_LIMIT)),
+      'PUT', 'tailscale', { enabled } satisfies TailscaleSwitch, AbortSignal.timeout(LIMIT)),
     // An answer still on its way would be from before the change.
     onMutate: () => client.cancelQueries({ queryKey }),
     onSuccess: status => { client.setQueryData(queryKey, status) },
@@ -50,7 +50,7 @@ function useTailscale() {
   const isCutBy = (known: Known) => !!variables?.isCut && isDone(known)
   const query = useQuery({
     queryKey,
-    queryFn: ({ signal }) => api<TailscaleStatus>('tailscale', { signal }),
+    queryFn: ({ signal }) => api<TailscaleStatus>('tailscale', { signal: AbortSignal.any([signal, AbortSignal.timeout(LIMIT)]) }),
     enabled: ({ state }) => !isPending && !isCutBy(state),
     refetchInterval: ({ state }) => pause[state.error ? 'problem' : state.data?.state ?? 'starting'],
     gcTime: 0,
