@@ -85,6 +85,7 @@ type Alone = {
 }
 
 export function Article({ tags, edit, id, reading, scroller, alone, hasShortcuts }: {
+  /** Whether shortcuts are on and act on this article, and not on another selected row. */
   hasShortcuts: boolean, tags: Tag[], edit: (entry: Entry) => void,
   id: number, reading: ReturnType<typeof useReading>, scroller: RefObject<HTMLDivElement | null>, alone?: Alone,
 }) {

@@ -749,7 +749,7 @@ export function App({ mode, cycle, onExpired }: { mode: Mode, cycle: () => void,
         } />}</LayoutContent>}
       end={(id || !isAlone) && <LayoutPanel ref={pane} width={isAlone ? '100%' : '58%'} padding={0} hasDivider={!isAlone}
         isScrollable={false} role="region" label="Reading pane" tabIndex={-1}>
-        {id ? <Article key={id} hasShortcuts={hasShortcuts} tags={tags.data ?? []} edit={entry => edit({ entry })} id={Number(id)} reading={reading} scroller={scroller} alone={isAlone ? {
+        {id ? <Article key={id} hasShortcuts={hasShortcuts && cursor === Number(id)} tags={tags.data ?? []} edit={entry => edit({ entry })} id={Number(id)} reading={reading} scroller={scroller} alone={isAlone ? {
           close: closeArticle, step: direction => step(direction, true), waiting: waiting?.direction,
           isFirst: !neighbor(-1), isLast: !neighbor(1),
           failed: failed && neighbor(failed.direction) === 'unknown' ? failed.direction : undefined,
