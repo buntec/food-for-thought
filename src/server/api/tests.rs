@@ -9,10 +9,15 @@ fn bindings() -> String {
     emit!(
         Code,
         crate::feeds::Problem,
+        crate::feeds::SelectorField,
         ApiError,
         Feed,
         Folder,
         AddFeed,
+        css::CssSelectors,
+        css::CssPage,
+        css::CssMatch,
+        css::CssPreview,
         Choice,
         Subscription,
         FeedUrl,
@@ -1053,4 +1058,154 @@ async fn retention_api_previews_overrides_and_rejects_stale_confirmation() {
     assert_eq!(post(body.clone(), 200).await["saved"], true);
     post(body, 409).await;
     assert_eq!(post(json!({"feed":id}), 200).await["current"], "count:1");
+}
+
+#[tokio::test]
+async fn css_preview_stores_nothing_and_subscribing_keeps_the_selectors() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    const CARDS: &str = include_str!("../../../tests/fixtures/cards.html");
+    let long = (0..12)
+        .map(|i| {
+            format!(
+                "<li><a href='/{i}'>{}</a><div>a<p>b<script>evil()</script>{}</div></li>",
+                "t".repeat(400),
+                if i == 0 { "" } else { "é" }.repeat(400)
+            )
+        })
+        .collect::<String>();
+    let long = format!("<ul>{long}<li><a href='/x'>Image</a><div><img src=x></div></ul>");
+    let site = Router::new()
+        .route("/", get(|| async { axum::response::Html(CARDS) }))
+        .route("/long", get(|| async { axum::response::Html(long) }))
+        .route(
+            "/moved",
+            get(|| async { axum::response::Redirect::permanent("/") }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, site).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let db = Storage::open(dir.path()).await.unwrap();
+    let app = app(&db);
+
+    let selectors = json!({
+        "item": " article ", "link": "a", "title": "h2", "date": "time", "content": "section",
+    });
+    let page = json!({"url": origin, "selectors": selectors});
+    let preview = request(&app, "POST", "feeds/preview", page, 200).await;
+    assert_eq!(
+        preview,
+        json!({
+            "title": "News",
+            "count": 2,
+            "matches": [
+                {"title": "Cats & dogs", "url": format!("{origin}/archive/one"),
+                 "published_at": 1735689600, "excerpt": "Some news"},
+                {"title": "Second", "url": format!("{origin}/two"),
+                 "published_at": null, "excerpt": null},
+            ],
+            "warnings": [
+                "link selector \"a\" found no usable href in 1 of 3 items; skipped them",
+                "content selector \"section\" matched nothing or was empty in 1 of 2 entries",
+                "could not parse 1 dates; expected an HTML date or datetime, RFC 3339 or RFC 2822",
+            ],
+        })
+    );
+
+    // Long lists and texts are cut. Content is text, never markup.
+    let page = json!({"url": format!("{origin}/long"),
+        "selectors": {"item": "li", "link": "a", "title": null, "content": "div"}});
+    let preview = request(&app, "POST", "feeds/preview", page, 200).await;
+    assert_eq!(preview["count"], 13);
+    let matches = preview["matches"].as_array().unwrap();
+    assert_eq!(matches.len(), 10);
+    assert_eq!(matches[0]["excerpt"], "a b");
+    assert_eq!(matches[0]["title"], format!("{}…", "t".repeat(300)));
+    assert_eq!(matches[1]["excerpt"].as_str().unwrap().chars().count(), 301);
+    let page = json!({"url": format!("{origin}/long"),
+        "selectors": {"item": "li:last-child", "link": "a", "content": "div"}});
+    let preview = request(&app, "POST", "feeds/preview", page, 200).await;
+    assert_eq!(preview["matches"][0]["excerpt"], "");
+
+    // Errors name the selector to correct, for previews and subscriptions alike.
+    for (path, field, selectors, text) in [
+        (
+            "feeds/preview",
+            "item",
+            json!({"item": ".none", "link": "a"}),
+            "matched nothing",
+        ),
+        (
+            "feeds/preview",
+            "item",
+            json!({"item": " ", "link": "a"}),
+            "invalid CSS",
+        ),
+        (
+            "feeds/preview",
+            "link",
+            json!({"item": "article", "link": "b"}),
+            "no usable",
+        ),
+        (
+            "feeds",
+            "link",
+            json!({"item": "article", "link": "["}),
+            "invalid CSS",
+        ),
+        (
+            "feeds",
+            "date",
+            json!({"item": "article", "link": "a", "date": "["}),
+            "invalid CSS",
+        ),
+        (
+            "feeds",
+            "item",
+            json!({"item": ".none", "link": "a"}),
+            "matched nothing",
+        ),
+    ] {
+        let input = json!({"url": origin, "selectors": selectors});
+        let error = request(&app, "POST", path, input, 422).await;
+        assert_eq!(error["code"], "bad_selector");
+        assert_eq!(error["selector"], field);
+        assert!(error["message"].as_str().unwrap().contains(text), "{error}");
+    }
+    let good = json!({"item": "article", "link": "a"});
+    let missing = json!({"url": format!("{origin}/missing"), "selectors": good});
+    let error = request(&app, "POST", "feeds/preview", missing, 502).await;
+    assert_eq!(error["problem"], "not_found");
+    assert!(error.get("selector").is_none());
+    let bad = json!({"url": "ftp://site.test", "selectors": good});
+    let error = request(&app, "POST", "feeds/preview", bad, 400).await;
+    assert_eq!(error["code"], "invalid_url");
+    let incomplete = json!({"url": origin, "selectors": {"item": "article"}});
+    request(&app, "POST", "feeds/preview", incomplete, 422).await;
+    let stale = json!({"url": origin, "selectors": good, "folder_id": 9});
+    request(&app, "POST", "feeds", stale, 404).await;
+    assert_eq!(read(&app, "feeds").await, json!([]));
+
+    let folder = request(&app, "POST", "folders", json!({"name": "News"}), 200).await["id"].clone();
+    let input = json!({"url": origin, "selectors": selectors, "folder_id": folder});
+    for created in [true, false] {
+        assert_eq!(
+            request(&app, "POST", "feeds", input.clone(), 200).await,
+            json!({"kind": "subscribed", "id": 1, "created": created})
+        );
+    }
+    // A redirect to the page finds the same subscription.
+    let moved = json!({"url": format!("{origin}/moved"), "selectors": selectors});
+    assert_eq!(
+        request(&app, "POST", "feeds", moved, 200).await["created"],
+        false
+    );
+    let feed = db.feed(1).await.unwrap();
+    assert_eq!(feed.config.source, "css");
+    assert_eq!(feed.config.config["item"], "article");
+    assert_eq!(feed.folder_id, folder.as_i64());
+    assert_eq!(read(&app, "feeds").await[0]["unread"], 2);
+    // Other selectors on the same page make another subscription.
+    let other = json!({"url": origin, "selectors": good});
+    assert_eq!(request(&app, "POST", "feeds", other, 200).await["id"], 2);
+    server.abort();
 }

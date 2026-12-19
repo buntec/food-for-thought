@@ -1,5 +1,6 @@
 //! Feed ingestion. All dates are Unix seconds.
 mod css;
+pub use css::{SelectorError, SelectorField};
 mod folders;
 use folders::ensure_folder;
 pub use folders::{Folder, FolderSummary};

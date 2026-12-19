@@ -2,10 +2,50 @@ use super::{
     Entry, FeedConfig, FeedDetails, FeedSource, FetchError, FetchResult, FetchState, TemporaryError,
 };
 use crate::scrape::{self, Document};
-use TemporaryError::Selector as Invalid;
 use scraper::{ElementRef, Selector};
+use serde::Serialize;
 
 const MAX_OUTPUT: usize = 16 * 1024 * 1024;
+
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SelectorField {
+    Item,
+    Link,
+    Title,
+    Date,
+    Content,
+}
+
+/// The selectors found nothing usable on a page that loaded.
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+pub struct SelectorError {
+    /// The selector to correct, if a single one is at fault.
+    pub field: Option<SelectorField>,
+    pub message: String,
+}
+
+impl From<SelectorError> for FetchError {
+    fn from(error: SelectorError) -> Self {
+        TemporaryError::from(error).into()
+    }
+}
+
+fn invalid(message: String) -> SelectorError {
+    SelectorError {
+        field: None,
+        message,
+    }
+}
+
+fn wrong(field: SelectorField, message: String) -> SelectorError {
+    SelectorError {
+        field: Some(field),
+        message,
+    }
+}
 
 struct Field {
     css: String,
@@ -70,29 +110,31 @@ impl FeedSource {
         config: &FeedConfig,
         state: &FetchState,
     ) -> Result<(FetchResult, Vec<String>), FetchError> {
-        let field = |name: &str| -> Result<Option<Field>, TemporaryError> {
+        use SelectorField::*;
+        let field = |kind: SelectorField, name: &str| -> Result<Option<Field>, SelectorError> {
             let value = &config.config[name];
             if value.is_null() {
                 return Ok(None);
             }
             let css = value
                 .as_str()
-                .ok_or_else(|| Invalid(format!("expected a {name} selector")))?
+                .ok_or_else(|| wrong(kind, format!("expected a {name} selector")))?
                 .trim();
             let selector = scrape::selector(css)
-                .map_err(|e| Invalid(format!("{name} selector {css:?}: {e}")))?;
+                .map_err(|e| wrong(kind, format!("{name} selector {css:?}: {e}")))?;
             Ok(Some(Field {
                 css: css.into(),
                 selector,
             }))
         };
-        let required =
-            |name: &str| field(name)?.ok_or_else(|| Invalid(format!("missing {name} selector")));
-        let item = required("item")?;
-        let link = required("link")?;
-        let title = field("title")?;
-        let date = field("date")?;
-        let content = field("content")?;
+        let required = |kind, name: &str| {
+            field(kind, name)?.ok_or_else(|| wrong(kind, format!("missing {name} selector")))
+        };
+        let item = required(Item, "item")?;
+        let link = required(Link, "link")?;
+        let title = field(Title, "title")?;
+        let date = field(Date, "date")?;
+        let content = field(Content, "content")?;
         let (response, unchanged) = self.request(&config.url, state).await?;
         let result = Self::metadata(&response, unchanged.then_some(state), false)?;
         if unchanged {
@@ -125,9 +167,9 @@ impl Selectors {
             content,
         } = self;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        let body = scrape::page_text(&response).map_err(Invalid)?;
+        let body = scrape::page_text(&response).map_err(invalid)?;
         let doc =
-            Document::parse_bounded(&body, response.url.clone(), deadline).map_err(Invalid)?;
+            Document::parse_bounded(&body, response.url.clone(), deadline).map_err(invalid)?;
         result.details = Some(FeedDetails {
             title: doc
                 .select(&scrape::selector("head > title").unwrap())
@@ -140,7 +182,7 @@ impl Selectors {
         let mut invalid_dates = 0;
         let mut bytes = 0;
         for el in doc.select(&item.selector) {
-            scrape::check_deadline(deadline).map_err(Invalid)?;
+            scrape::check_deadline(deadline).map_err(invalid)?;
             count += 1;
             let Some(anchor) = link.find(el) else {
                 continue;
@@ -177,14 +219,14 @@ impl Selectors {
                 .and_then(|f| f.find(el))
                 .map(|c| doc.content(c, MAX_OUTPUT - bytes))
                 .transpose()
-                .map_err(Invalid)?
+                .map_err(invalid)?
                 .filter(|s| !s.trim().is_empty());
             // Nested items can copy the same subtree many times.
             bytes += url.as_str().len()
                 + title.as_ref().map_or(0, String::len)
                 + content.as_ref().map_or(0, String::len);
             if bytes > MAX_OUTPUT {
-                return Err(Invalid(
+                return Err(invalid(
                     "selector output exceeds 16 MiB; narrow the item or content selector".into(),
                 )
                 .into());
@@ -197,20 +239,23 @@ impl Selectors {
                 ..Default::default()
             });
         }
-        scrape::check_deadline(deadline).map_err(Invalid)?;
+        scrape::check_deadline(deadline).map_err(invalid)?;
         if count == 0 {
-            return Err(Invalid(format!(
-                "item selector {:?} matched nothing on the page",
-                item.css
-            ))
+            return Err(wrong(
+                SelectorField::Item,
+                format!("item selector {:?} matched nothing on the page", item.css),
+            )
             .into());
         }
         let entries = &result.entries;
         if entries.is_empty() {
-            return Err(Invalid(format!(
-                "link selector {:?} found no usable HTTP(S) href in {count} items",
-                link.css
-            ))
+            return Err(wrong(
+                SelectorField::Link,
+                format!(
+                    "link selector {:?} found no usable HTTP(S) href in {count} items",
+                    link.css
+                ),
+            )
             .into());
         }
         let mut warnings = vec![];
