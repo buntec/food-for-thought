@@ -248,7 +248,7 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
   // Live arrivals in this list have their own notice beside the tabs. Offer
   // another list only if this one doesn't have all the new articles.
   const updated = feeds.filter(feed => refresh.updated.includes(feed.id))
-  const isElsewhere = updated.length > 0 && (problems || filter === 'starred' || !updated.every(feed =>
+  const isElsewhere = updated.length > 0 && (problems || filter === 'starred' || !!constraints.tag_id || !updated.every(feed =>
     (!constraints.feed_id || feed.id === scopeId) && (!constraints.folder_id || feed.folder_id === scopeId)))
   function showUpdated() {
     dismissRefresh()
@@ -386,13 +386,13 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
     }
   })
   useLayoutEffect(() => keepFocus(), [url, id, isAlone])
-  // A dialog returns the focus to what opened it, which goes away with a removed feed.
+  // A dialog returns the focus to what opened it, which can disappear with a feed or the last tag.
   const leaveDialog = useEffectEvent(() => {
     if (!hasNoFocus()) return
     if (navAt === hash) refreshAll.current?.focus()
     else focusTab()
   })
-  const isManaging = !!managing
+  const isManaging = !!managing || !!editing
   const wasManaging = useRef(false)
   useEffect(() => {
     if (wasManaging.current && !isManaging) leaveDialog()
@@ -583,12 +583,12 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
           ? <Button label="Retry loading feeds" onClick={() => { void subscriptions.refetch(); void folders.refetch() }} />
           : <Text>Loading feeds…</Text>}
       {tags.data?.map(tag => <SideNavItem key={'tag-' + tag.id} label={'#' + tag.name}
-        href={'#tag-' + tag.id + '/all'} isSelected={constraints.tag_id === tag.id}
+        href={'#tag-' + tag.id + '/' + filter} isSelected={constraints.tag_id === tag.id}
         endContent={<Badge label={<>{tag.count}<VisuallyHidden> entries</VisuallyHidden></>} />} />)}
       {!!tags.data?.length && <Button label="Manage tags" variant="secondary" onClick={() => edit({ manage: true })} />}
       {tags.isError && <Button label="Retry loading tags" onClick={() => void tags.refetch()} />}
     </SideNav>}>
-    {editing && <Tags editing={editing} tags={tags.data ?? []} close={() => edit(undefined)} />}
+    {editing && <Tags editing={editing} tags={tags.data ?? []} inform={inform} close={() => edit(undefined)} />}
     <ManageDialogs managing={managing} manage={setManaging} feeds={feeds} refresh={refresh} folders={folders.data ?? []} onClose={() => setManaging(null)} onAdded={inform}
       onFixed={() => { if (!refresh.isPending && !refresh.updated.length) refresh.dismiss() }}
       onRemoved={feed => { if (constraints.feed_id === feed.id) go('#library/unread') }} />

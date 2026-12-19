@@ -1,5 +1,5 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
-import { closeFeeds, openFeeds } from './layout'
+import { closeFeeds, isPhone, openFeeds } from './layout'
 import type { ApiError, Feed, Folder, RefreshResult, Subscription } from '../src/api.generated'
 
 const error = (code: ApiError['code'], problem: ApiError['problem'] = null): ApiError =>
@@ -21,7 +21,7 @@ async function open(page: Page, feeds: Feed[], handlers: Record<string, Handler>
   const entry = (feed: Feed, number: number) => {
     const title = `${feed.title} story ${number}`
     if (!ids.has(title)) ids.set(title, ids.size + 1)
-    return { id: ids.get(title)!, title, feed_id: feed.id, read: false, starred: false, fetched_at: 1700000000, url: null }
+    return { id: ids.get(title)!, title, feed_id: feed.id, tag_ids: [] as number[], read: false, starred: false, fetched_at: 1700000000, url: null }
   }
   const stories = new Map(feeds.map(feed => [feed.id, feed.unread]))
   await page.route('**/api/**', async route => {
@@ -54,7 +54,8 @@ async function open(page: Page, feeds: Feed[], handlers: Record<string, Handler>
         const id = Number(searchParams.get('feed_id'))
         const snapshot = Number(searchParams.get('snapshot') ?? Math.max(0, ...entries().map(e => e.id)))
         return route.fulfill({ json: { snapshot, next_before: null,
-          entries: entries().filter(e => (!id || e.feed_id === id) && e.id <= snapshot) } })
+          entries: entries().filter(e => (!searchParams.has('tag_id') || e.tag_ids.includes(Number(searchParams.get('tag_id'))))
+            && (!id || e.feed_id === id) && e.id <= snapshot) } })
       }
       default: return route.fulfill({ status: 404, json: error('not_found') })
     }
@@ -474,4 +475,53 @@ test('moving a feed out of an open folder keeps the other rows in place', async 
   // An article that arrived meanwhile is offered and not added.
   await expect(button(page, '1 new entry')).toBeVisible()
   await expect(page.getByText('Other story 21')).toHaveCount(0)
+})
+
+test('tag links preserve Unread and refresh offers arrivals outside the tag', async ({ page }) => {
+  const { stories } = await open(page, [journal], {
+    'GET tags': () => [{ id: 7, name: 'Local', count: 0 }],
+    'POST feeds/1/refresh': () => {
+      stories.set(1, 3)
+      return { feed_id: 1, added: 2, error: null, retry_at: null }
+    },
+  })
+  await openFeeds(page)
+  await page.getByRole('link', { name: /#Local/ }).click()
+  await expect(page).toHaveURL(/#tag-7\/unread$/)
+  await expect(page.getByRole('heading', { name: 'All caught up' })).toBeVisible()
+  await press(page, 'Refresh all')
+  await expect(button(page, 'Show')).toBeVisible()
+  await closeFeeds(page)
+  await page.keyboard.press('.')
+  await expect(page).toHaveURL(/#feed-1\/unread$/)
+  await expect(page.getByText('Journal story 12')).toBeVisible()
+})
+
+test('rename with Enter and retain focus after deleting the last tag', async ({ page }) => {
+  let tags = [{ id: 7, name: 'Local', count: 0 }]
+  const { library } = await open(page, [journal], {
+    'GET tags': () => tags,
+    'PATCH tags': ({ action, name }: { action: string, name: string }) => {
+      tags = action === 'delete' ? [] : [{ ...tags[0], name }]
+    },
+  })
+  async function manage(name: string) {
+    await press(page, 'Manage tags')
+    const dialog = page.getByRole('dialog', { name: 'Manage tags' })
+    await dialog.getByRole('button', { name: /^Tag Select/ }).click()
+    await page.getByRole('option', { name }).click()
+  }
+  await manage('Local')
+  await page.getByLabel('New name or existing tag to merge into').fill('City')
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('link', { name: /#City/ })).toBeVisible()
+  await manage('City')
+  await button(page, 'Delete tag…').click()
+  await button(page, 'Confirm deletion').click()
+  await expect(button(page, 'Manage tags')).toHaveCount(0)
+  await expect(button(page, isPhone(page) ? 'Refresh all' : 'Unread')).toBeFocused()
+  expect(library.requests).toEqual([
+    ['PATCH tags', { action: 'rename', id: 7, name: 'City' }],
+    ['PATCH tags', { action: 'delete', id: 7 }],
+  ])
 })
