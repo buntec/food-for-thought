@@ -781,6 +781,16 @@ async fn retention_upgrade_keeps_old_read_articles_and_enables_incremental_vacuu
     assert_eq!(fs::metadata(wal).unwrap().len(), 0);
     assert_eq!(db.cleanup_batch(1).await.unwrap(), 0);
     assert_eq!(db.entries(1).await.unwrap().len(), 1);
+    // A pooled reader that inspected the old header can cache NONE until
+    // its next table read. Check the writer used by cleanup and a fresh open.
+    assert_eq!(
+        db.write(|db| db.query_row("PRAGMA auto_vacuum", [], |r| r.get::<_, i64>(0)))
+            .await
+            .unwrap(),
+        2
+    );
+    drop(db);
+    let db = Storage::open(dir.path()).await.unwrap();
     assert_eq!(
         db.read(|db| db.query_row("PRAGMA auto_vacuum", [], |r| r.get::<_, i64>(0)))
             .await
