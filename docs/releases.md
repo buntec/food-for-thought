@@ -29,6 +29,27 @@ tar -xzf fft-v0.1.0-macos-arm64.tar.gz
 Continue only if the checksum says OK. A checksum detects a damaged download.
 Keep the notices with any copy you redistribute.
 
+The macOS binaries have no Developer ID signature or Apple notarization.
+Gatekeeper may require approval in System Settings under Privacy & Security.
+Only approve a download if you trust its source.
+
+## Homebrew
+
+After publication, download `fft.rb` and `SHA256SUMS` from the release.
+Check the formula before installing it. Homebrew will check the selected archive.
+Create a [local tap](https://docs.brew.sh/How-to-Create-and-Maintain-a-Tap) once.
+
+```sh
+grep '  fft.rb$' SHA256SUMS | shasum -a 256 -c -
+brew tap-new --no-git local/fft
+cp fft.rb "$(brew --repository local/fft)/Formula/fft.rb"
+brew install local/fft/fft
+fft --version
+```
+
+For an upgrade, download and check the new formula, repeat the copy and run
+`brew upgrade local/fft/fft`. This local tap has no upstream to update automatically.
+
 ## Compatibility
 
 `Cargo.toml` gives the application version. Tags add a leading `v`.
@@ -56,7 +77,7 @@ in the changelog. There is no fixed retirement date for API 1.
    the schema and supported plugin versions. Run `just ci`.
 2. Run **Release** manually on the candidate commit for a dry run. Changes to
    the release workflow or packaging scripts also run it on pull requests.
-   Check the four archives and SHA256SUMS in the workflow artifacts.
+   Check the four archives, generated formula and SHA256SUMS in the workflow artifacts.
 3. A new tag matching the package version (for example `v0.1.0`) triggers
    the same checks and prepares a GitHub draft. Review the notes, commit,
    archives and checksums. Only the maintainer publishes the draft.

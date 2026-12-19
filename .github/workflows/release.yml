@@ -8,6 +8,7 @@ on:
       - .github/workflows/release.yml
       - scripts/package.sh
       - scripts/notices.py
+      - scripts/formula.py
 
 permissions:
   contents: read
@@ -58,19 +59,29 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
+          path: packages
           pattern: fft-*
           merge-multiple: true
       - run: |
+          cd packages
           files=(fft-*.tar.gz)
           test "${#files[@]}" = 4
           sha256sum "${files[@]}" > SHA256SUMS
+          python3 ../scripts/formula.py < SHA256SUMS > fft.rb
+          ruby -c fft.rb
+          sha256sum fft.rb >> SHA256SUMS
           sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
           name: checksums
-          path: SHA256SUMS
+          path: |
+            packages/SHA256SUMS
+            packages/fft.rb
 
   draft:
     needs: checksums
@@ -86,6 +97,6 @@ jobs:
           sha256sum -c SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --draft --title "fft $GITHUB_REF_NAME" --generate-notes \
-            SHA256SUMS fft-*.tar.gz
+            SHA256SUMS fft.rb fft-*.tar.gz
         env:
           GH_TOKEN: ${{ github.token }}
