@@ -211,9 +211,19 @@ async fn run<T: Send + 'static>(
     .await?
 }
 
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Attempt a truncating checkpoint without waiting for active readers.
+pub(crate) fn checkpoint_busy(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.busy_timeout(Duration::ZERO)?;
+    let busy = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0));
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    busy
+}
+
 fn configure(conn: &Connection, foreign_keys: bool) -> Result<()> {
     crate::search::register(conn)?;
-    conn.busy_timeout(Duration::from_secs(5))?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
     conn.pragma_update(None, "foreign_keys", foreign_keys)?;
     Ok(())
 }

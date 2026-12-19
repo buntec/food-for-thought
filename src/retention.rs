@@ -180,6 +180,11 @@ fn preview(
     Ok(Some(result))
 }
 
+#[derive(Default)]
+struct Maintenance {
+    checkpoint_pending: bool,
+}
+
 impl Storage {
     pub async fn retention(&self, request: Retention) -> Result<Preview, Error> {
         let Retention {
@@ -278,7 +283,7 @@ impl Storage {
         .await
     }
 
-    async fn sweep(&self) -> Result<bool, StorageError> {
+    async fn sweep(&self, work: &mut Maintenance) -> Result<bool, StorageError> {
         let feeds = self
             .read(|db| {
                 let mut stmt = db.prepare(
@@ -297,22 +302,36 @@ impl Storage {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         }
-        self.write(move |db| {
-            let free: i64 = db.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
-            if free > 0 && db.query_row("PRAGMA auto_vacuum", [], |r| r.get::<_, i64>(0))? == 2 {
-                let mut vacuum = db.prepare("PRAGMA incremental_vacuum(128)")?;
-                let mut pages = vacuum.query([])?;
-                while pages.next()?.is_some() {}
-                return Ok(more || free > 128);
-            }
-            Ok(more)
-        })
-        .await
+        let pending = work.checkpoint_pending;
+        let (vacuum_more, checkpoint_pending) = self
+            .write(move |db| {
+                let free: i64 = db.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
+                let vacuum = free > 0
+                    && db.query_row("PRAGMA auto_vacuum", [], |r| r.get::<_, i64>(0))? == 2;
+                if vacuum {
+                    let mut vacuum = db.prepare("PRAGMA incremental_vacuum(128)")?;
+                    let mut pages = vacuum.query([])?;
+                    while pages.next()?.is_some() {}
+                    if free > 128 {
+                        return Ok((true, true));
+                    }
+                }
+                // Small vacuums may never reach SQLite's automatic checkpoint.
+                // Do not hold up writes behind an active reader. Retry next sweep.
+                if vacuum || pending {
+                    return Ok((false, crate::storage::checkpoint_busy(db)?));
+                }
+                Ok((false, false))
+            })
+            .await?;
+        work.checkpoint_pending = checkpoint_pending;
+        Ok(more || vacuum_more)
     }
 
     pub(crate) async fn run_retention(&self) {
+        let mut work = Maintenance::default();
         loop {
-            let busy = self.sweep().await.unwrap_or_else(|error| {
+            let busy = self.sweep(&mut work).await.unwrap_or_else(|error| {
                 tracing::warn!(%error,"retention failed");
                 false
             });
@@ -364,7 +383,7 @@ mod tests {
             let preview = db.retention(request(None)).await.unwrap();
             assert_eq!(preview.count, 1);
             db.retention(request(Some(preview.token))).await.unwrap();
-            db.sweep().await.unwrap();
+            db.sweep(&mut Maintenance::default()).await.unwrap();
             let live = db.entries(1).await.unwrap();
             assert_eq!(live.iter().map(|e| e.id).collect::<Vec<_>>(), [2, 3]);
         }
@@ -391,6 +410,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn small_vacuum_shrinks_the_open_file_after_a_reader_finishes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(crate::storage::DATABASE);
+        let db = Storage::open(dir.path()).await.unwrap();
+        db.write(|db| {
+            db.execute_batch(
+                "CREATE TABLE scratch(data BLOB);
+             INSERT INTO scratch VALUES(zeroblob(320000));
+             PRAGMA wal_checkpoint(TRUNCATE);",
+            )
+        })
+        .await
+        .unwrap();
+        let size = || std::fs::metadata(&path).unwrap().len();
+        let before = size();
+        let reader = Connection::open(&path).unwrap();
+        reader
+            .execute_batch("BEGIN; SELECT * FROM scratch;")
+            .unwrap();
+        db.write(|db| db.execute_batch("DELETE FROM scratch"))
+            .await
+            .unwrap();
+        let mut work = Maintenance::default();
+        db.sweep(&mut work).await.unwrap();
+        assert!(work.checkpoint_pending);
+        assert_eq!(size(), before);
+        reader.execute_batch("COMMIT").unwrap();
+        db.sweep(&mut work).await.unwrap();
+        assert!(!work.checkpoint_pending);
+        assert!(size() < before);
+    }
+
+    #[tokio::test]
     async fn sweep_bounds_deletions_and_returns_free_pages() {
         let dir = tempfile::tempdir().unwrap();
         let db = Storage::open(dir.path()).await.unwrap();
@@ -409,11 +461,12 @@ mod tests {
         .unwrap();
         let pages = || db.read(|db| db.query_row("PRAGMA page_count", [], |r| r.get::<_, i64>(0)));
         let before = pages().await.unwrap();
-        assert!(db.sweep().await.unwrap());
+        let mut work = Maintenance::default();
+        assert!(db.sweep(&mut work).await.unwrap());
         assert_eq!(db.entries(1).await.unwrap().len(), 8);
         let after = pages().await.unwrap();
         assert!(after < before && before - after <= 129);
-        db.sweep().await.unwrap();
+        db.sweep(&mut work).await.unwrap();
         assert!(db.entries(1).await.unwrap().is_empty());
     }
 }
