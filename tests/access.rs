@@ -236,7 +236,9 @@ auth="password"
             .unwrap();
         assert!(denied.text().await.unwrap().contains("config.toml"));
         let forged = get(i).header(identity, user).send().await.unwrap();
-        assert_eq!(forged.status(), if i == 2 { 200 } else { expected });
+        // The passwordless listener refuses everything that a proxy passed on.
+        let expected = [403, expected, 200, expected][i];
+        assert_eq!(forged.status(), expected);
     }
     let denial = get(2).send().await.unwrap().text().await.unwrap();
     assert!(denial.contains("Proxy identity") && !denial.contains(user));

@@ -276,6 +276,16 @@ fn single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     values.next().is_none().then_some(first)
 }
 
+/// Whether a proxy passed this on. Its own Host check doesn't help, as clients
+/// choose the Host that `tailscale serve` passes on. It always adds these
+/// headers, with or without an identity.
+fn forwarded(headers: &HeaderMap) -> bool {
+    headers.keys().any(|name| {
+        let name = name.as_str();
+        name == "forwarded" || name.starts_with("x-forwarded-") || name.starts_with("tailscale-")
+    })
+}
+
 fn api_path(path: &str) -> bool {
     path == "/api" || path.starts_with("/api/")
 }
@@ -459,6 +469,11 @@ impl Policy {
     }
 
     async fn dispatch(&self, mut req: Request, next: Next) -> Response {
+        if self.config.auth == Auth::Local && forwarded(req.headers()) {
+            return self.forbidden(
+                "This address is only for this machine. Never point a proxy or `tailscale serve` at it.",
+            );
+        }
         if !self.same_origin(&req) {
             return self
                 .forbidden("Host, Origin or request context denied. Check origin in config.toml.");
