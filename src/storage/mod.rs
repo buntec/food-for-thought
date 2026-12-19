@@ -27,6 +27,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/010_transforms.sql"),
     include_str!("../../migrations/011_search.sql"),
     include_str!("../../migrations/012_tags.sql"),
+    include_str!("../../migrations/013_retention.sql"),
 ];
 const TEMP_PREFIX: &str = ".fft-backup-";
 const KEEP_BACKUPS: usize = 3;
@@ -108,6 +109,9 @@ impl Storage {
         configure(&writer, false)?;
         // Changing journal mode persists even if we reject the file later.
         let current = schema_version(&writer, migrations.len())?;
+        if current == 0 {
+            writer.execute_batch("PRAGMA auto_vacuum=INCREMENTAL")?;
+        }
         let mode: String = writer.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
         if mode != "wal" {
             return Err(StorageError::JournalMode(mode));
@@ -121,6 +125,13 @@ impl Storage {
         if current < migrations.len() {
             migrate(&mut writer, &first, dir, migrations)?;
             writer.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)?;
+        }
+        // Existing files need a one-time rebuild to add SQLite's pointer map.
+        // Retry on the next open if interrupted after migration.
+        if migrations.len() >= 13
+            && writer.query_row("PRAGMA auto_vacuum", [], |r| r.get::<_, i32>(0))? == 0
+        {
+            writer.execute_batch("PRAGMA auto_vacuum=INCREMENTAL; VACUUM")?;
         }
         writer.pragma_update(None, "foreign_keys", true)?;
         Ok(Self {

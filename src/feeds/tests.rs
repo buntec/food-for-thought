@@ -563,3 +563,116 @@ async fn revisiting_an_old_alias_refreshes_its_eviction_order() {
     assert_eq!(fetch(&db, id, vec![item("a", "moved")]).await, 0);
     assert_eq!(fetch(&db, id, vec![item("b", "elsewhere")]).await, 1);
 }
+
+#[tokio::test]
+async fn retention_protects_state_and_expires_search_and_tombstones() {
+    use crate::retention::Retention;
+    let (_dir, db, id) = setup().await;
+    let entries: Vec<_> = (1..=5)
+        .map(|i| Entry {
+            title: Some(format!("Story{i}")),
+            ..item(&i.to_string(), &format!("article{i}"))
+        })
+        .collect();
+    fetch(&db, id, entries.clone()).await;
+    db.write(|db| {
+        db.execute_batch(
+            "UPDATE entries SET fetched_at=1;
+        UPDATE entry_state SET read_at=1 WHERE entry_id!=2;
+        UPDATE entry_state SET starred_at=1 WHERE entry_id=3;
+        INSERT INTO tags(name) VALUES('test');
+        INSERT INTO entry_tags(entry_id,tag_id,origin) VALUES(4,1,'manual');",
+        )
+    })
+    .await
+    .unwrap();
+    let request = |feed, policy: &str, confirm| Retention {
+        feed,
+        policy: Some(policy.into()),
+        confirm,
+    };
+    let age = db.retention(request(None, "days:1", None)).await.unwrap();
+    assert_eq!(age.current, "forever");
+    assert_eq!(age.count, 2);
+    assert_eq!(db.cleanup_batch(id).await.unwrap(), 0);
+    let count = db
+        .retention(request(Some(id), "count:1", None))
+        .await
+        .unwrap();
+    assert_eq!(count.count, 1);
+    db.set_entry_state(1, None, Some(true)).await.unwrap();
+    assert!(
+        db.retention(request(Some(id), "count:1", Some(count.token.clone())))
+            .await
+            .is_err()
+    );
+    db.set_entry_state(1, None, Some(false)).await.unwrap();
+    db.retention(request(Some(id), "count:1", Some(count.token)))
+        .await
+        .unwrap();
+    assert_eq!(
+        db.retention(request(None, "days:1", None))
+            .await
+            .unwrap()
+            .count,
+        0
+    );
+    assert_eq!(db.cleanup_batch(id).await.unwrap(), 1);
+    let expired = age.examples[0].split_once(" · ").unwrap().1.to_owned();
+    let missing = entries
+        .iter()
+        .filter(|entry| entry.title.as_ref() != Some(&expired))
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(missing.len(), 4);
+    assert_eq!(
+        db.read(move |db| db.query_row(
+            "SELECT count(*) FROM entries_fts WHERE entries_fts MATCH ?",
+            [expired],
+            |r| r.get::<_, i64>(0)
+        ))
+        .await
+        .unwrap(),
+        0
+    );
+    for _ in 0..3 {
+        assert_eq!(fetch(&db, id, entries.clone()).await, 0);
+    }
+    let live = db.entries(id).await.unwrap();
+    assert_eq!(live.iter().map(|e| e.id).collect::<Vec<_>>(), [2, 3, 4, 5]);
+    assert!(live[1].starred_at.is_some());
+    fetch(&db, id, missing.clone()).await;
+    db.store_fetch(id, FetchResult::default()).await.unwrap();
+    assert_eq!(
+        db.read(
+            |db| db.query_row("SELECT count(*) FROM entry_identities", [], |r| r
+                .get::<_, i64>(0))
+        )
+        .await
+        .unwrap(),
+        5
+    );
+    // Fake expects its own validators, so use an explicit full response here.
+    db.store_fetch(
+        id,
+        FetchResult {
+            entries: missing,
+            details: Some(FeedDetails {
+                title: None,
+                site_url: None,
+            }),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        db.read(
+            |db| db.query_row("SELECT count(*) FROM entry_identities", [], |r| r
+                .get::<_, i64>(0))
+        )
+        .await
+        .unwrap(),
+        4
+    );
+}

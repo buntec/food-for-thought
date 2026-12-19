@@ -276,3 +276,29 @@ entries until you add it again. See [tag rules](ingestion.md#tag-edits).
 In the reader, use **Tags** above a list to choose from loaded entries, or
 **Edit tags** in an article. Press **t** for the selected or open entry.
 The sidebar lists tags with total counts and a **Manage tags** button.
+
+## Entry retention
+
+Use `fft retention` to inspect the library default or `fft retention --feed 7`
+to inspect one subscription. New and upgraded libraries keep everything.
+In the reader use **Entry retention** in the sidebar or **Retention…** in
+a feed’s menu.
+
+```sh
+fft retention days:90
+fft retention days:90 --confirm TOKEN
+fft retention --feed 7 count:500
+fft retention --feed 7 forever
+fft retention --feed 7 inherit
+```
+
+Each change first previews how many entries would disappear and up to five
+examples. Repeat the command with the printed token to save. Get a fresh
+preview if the selection or settings change. The default applies only to
+feeds without an override. Days start at first fetch. Counts keep the newest
+arrivals in each feed, including protected entries in that number. Unread,
+starred and tagged entries stay even outside the limit.
+
+Cleanup runs automatically during `fft serve`. Deletion is permanent. An
+entry may expire later when it ages, loses protection or falls outside the
+newest arrivals. Disk space returns gradually as SQLite frees pages.

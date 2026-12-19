@@ -70,6 +70,8 @@ pub enum Command {
     Import { file: std::path::PathBuf },
     /// Show subscriptions, unread counts and last errors
     List,
+    /// Inspect or preview automatic cleanup of read, unstarred, untagged entries
+    Retention(fft_core::retention::Retention),
     /// List tag IDs and entry counts
     Tags,
     /// Edit entry tags
@@ -309,6 +311,36 @@ impl Command {
                         hit.url.as_deref().unwrap_or("")
                     )
                 })
+            }
+            Self::Retention(request) => {
+                let result = db
+                    .retention(request)
+                    .await
+                    .map_err(|e| CliError::Message(e.to_string()))?;
+                if json {
+                    println!("{}", json!(result));
+                } else if result.saved {
+                    println!("Saved. Cleanup runs during fft serve.");
+                } else {
+                    println!(
+                        "Current {} (default {})",
+                        result.current, result.default_policy
+                    );
+                    if !result.token.is_empty() {
+                        println!(
+                            "Would delete {} entries. Unread, starred and tagged entries stay.",
+                            result.count
+                        );
+                        for example in result.examples {
+                            println!("{}", plain(&example));
+                        }
+                        println!(
+                            "Repeat with --confirm {} to save automatic cleanup.",
+                            result.token
+                        );
+                    }
+                }
+                Ok(())
             }
             Self::Tags => print_rows(json, &db.tags().await?, |t| {
                 format!("{}  {}  {}", t.id, t.count, t.name)

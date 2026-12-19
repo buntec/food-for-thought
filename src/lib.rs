@@ -123,6 +123,7 @@ pub mod feeds;
 mod fragment;
 pub mod http;
 pub mod plugins;
+pub mod retention;
 mod scrape;
 pub mod search;
 pub mod server;

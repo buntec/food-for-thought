@@ -138,7 +138,25 @@ Adapters should pass only explicit publisher IDs in `Entry.source_id`. Watch for
 
 `entry_state` has one row per live entry. NULL read_at or starred_at means false. Use `set_entry_state` with None for a flag to leave alone. Fetches create state once and never rewrite it.
 
-E32 should delete only unstarred rows from `entries` in a writer transaction. State cascades away. Keep `entry_identities` and `entry_keys`. An identity with no payload is a tombstone. Refresh can learn more aliases for it but cannot insert another payload for that identity.
+Retention starts off on new and upgraded libraries. A feed can inherit the
+default, keep everything, keep entries for N days since first fetch, or keep
+the newest N arrivals by entry ID. The count includes protected entries.
+Unread, starred and tagged entries (including plugin tags) are always exempt
+from retention. They can become eligible when the protection ends.
+See [the CLI guide](cli.md#entry-retention) for preview and confirmation.
+
+While serving, fft checks once a minute when idle. It selects candidates on
+a reader, then checks the policy revision and entry edit and flag counters
+under the writer lock. A change skips the batch. Each transaction deletes at
+most 32 entries. State, search rows and assignments disappear with the payload.
+Keep `entry_identities` and `entry_keys`. An identity with no payload is a tombstone. Refresh can learn more aliases for it but cannot insert another payload for that identity.
+
+The tombstone clock advances only on successful responses with details.
+After two consecutive such responses without a match, prune up to 64 stale
+identities per successful fetch, cascading keys. A 304 can drain the backlog.
+Errors and 304s never advance the
+clock. Sources that alternate partial pages or republish a removed item after
+this grace period may deliver it as a new arrival.
 
 A matching publisher ID can still suppress a deleted item. With an unknown publisher ID, a fallback match to a tombstone additionally requires a matching nonempty title/date fingerprint or matching nonempty content. This lets a new ID at a recycled URL through. With no ID, identical missing metadata also counts, so a bare link stays deleted. If both the ID and supporting evidence change, an expired article can reappear. No article text is retained in these fingerprints.
 

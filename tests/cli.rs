@@ -3015,3 +3015,21 @@ fn import_keeps_bad_attribute_data_local_and_does_not_repair_damaged_urls() {
         ])
     );
 }
+
+#[test]
+fn retention_requires_a_matching_preview() {
+    let tmp = tempdir().unwrap();
+    let run = |args: &[&str]| -> serde_json::Value {
+        serde_json::from_str(&success(
+            fft(tmp.path()).args(["retention", "--json"]).args(args),
+        ))
+        .unwrap()
+    };
+    let preview = run(&["days:90"]);
+    assert_eq!(run(&[])["current"], "forever");
+    assert_eq!(
+        run(&["days:90", "--confirm", preview["token"].as_str().unwrap()])["saved"],
+        true
+    );
+    assert_eq!(run(&[])["current"], "days:90");
+}

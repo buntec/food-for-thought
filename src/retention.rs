@@ -1,0 +1,357 @@
+//! Preview and cleanup share the same per-feed selection on a WAL reader.
+use crate::storage::{Storage, StorageError};
+use rusqlite::{Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::time::Duration;
+
+#[derive(clap::Args, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct Retention {
+    #[arg(help = "forever, days:N, count:N, or inherit (feeds only). Omit to inspect.")]
+    pub policy: Option<String>,
+    #[arg(long, help = "Override a feed instead of changing the default")]
+    pub feed: Option<i64>,
+    #[arg(
+        long,
+        requires = "policy",
+        help = "Save using the token from a preview of the same change"
+    )]
+    pub confirm: Option<String>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Preview {
+    pub current: String,
+    pub default_policy: String,
+    pub count: i64,
+    pub examples: Vec<String>,
+    pub token: String,
+    pub saved: bool,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("expected forever, days:N, count:N or inherit (feeds only), with N a positive integer")]
+    Invalid,
+    #[error("unknown feed")]
+    Missing,
+    #[error("preview changed, preview again before saving")]
+    Changed,
+    #[error(transparent)]
+    Storage(#[from] StorageError),
+}
+
+#[derive(Clone, Copy)]
+enum Rule {
+    Forever,
+    Days(u32),
+    Count(u32),
+}
+fn parse(policy: &str) -> Option<Rule> {
+    if policy == "forever" {
+        return Some(Rule::Forever);
+    }
+    let (kind, n) = policy.split_once(':')?;
+    if n.starts_with(['0', '+']) {
+        return None;
+    }
+    let n = n.parse::<u32>().ok().filter(|n| *n > 0)?;
+    match kind {
+        "days" => Some(Rule::Days(n)),
+        "count" => Some(Rule::Count(n)),
+        _ => None,
+    }
+}
+
+fn candidates(
+    db: &Connection,
+    feed: i64,
+    rule: Rule,
+    limit: i64,
+    mut visit: impl FnMut(i64) -> rusqlite::Result<()>,
+) -> rusqlite::Result<()> {
+    let (days, before) = match rule {
+        Rule::Forever => return Ok(()),
+        Rule::Days(n) => (Some(n), i64::MAX),
+        Rule::Count(n) => {
+            let boundary = db
+                .query_row(
+                    "SELECT entry_id FROM entry_state WHERE feed_id=?
+                 ORDER BY entry_id DESC LIMIT 1 OFFSET ?",
+                    (feed, n - 1),
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(boundary) = boundary else {
+                return Ok(());
+            };
+            (None, boundary)
+        }
+    };
+    let mut stmt = db.prepare_cached(
+        "SELECT s.entry_id FROM entry_state s INDEXED BY expirable
+        WHERE s.feed_id=?1 AND s.entry_id<?2 AND s.read_at IS NOT NULL AND s.starred_at IS NULL
+        AND NOT EXISTS(SELECT 1 FROM entry_tags t WHERE t.entry_id=s.entry_id)
+        AND (?3 IS NULL OR (SELECT fetched_at FROM entries WHERE id=s.entry_id)<=unixepoch()-86400*?3)
+        ORDER BY s.entry_id LIMIT ?4",
+    )?;
+    for id in stmt.query_map((feed, before, days, limit), |r| r.get(0))? {
+        visit(id?)?
+    }
+    Ok(())
+}
+
+fn preview(
+    db: &Connection,
+    feed: Option<i64>,
+    proposal: Option<&str>,
+) -> rusqlite::Result<Option<Preview>> {
+    use std::fmt::Write;
+    let (default_policy, revision): (String, i64) =
+        db.query_row("SELECT policy,revision FROM retention", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+    let current = if let Some(id) = feed {
+        let policy = db
+            .query_row(
+                "SELECT coalesce(retention_policy,'inherit') FROM feeds WHERE id=?",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(value) = policy else { return Ok(None) };
+        value
+    } else {
+        default_policy.clone()
+    };
+    let mut result = Preview {
+        current,
+        default_policy,
+        count: 0,
+        examples: vec![],
+        token: String::new(),
+        saved: false,
+    };
+    if let Some(p) = proposal {
+        let effective = if p == "inherit" {
+            &result.default_policy
+        } else {
+            p
+        };
+        let rule = parse(effective).ok_or(rusqlite::Error::InvalidQuery)?;
+        let mut hash = Sha256::new();
+        hash.update(format!("{revision}/{feed:?}/{p}/"));
+        let sql = if feed.is_some() {
+            "SELECT id FROM feeds WHERE id=?1"
+        } else {
+            "SELECT id FROM feeds WHERE ?1 IS NULL AND retention_policy IS NULL ORDER BY id"
+        };
+        let mut stmt = db.prepare(sql)?;
+        for id in stmt.query_map([feed], |r| r.get::<_, i64>(0))? {
+            candidates(db, id?, rule, -1, |entry| {
+                hash.update(entry.to_le_bytes());
+                result.count += 1;
+                if result.examples.len() < 5 {
+                    let title: String = db.query_row(
+                        "SELECT substr(coalesce(title,url,'Untitled'),1,100) FROM entries WHERE id=?",
+                        [entry], |r| r.get(0),
+                    )?;
+                    result.examples.push(format!("{entry} · {title}"));
+                }
+                Ok(())
+            })?;
+        }
+        for byte in &hash.finalize()[..12] {
+            write!(result.token, "{byte:02x}").unwrap();
+        }
+    }
+    Ok(Some(result))
+}
+
+impl Storage {
+    pub async fn retention(&self, request: Retention) -> Result<Preview, Error> {
+        let Retention {
+            feed,
+            policy,
+            confirm,
+        } = request;
+        if policy
+            .as_deref()
+            .is_some_and(|p| parse(p).is_none() && !(feed.is_some() && p == "inherit"))
+            || (confirm.is_some() && policy.is_none())
+        {
+            return Err(Error::Invalid);
+        }
+        let proposal = policy.clone();
+        let (snapshot, changes) = self
+            .read(move |db| {
+                let tx = db.unchecked_transaction()?;
+                Ok((preview(&tx, feed, proposal.as_deref())?, version(&tx)?))
+            })
+            .await?;
+        let mut preview = snapshot.ok_or(Error::Missing)?;
+        if let Some(token) = confirm {
+            if token != preview.token {
+                return Err(Error::Changed);
+            }
+            let p = policy.unwrap();
+            preview.saved = self
+                .write(move |db| {
+                    let tx = db.transaction()?;
+                    if version(&tx)? != changes {
+                        return Ok(false);
+                    }
+                    tx.execute("UPDATE retention SET revision=revision+1", [])?;
+                    if let Some(id) = feed {
+                        if tx.execute(
+                            "UPDATE feeds SET retention_policy=nullif(?,'inherit') WHERE id=?",
+                            (p, id),
+                        )? == 0
+                        {
+                            return Ok(false);
+                        }
+                    } else {
+                        tx.execute("UPDATE retention SET policy=?", [p])?;
+                    }
+                    tx.commit()?;
+                    Ok(true)
+                })
+                .await?;
+            if !preview.saved {
+                return Err(Error::Changed);
+            }
+        }
+        Ok(preview)
+    }
+
+    pub(crate) async fn cleanup_batch(&self, feed: i64) -> Result<usize, StorageError> {
+        let (snapshot, ids) = self
+            .read(move |db| {
+                let tx = db.unchecked_transaction()?;
+                let version = version(&tx)?;
+                let mut ids = vec![];
+                if let Some(policy) = tx
+                    .query_row(
+                        "SELECT coalesce(retention_policy,policy) FROM feeds,retention WHERE id=?",
+                        [feed],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()?
+                    && let Some(rule) = parse(&policy)
+                {
+                    candidates(&tx, feed, rule, 32, |id| {
+                        ids.push(id);
+                        Ok(())
+                    })?;
+                }
+                Ok((version, ids))
+            })
+            .await?;
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        self.write(move |db| {
+            let tx = db.transaction()?;
+            // Recheck the snapshot under the writer lock, including stars, tags,
+            // policy edits and removals that could shift the count boundary.
+            if snapshot != version(&tx)? {
+                return Ok(0);
+            }
+            for id in &ids {
+                tx.execute("DELETE FROM entries WHERE id=?", [id])?;
+            }
+            tx.commit()?;
+            Ok(ids.len())
+        })
+        .await
+    }
+
+    async fn sweep(&self) -> Result<bool, StorageError> {
+        let feeds = self
+            .read(|db| {
+                let mut stmt = db.prepare(
+                    "SELECT id FROM feeds,retention
+                     WHERE coalesce(retention_policy,policy)!='forever'",
+                )?;
+                stmt.query_map([], |r| r.get::<_, i64>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .await?;
+        let mut more = false;
+        for feed in feeds {
+            let count = self.cleanup_batch(feed).await?;
+            more |= count == 32;
+            if count > 0 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+        self.write(move |db| {
+            let free: i64 = db.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
+            if free > 0 {
+                let mut vacuum = db.prepare("PRAGMA incremental_vacuum(128)")?;
+                let mut pages = vacuum.query([])?;
+                while pages.next()?.is_some() {}
+            }
+            Ok(more || free > 128)
+        })
+        .await
+    }
+
+    pub(crate) async fn run_retention(&self) {
+        loop {
+            let busy = self.sweep().await.unwrap_or_else(|error| {
+                tracing::warn!(%error,"retention failed");
+                false
+            });
+            tokio::time::sleep(if busy {
+                Duration::from_millis(200)
+            } else {
+                Duration::from_secs(60)
+            })
+            .await;
+        }
+    }
+}
+
+fn version(db: &Connection) -> rusqlite::Result<(i64, i64, i64, i64)> {
+    db.query_row(
+        "SELECT revision,edited,flags,added FROM retention,library_changes",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn sweep_bounds_deletions_and_returns_free_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Storage::open(dir.path()).await.unwrap();
+        db.write(|db| {
+            db.execute_batch(
+                "INSERT INTO feeds(id,url,source,config) VALUES(1,'https://a','feed','null');
+             WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<40)
+             INSERT INTO entry_identities(id,feed_id) SELECT i,1 FROM ids;
+             INSERT INTO entries(id,feed_id,title,content,fetched_at)
+                 SELECT id,1,'Test',printf('%32768s',''),0 FROM entry_identities;
+             INSERT INTO entry_state SELECT id,1,1,NULL FROM entries;
+             UPDATE retention SET policy='days:1';",
+            )
+        })
+        .await
+        .unwrap();
+        let pages = || db.read(|db| db.query_row("PRAGMA page_count", [], |r| r.get::<_, i64>(0)));
+        let before = pages().await.unwrap();
+        assert!(db.sweep().await.unwrap());
+        assert_eq!(db.entries(1).await.unwrap().len(), 8);
+        let after = pages().await.unwrap();
+        assert!(after < before && before - after <= 129);
+        db.sweep().await.unwrap();
+        assert!(db.entries(1).await.unwrap().is_empty());
+    }
+}

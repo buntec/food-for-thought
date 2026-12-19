@@ -232,3 +232,13 @@ In the error handler, check the source's `readyState`.
   policy. Otherwise, even if the probe fails, create a new EventSource after
   a delay with exponential backoff. Reset the delay on success. Only retry
   while the reader is visible and mounted.
+
+## Entry retention
+
+POST `/retention` with optional `feed` (ID, omitted for library default),
+`policy` and `confirm`. Omit policy to inspect. Send `forever`, `days:N`,
+`count:N` (positive integer), or `inherit` (feeds only) for a preview.
+The result includes `current` and `default_policy` before the change,
+`count`, up to five `examples`, `token` and `saved`. Repeat with the same
+feed and policy and the token as `confirm` to save. A stale token returns
+409. See [retention rules](ingestion.md#state-and-retention).

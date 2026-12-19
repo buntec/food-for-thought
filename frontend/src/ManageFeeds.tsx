@@ -19,8 +19,9 @@ import { TextInput } from '@astryxdesign/core/TextInput'
 import type { AddFeed, Choice, Feed, FeedSettings, FeedUrl, Folder, FolderId, FolderName, Subscription } from './api.generated'
 import { advice, explain, name, reload, trouble, type useRefresh } from './management'
 import { RequestError, send } from './reading'
+import { RetentionForm } from './Retention'
 
-export type Managing = { action: 'add' } | { action: 'edit' | 'url' | 'problem', feed: Feed } | { action: 'remove', feed: Feed }
+export type Managing = { action: 'retention', feed?: Feed } | { action: 'add' } | { action: 'edit' | 'url' | 'problem', feed: Feed } | { action: 'remove', feed: Feed }
 type Manage = (managing: Managing) => void
 type Refresh = ReturnType<typeof useRefresh>
 
@@ -225,7 +226,7 @@ function EditFeed({ feed, folders, onClose }: { feed: Feed, folders: Folder[], o
   </form>
 }
 
-const titles = { add: 'Add a feed', edit: 'Edit feed', url: 'Change feed address' }
+const titles = { retention: 'Entry retention', add: 'Add a feed', edit: 'Edit feed', url: 'Change feed address' }
 
 export function ManageDialogs({ managing, manage, feeds, refresh, folders, onClose, onAdded, onRemoved, onFixed }: {
   managing: Managing | null, manage: Manage, feeds: Feed[], refresh: Refresh, folders: Folder[], onClose: () => void,
@@ -264,9 +265,10 @@ export function ManageDialogs({ managing, manage, feeds, refresh, folders, onClo
       {form && <Layout header={<DialogHeader onOpenChange={close}
         title={form.action !== 'problem' ? titles[form.action]
           : explained ? trouble(explained)?.title ?? 'This feed works again' : 'You no longer follow this feed'}
-        subtitle={form.action === 'add' ? undefined : name(form.feed)} />}
+        subtitle={form.action === 'add' ? undefined : form.feed ? name(form.feed) : 'Library default'} />}
         content={<LayoutContent>
-          {form.action === 'add' ? <AddFeedForm folders={folders} onAdded={onAdded} onClose={close} />
+          {form.action === 'retention' ? <RetentionForm feed={form.feed?.id ?? null} close={close} />
+            : form.action === 'add' ? <AddFeedForm folders={folders} onAdded={onAdded} onClose={close} />
             : form.action === 'edit' ? <EditFeed feed={form.feed} folders={folders} onClose={close} />
               : form.action === 'url' ? <ChangeAddress feed={form.feed} onClose={close} onFixed={onFixed} />
                 : explained && <VStack gap={4}>
@@ -296,6 +298,7 @@ export const FeedMenu = memo(function FeedMenu({ feed, manage, refresh, isBusy, 
     items={[
       { label: 'Refresh', isDisabled: isBusy, onClick: () => refresh(feed) },
       { label: 'Edit…', onClick: () => manage({ action: 'edit', feed }) },
+      { label: 'Retention…', onClick: () => manage({ action: 'retention', feed }) },
       // A plugin's address is part of its options.
       ...(feed.source === 'feed' ? [{ label: 'Change address…', onClick: () => manage({ action: 'url', feed }) }] : []),
       { label: 'Remove…', variant: 'destructive' as const, onClick: () => manage({ action: 'remove', feed }) },

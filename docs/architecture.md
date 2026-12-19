@@ -43,7 +43,7 @@ Every food-for-thought epic holds a copy of this file. Epic E26 commits it to th
 - [Full-text search](search.md) uses a stored-content FTS5 table keyed by entry ID. SQLite triggers maintain it on payload changes and deletion, including cascades. Storage registers the same fft_text function for migration and ingestion. Rebuild the index in a migration when changing text extraction or token boundaries.
 - Entries have stable integer IDs, which keeps a Google Reader-compatible API possible later. Reader pages and mark-read operations use the maximum arrival ID from the initial list as an inclusive cutoff.
 - Store original HTML and sanitize it when serving, so sanitizer fixes apply to old entries. The [entry detail route](api.md#reading) rebuilds an allowlisted fragment with HTTP(S) images as the only embeds. Keep the shell CSP as a second layer.
-- Deleting an entry keeps its identity and keys as a tombstone so refresh cannot bring it back as unread. Starred entries never expire.
+- Deleting an entry keeps its identity and keys as a tombstone so refresh cannot bring it back as unread. [Retention](ingestion.md#state-and-retention) is opt-in. Starred, unread and tagged entries never expire. The server deletes small batches and runs incremental vacuum in steps of up to 128 pages. Upgrading a file without SQLite pointer maps requires one VACUUM at startup after backup. Allow time and temporary disk space for a full database rebuild, the backup and WAL.
 - Images are not stored in the database.
 
 ## Plugins
