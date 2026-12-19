@@ -53,9 +53,13 @@ export function Tags({ editing, tags, close, inform }: {
       } else {
         announce(change.action === 'merge' ? 'Tags merged' : change.action === 'delete' ? 'Tag deleted' : 'Tag renamed')
       }
-      close()
     },
   })
+  // Per-call callbacks only run while this editor is still mounted. A late
+  // response must refresh the library without closing a newer draft.
+  function submit(change: TagChange) {
+    save.mutate(change, { onSuccess: close })
+  }
   const manage = 'manage' in editing
   const options = tags.map(t => ({ label: t.name, value: String(t.id) }))
   const disabled = save.isPending || !name || !ids.length || ids.length > 1000
@@ -66,9 +70,9 @@ export function Tags({ editing, tags, close, inform }: {
         <form onSubmit={event => {
           event.preventDefault()
           if (manage) {
-            if (tag && canRename) save.mutate(target ? { action: 'merge', id: tag.id, into: target.id }
+            if (tag && canRename) submit(target ? { action: 'merge', id: tag.id, into: target.id }
               : { action: 'rename', id: tag.id, name })
-          } else if (!disabled) save.mutate({ action: 'add', name, ids })
+          } else if (!disabled) submit({ action: 'add', name, ids })
         }}>
           <VStack gap={4}>
             {manage && <Selector hasClear label="Tag" value={source} options={options} hasSearch
@@ -91,11 +95,11 @@ export function Tags({ editing, tags, close, inform }: {
               {deleting ? <Text wordBreak="break-word">Delete “{tag.name}” from all {tag.count} entries?</Text>
                 : <Button label={target ? 'Merge tags' : 'Rename tag'} type="submit" isDisabled={!canRename} />}
               <Button type="button" label={deleting ? 'Confirm deletion' : 'Delete tag…'} variant="secondary" isDisabled={save.isPending}
-                onClick={() => deleting ? save.mutate({ action: 'delete', id: tag.id }) : confirmDelete(true)} />
+                onClick={() => deleting ? submit({ action: 'delete', id: tag.id }) : confirmDelete(true)} />
             </> : <HStack gap={2}>
               <Button type="submit" label="Add tag" isDisabled={disabled} />
               <Button type="button" label="Remove tag" variant="secondary" isDisabled={disabled || !target}
-                onClick={() => save.mutate({ action: 'remove', name, ids })} />
+                onClick={() => submit({ action: 'remove', name, ids })} />
             </HStack>}
             {save.isError && <Text role="alert">{save.error instanceof RequestError && save.error.detail?.message
               || 'Could not save tags. Try again.'}</Text>}
