@@ -217,12 +217,11 @@ struct Scraped {
 
 impl Scraped {
     fn read(start: &BytesStart<'_>) -> Self {
-        let fields: std::collections::HashMap<_, _> = start
-            .attributes()
-            .with_checks(false)
-            .flatten()
-            .map(|attr| (attr.key.as_ref().to_vec(), value(&attr)))
-            .collect();
+        let mut fields = std::collections::HashMap::new();
+        for attr in start.attributes().with_checks(false).flatten() {
+            let key = attr.key.as_ref().to_vec();
+            fields.entry(key).or_insert_with(|| value(&attr));
+        }
         let get = |name: &str| fields.get(name.as_bytes());
         let name = |name| get(name).filter(|s| is_name(s)).cloned();
         let text = |name| get(name).map(String::as_str).unwrap_or_default();
@@ -353,7 +352,9 @@ fn parse(xml: &str) -> Result<Plan, ImportError> {
                             });
                             let index = plan.folders.len() - 1;
                             folder = Some(index);
-                            if outline.is_folder {
+                            // Export marks only top-level folders. Creating nested ones would
+                            // store every path in full, which grows with the square of the depth.
+                            if outline.is_folder && plan.folders[index].parent.is_none() {
                                 plan.empty.push(index);
                             }
                         }

@@ -261,10 +261,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_top_level_folders_are_created_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Storage::open(dir.path()).await.unwrap();
+        let depth = 2000;
+        let xml = format!(
+            "<opml><body>{}{}<outline text='Note'/></body></opml>",
+            "<outline text='Deep' fft:folder='true'>".repeat(depth),
+            "</outline>".repeat(depth)
+        );
+        db.import_opml(xml.as_bytes()).await.unwrap();
+        let names = db.folders().await.unwrap();
+        assert_eq!(names.len(), 1);
+        assert_eq!(names[0].name, "Deep");
+    }
+
+    #[tokio::test]
     async fn damaged_scraped_feeds_are_reported() {
         let dir = tempfile::tempdir().unwrap();
         let db = Storage::open(dir.path()).await.unwrap();
         let mut xml = String::from("<opml><head>\n");
+        // As in outlines, the first of repeated attributes wins.
+        let repeated = " source=\"feed\" url=\"nowhere\" config=\"\" text=\"Last\"";
         let css = r#"{"item":"li","link":"a"}"#;
         for (source, url, config) in [
             ("css", "https://ok.example/", css),
@@ -285,6 +303,7 @@ mod tests {
             attribute(&mut xml, "source", source);
             attribute(&mut xml, "url", url);
             attribute(&mut xml, "config", config);
+            xml.push_str(repeated);
             xml.push_str("/>\n");
         }
         xml.push_str("</head><body/></opml>");

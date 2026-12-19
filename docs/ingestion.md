@@ -170,7 +170,7 @@ Use title then text for names. An outline with children and a missing or blank U
 
 All other sources go into the head as `<fft:feed source url config folder text title/>`, in the namespace `https://github.com/buntec/food-for-thought`. They have no feed URL, and readers handle an outline without `xmlUrl` differently: some show an empty folder, and some try the page as a feed. Readers ignore unknown elements in the head. `url` is the page, `config` the stored JSON and `folder` the folder's name. A folder with only such feeds has no outline.
 
-Two attributes in the same namespace mark what OPML can't express. `fft:folder="true"` is on empty folders, as import otherwise skips outlines without children. `fft:renamed="true"` says that the name is the user's, so import stores it as `custom_title` and refreshes keep it.
+Two attributes in the same namespace mark what OPML can't express. `fft:folder="true"` is on empty folders, as import otherwise skips outlines without children. Import only accepts it at the top level, where export writes it. `fft:renamed="true"` says that the name is the user's, so import stores it as `custom_title` and refreshes keep it.
 
 Import matches the literal `fft:` prefix. It normalizes CSS selectors and plugin options as `fft add` does, because duplicates are found by the serialized config. It doesn't check that a plugin is installed. Until it is, the feed shows the plugin's error. A new source needs a branch in `scraped_config`. Characters that XML 1.0 forbids become U+FFFD in names and JSON escapes in `config`.
 
