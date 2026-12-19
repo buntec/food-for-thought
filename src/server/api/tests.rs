@@ -19,6 +19,9 @@ fn bindings() -> String {
         FeedSettings,
         FolderName,
         FolderId,
+        MoveFeeds,
+        crate::feeds::opml::Report,
+        crate::feeds::opml::Invalid,
         RefreshResult,
         RefreshQuery,
         EntryQuery,
@@ -783,4 +786,65 @@ async fn article_detail_sanitizes_only_on_read() {
         request(&app, "GET", "entries/1", Value::Null, 404).await["code"],
         "not_found"
     );
+}
+
+#[tokio::test]
+async fn moves_feeds_and_exchanges_opml() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Storage::open(dir.path()).await.unwrap();
+    let app = app(&db);
+    let send = async |method: &str, body: Vec<u8>| {
+        let req = Request::builder()
+            .method(method)
+            .uri("/api/opml")
+            .body(Body::from(body))
+            .unwrap();
+        let response = app.clone().oneshot(req).await.unwrap();
+        let (parts, body) = response.into_parts();
+        (parts, to_bytes(body, usize::MAX).await.unwrap())
+    };
+    // Larger than the usual limit for requests.
+    let mut file =
+        br#"<opml><body><outline text="News"><outline text="A" xmlUrl="https://a.example/"/>
+        </outline><outline text="Bad" xmlUrl="nowhere"/></body></opml>"#
+            .to_vec();
+    file.resize(3 * 1024 * 1024, b' ');
+    let (parts, body) = send("POST", file).await;
+    assert_eq!(parts.status, 200);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap(),
+        json!({"added":["https://a.example/"],"skipped":[],"invalid":[
+            {"outline":3,"line":2,"title":"Bad","reason":"expected an absolute xmlUrl"}]})
+    );
+    let (parts, body) = send("POST", b"<html/>".to_vec()).await;
+    assert_eq!(parts.status, 400);
+    let error: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(error["code"], "invalid_opml");
+    assert!(error["message"].as_str().unwrap().contains("line 1"));
+    let (parts, _) = send("POST", vec![b' '; OPML_LIMIT + 1]).await;
+    assert_eq!(parts.status, 413);
+
+    let id = request(&app, "POST", "folders", json!({"name":"Tech"}), 200).await["id"].clone();
+    for (ids, folder, status) in [
+        (json!([1]), id.clone(), 204),
+        (json!([1, 9]), Value::Null, 404),
+        (json!([1]), json!(99), 404),
+    ] {
+        let input = json!({"feed_ids":ids,"folder_id":folder});
+        request(&app, "POST", "feeds/move", input, status).await;
+        assert_eq!(read(&app, "feeds").await[0]["folder_id"], id);
+    }
+    request(&app, "POST", "feeds/move", json!({"feed_ids":[1]}), 422).await;
+
+    let (parts, body) = send("GET", vec![]).await;
+    assert!(
+        parts.headers["content-disposition"]
+            .to_str()
+            .unwrap()
+            .starts_with("attachment")
+    );
+    let xml = String::from_utf8(body.to_vec()).unwrap();
+    assert!(xml.contains(r#"text="Tech""#) && xml.contains(r#"fft:folder="true""#));
+    request(&app, "DELETE", &format!("folders/{id}"), Value::Null, 204).await;
+    assert_eq!(read(&app, "feeds").await[0]["folder_id"], Value::Null);
 }

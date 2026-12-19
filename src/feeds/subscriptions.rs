@@ -10,6 +10,8 @@ pub struct FeedSummary {
     pub id: i64,
     pub url: String,
     pub title: Option<String>,
+    pub folder_id: Option<i64>,
+    pub folder: Option<String>,
     pub unread: i64,
     pub last_error: Option<String>,
 }
@@ -126,7 +128,8 @@ impl Storage {
             db.prepare(
                 "SELECT f.id,f.url,coalesce(f.custom_title,f.title),f.last_error,
             (SELECT count(*) FROM entries e JOIN entry_state s ON s.entry_id=e.id
-             WHERE e.feed_id=f.id AND s.read_at IS NULL), f.source FROM feeds f ORDER BY f.id",
+             WHERE e.feed_id=f.id AND s.read_at IS NULL), f.source,f.folder_id,d.name
+             FROM feeds f LEFT JOIN folders d ON d.id=f.folder_id ORDER BY f.id",
             )?
             .query_map([], |row| {
                 Ok(FeedSummary {
@@ -136,6 +139,8 @@ impl Storage {
                     title: row.get(2)?,
                     last_error: row.get(3)?,
                     unread: row.get(4)?,
+                    folder_id: row.get(6)?,
+                    folder: row.get(7)?,
                 })
             })?
             .collect()

@@ -2949,3 +2949,76 @@ fn import_keeps_bad_attribute_data_local_and_does_not_repair_damaged_urls() {
         ])
     );
 }
+
+#[test]
+fn folders_are_managed_by_id_and_survive_export_and_import() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let file = root.join("feeds.opml");
+    fs::write(
+        &file,
+        r#"<opml><body><outline text="News"><outline text="A" xmlUrl="https://a.example/"/></outline>
+        <outline text="B" xmlUrl="https://b.example/"/></body></opml>"#,
+    )
+    .unwrap();
+    success(fft(root).arg("import").arg(&file));
+    let json = |args: &[&str]| -> serde_json::Value {
+        serde_json::from_str(&success(fft(root).arg("--json").args(args))).unwrap()
+    };
+    let fails = |args: &[&str], code: i32, message: &str| {
+        let output = fft(root).args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(code));
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains(message), "{error}");
+    };
+    assert_eq!(
+        success(fft(root).args(["folder", "create", " Tech \u{1b}"])).trim(),
+        "Created folder 2  Tech"
+    );
+    assert_eq!(
+        json(&["folder", "create", "News"]),
+        serde_json::json!({"id":1,"created":false,"name":"News"})
+    );
+    fails(&["folder", "create", "  "], 1, "blank");
+    fails(
+        &["folder", "rename", "2", "News"],
+        1,
+        "another folder is named",
+    );
+    fails(&["folder", "rename", "9", "X"], 1, "unknown folder 9");
+    fails(&["folder", "delete", "9"], 1, "unknown folder 9");
+    fails(&["folder", "move", "1"], 2, "--to");
+    fails(&["folder", "move", "1", "--to", "9"], 1, "unknown folder 9");
+    fails(
+        &["folder", "move", "2", "9", "--to", "2"],
+        1,
+        "unknown feed 9, nothing",
+    );
+    assert_eq!(json(&["list"])[1]["folder_id"], serde_json::Value::Null);
+
+    success(fft(root).args(["folder", "rename", "2", "Science"]));
+    assert_eq!(
+        json(&["folder", "move", "2", "1", "2", "--to", "2"]),
+        serde_json::json!({"feeds":[1,2],"folder_id":2})
+    );
+    success(fft(root).args(["folder", "move", "1", "--none"]));
+    assert_eq!(
+        success(fft(root).args(["folder", "list"])),
+        "1  News  0 feeds  0 unread\n2  Science  1 feeds  0 unread\n"
+    );
+    assert!(success(fft(root).arg("list")).contains("https://b.example/  folder: Science"));
+
+    let other = root.join("other");
+    fs::write(&file, success(fft(root).arg("export"))).unwrap();
+    success(fft(&other).arg("import").arg(&file));
+    assert!(success(fft(&other).args(["folder", "list"])).contains("Science  1 feeds"));
+    assert!(success(fft(&other).args(["folder", "list"])).contains("News  0 feeds"));
+
+    assert_eq!(
+        json(&["folder", "delete", "2"]),
+        serde_json::json!({"deleted":2})
+    );
+    let feeds = json(&["list"]);
+    assert_eq!(feeds.as_array().unwrap().len(), 2);
+    assert_eq!(feeds[1]["folder"], serde_json::Value::Null);
+}

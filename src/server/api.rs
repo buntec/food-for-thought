@@ -1,14 +1,17 @@
 use crate::{
     feeds::{
         Candidate, Discovery, DiscoveryError, FeedConfig, FetchError, Problem, Refresh, Scheduler,
-        Skip, discover, discover_replacement, store_interval,
+        Skip, discover, discover_replacement,
+        opml::{ImportError, Report},
+        store_interval,
     },
     http::HttpClient,
     storage::{Storage, StorageError},
 };
 use axum::{
     Extension, Json, Router,
-    extract::{Path, Query},
+    body::Bytes,
+    extract::{DefaultBodyLimit, Path, Query},
     http::StatusCode as Status,
     response::{IntoResponse, Response},
     routing::{get, patch, post, put},
@@ -23,6 +26,8 @@ mod entries;
 #[cfg(test)]
 mod tests;
 
+const OPML_LIMIT: usize = 16 * 1024 * 1024;
+
 pub(super) fn routes() -> Router {
     Router::new()
         .route("/feeds", get(feeds).post(add))
@@ -30,6 +35,13 @@ pub(super) fn routes() -> Router {
         .route("/feeds/{id}/url", put(change_url))
         .route("/feeds/{id}/refresh", post(refresh))
         .route("/feeds/refresh", post(refresh_all))
+        .route("/feeds/move", post(move_feeds))
+        .route(
+            "/opml",
+            get(export)
+                .post(import)
+                .layer(DefaultBodyLimit::max(OPML_LIMIT)),
+        )
         .route("/folders", get(folders).post(create))
         .route("/folders/{id}", put(rename).delete(delete_folder))
         .route("/folders/{id}/refresh", post(refresh_folder))
@@ -65,6 +77,8 @@ enum Code {
     InvalidRequest,
     #[error("Invalid feed URL")]
     InvalidUrl,
+    #[error("Invalid OPML")]
+    InvalidOpml,
     #[error("Item not found")]
     NotFound,
     #[error("Method not allowed")]
@@ -118,7 +132,7 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         use Code::*;
         let status = match self.code {
-            InvalidRequest | InvalidUrl => Status::BAD_REQUEST,
+            InvalidRequest | InvalidUrl | InvalidOpml => Status::BAD_REQUEST,
             NotFound => Status::NOT_FOUND,
             MethodNotAllowed => Status::METHOD_NOT_ALLOWED,
             Conflict | Busy | Changed | Disabled => Status::CONFLICT,
@@ -190,6 +204,17 @@ impl From<FetchError> for ApiError {
             message,
             problem,
             retry_after_seconds,
+        }
+    }
+}
+impl From<ImportError> for ApiError {
+    fn from(err: ImportError) -> Self {
+        match err {
+            ImportError::Storage(err) => err.into(),
+            ImportError::Structure { .. } => Self {
+                message: err.to_string(),
+                ..Code::InvalidOpml.into()
+            },
         }
     }
 }
@@ -514,19 +539,40 @@ async fn rename(
     Path(id): Path<i64>,
     Json(input): Json<FolderName>,
 ) -> Result<Status, Code> {
-    let name = clean(input.name)?;
-    changed(
-        db.write(move |db| db.execute("UPDATE folders SET name=? WHERE id=?", params![name, id]))
-            .await?
-            > 0,
-    )
+    changed(db.rename_folder(id, clean(input.name)?).await?)
 }
 async fn delete_folder(Extension(db): Db, Path(id): Path<i64>) -> Result<Status, Code> {
-    changed(
-        db.write(move |db| db.execute("DELETE FROM folders WHERE id=?", [id]))
-            .await?
-            > 0,
-    )
+    changed(db.delete_folder(id).await?)
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+struct MoveFeeds {
+    feed_ids: Vec<i64>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    folder_id: Option<i64>,
+}
+async fn move_feeds(Extension(db): Db, Json(input): Json<MoveFeeds>) -> Result<Status, Code> {
+    let unknown = db.move_feeds(input.feed_ids, input.folder_id).await?;
+    changed(unknown.is_empty())
+}
+
+// The browser saves this itself, which also works in an app on the home screen.
+async fn export(Extension(db): Db) -> Result<impl IntoResponse, Code> {
+    Ok((
+        [
+            ("content-type", "text/x-opml; charset=utf-8"),
+            (
+                "content-disposition",
+                "attachment; filename=\"food-for-thought.opml\"",
+            ),
+        ],
+        db.export_opml().await?,
+    ))
+}
+async fn import(Extension(db): Db, file: Bytes) -> Result<Json<Report>, ApiError> {
+    Ok(Json(db.import_opml(&file).await?))
 }
 
 #[derive(Serialize)]
