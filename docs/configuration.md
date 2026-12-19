@@ -104,6 +104,9 @@ checks them first, but can't be sure that the proxy gets the same answer.
 
 ## Tailscale
 
+For the Docker image use [host Serve and a password](deployment.md#docker-over-tailscale).
+For a native background service use [fft service install --tailscale](deployment.md#native-service).
+
 With [Tailscale](https://tailscale.com/) on this machine and your phone, you can read from anywhere without a
 password:
 

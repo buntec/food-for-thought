@@ -1,0 +1,113 @@
+# Running fft in the background
+
+Choose one server per library. Stop any foreground server before starting another.
+Read the [backup and upgrade policy](releases.md) before upgrading.
+
+## Native service
+
+Install the [binary](releases.md) in a permanent location. Run as your usual user
+in a logged-in desktop session on macOS or a systemd user session on Linux.
+
+```sh
+fft service install
+```
+
+This starts `fft serve` now and at login. Open http://localhost:3000.
+Use `fft service install --tailscale` for [native Tailscale access](configuration.md#tailscale).
+It needs a Tailscale installation visible to the service.
+The manager gets absolute executable, config and data paths. Linux keeps the
+invoked executable path when it can verify the link points to the running binary.
+It supplies its own environment, so shell variables such as proxy settings may differ.
+For custom directories, pass the same flags each time, for example
+`fft --data-dir "$HOME/Reader" service install`.
+
+For password listeners, run `fft set-password` first. Installation checks the
+hash before changing any service. Check the URL or inspect the job
+if startup fails (for example if the port is taken).
+
+| System | Service definition | Status |
+|---|---|---|
+| macOS | `~/Library/LaunchAgents/com.github.buntec.fft.plist` | `launchctl print gui/$(id -u)/com.github.buntec.fft` and `~/Library/Logs/fft.log` |
+| Linux | `$XDG_CONFIG_HOME/systemd/user/fft.service` (default `~/.config/systemd/user/fft.service`) | `systemctl --user status fft` and `journalctl --user -u fft` |
+
+On Linux, `loginctl enable-linger "$USER"` also runs user services before login
+and after logout, if allowed by the administrator. This affects all your services.
+On macOS the agent runs during your GUI session. The private log (mode 600)
+can contain feed errors. It remains after removal. Clear it while stopped
+if you no longer need it.
+
+To stop and uninstall, run `fft service remove`. This keeps config, plugins,
+password and library. To upgrade, remove the service, back up the directories,
+replace the binary, then install the service again with the same options.
+After `brew upgrade`, run `fft service install` again with the same options
+to start the new version and update any versioned paths. Reinstalling
+also restarts the service after config changes.
+
+## Docker Compose
+
+Download the Docker archive matching the Docker host's CPU and SHA256SUMS from
+the same [release](releases.md). Save [compose.yaml](../docker/compose.yaml)
+in a dedicated directory. From that directory, for example on ARM64, run
+
+```sh
+archive=docker-fft-v0.1.0-linux-arm64.tar.gz
+awk -v file="$archive" '$2 == file' SHA256SUMS | shasum -a 256 -c - &&
+  docker load -i "$archive"
+```
+
+For Intel or AMD use `docker-fft-v0.1.0-linux-x86_64.tar.gz`.
+After verification and loading, put the matching version in the project's
+`.env` file (for example `FFT_VERSION=0.1.0`). Set a password once, then start.
+
+```sh
+docker compose run --rm fft set-password
+docker compose up -d --wait
+```
+
+Open **http://localhost:3000** and sign in. The hostname must match exactly.
+The same password command rotates it. Only the hash is stored. The server
+refuses to start without it. Check `docker compose logs fft` for errors.
+Run CLI commands with `docker compose exec fft /opt/fft/fft list`, for example.
+
+Compose runs an init process to forward signals, including during startup.
+Use `--init` with plain `docker run` for the same behavior.
+
+The image runs as UID and GID 65532. Keep these IDs and local volumes with
+Unix permissions. The data volume holds the whole SQLite directory, backups
+and password hash. Docker initializes the config volume with
+[config.toml](../docker/config.toml) and a plugins directory. To edit settings,
+copy out the file with `docker compose cp fft:/config/config.toml .`.
+After editing, copy it back with `docker compose cp config.toml fft:/config/config.toml`
+and run `docker compose restart fft`. Make sure files are readable by 65532.
+Install trusted plugins the same way under `/config/plugins/`.
+Keep the first listener on the wildcard address with password auth. The health
+check validates the stored password hash, then asks for `/api/health` and
+expects the unauthenticated 401 response.
+
+For an upgrade, stop with `docker compose down`, back up both volumes, verify
+and load the new image, change FFT_VERSION and run `docker compose up -d --wait`
+again. Keep the same Compose project name and directory to reuse the volumes.
+Never use `down -v` unless you intend to delete both volumes.
+
+### Docker over Tailscale
+
+Run [Tailscale Serve](https://tailscale.com/kb/1242/tailscale-serve) on the
+Docker host. Keep the published port on 127.0.0.1. The container needs no
+tailnet credentials or daemon socket. This path uses the fft password.
+Anyone allowed by your tailnet policy to reach the host's HTTPS port can
+try to sign in. The native owner and allow list and Open on phone setup
+do not apply. Proxied clients share a sign-in rate limit and can share a connection
+limit when Docker presents the same source address for all of them.
+
+1. Check `tailscale serve status` and use a free HTTPS port. For port 443,
+   change only the listener's `origin` to the host's full HTTPS origin,
+   for example `https://reader.example.ts.net`, and restart fft. For 8443
+   include `:8443` in the origin and change the command below too.
+2. Run `tailscale serve --https=443 http://127.0.0.1:3000` on the host.
+   Follow any instructions to enable HTTPS. Keep it in the foreground.
+3. Visit the printed URL on your phone over Tailscale and sign in.
+   The localhost URL now fails the Host check. Stop Serve with Ctrl-C before
+   stopping or replacing the container so it cannot forward to a different app.
+
+Never enable Funnel for this setup. For another HTTPS proxy preserve Host and
+Origin and follow the [listener rules](configuration.md#listeners).

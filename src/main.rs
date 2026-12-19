@@ -1,5 +1,7 @@
 mod commands;
 mod plugin;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod service;
 mod worker_memory;
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -48,6 +50,12 @@ enum Command {
     Config,
     /// Set or rotate the server password (one line from piped stdin)
     SetPassword,
+    /// Manage the background server for this user
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[command(subcommand)]
+    Service(service::Action),
+    #[command(hide = true)]
+    ContainerHealth,
     /// Run the HTTP server
     Serve {
         /// Override the configured port (0 selects an available port)
@@ -100,11 +108,34 @@ fn run(cli: Cli) -> Result<(), CliError> {
     let plugins = || {
         std::env::current_exe().map(|exe| fft_core::plugins::Plugins::new(&paths.config_dir, exe))
     };
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Command::Service(action) = cli.command {
+        if matches!(action, service::Action::Install { .. }) {
+            for listener in Config::load(&paths.config_file())?.listeners {
+                listener.check_password(&paths.data_dir)?;
+            }
+        }
+        return service::manage(action, &paths)
+            .map_err(|e| CliError::Message(format!("service: {e}")));
+    }
     let file = paths.config_file();
     let config = Config::load(&file)?;
 
     match cli.command {
         Command::PluginWorker { .. } | Command::TailscaleGuard { .. } => unreachable!(),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Command::Service(_) => unreachable!(),
+        Command::ContainerHealth => {
+            let listener = config
+                .listeners
+                .first()
+                .ok_or_else(|| CliError::Message("missing container listener".into()))?;
+            // A 401 without a cookie doesn't exercise the password file.
+            listener.check_password(&paths.data_dir)?;
+            listener
+                .container_health()
+                .map_err(|e| CliError::Message(e.to_string()))?;
+        }
         Command::Plugin(command) => {
             let runtime = tokio::runtime::Runtime::new().map_err(CliError::Runtime)?;
             return runtime.block_on(command.run(&paths, plugins()?, &config.network, cli.json));

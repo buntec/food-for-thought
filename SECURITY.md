@@ -18,7 +18,8 @@ everyone else on the network are not.
 | Sites that send fft to your router or other local services | fft [refuses private addresses](docs/configuration.md#feeds-on-your-own-network) at every redirect, checked when connecting. Only a feed's own host, a plugin's declared hosts and those you list may be local |
 | Other websites using your open reader | Every request needs the right Host, and an Origin unless it only reads. Requests from other sites are refused, which also covers DNS rebinding. Session cookies are `HttpOnly` and `SameSite=Strict` |
 | Others on your network | fft listens on localhost. Any other address requires a password, stored as a salted Argon2id hash, with limited attempts. Slow and idle connections are closed, and their [number is limited](docs/configuration.md#connection-limits) |
-| Others on your tailnet | Only the machine's owner and logins you allow. Tailscale sets the identity, on a local port of its own. Traffic from Tailscale Funnel is refused |
+| Others on your tailnet with native Tailscale access | Only the machine's owner and logins you allow. Tailscale sets the identity, on a local port of its own. Traffic from Tailscale Funnel is refused |
+| [Docker over Tailscale](docs/deployment.md#docker-over-tailscale) | Host Serve forwards to a password listener. Anyone who can reach it can attempt sign-in. Restrict reachability on your tailnet and never use Funnel |
 | Plugins | Each run is a separate process with limited memory and time, without access to files, programs or the network. fft makes its requests, only to the hosts it declares |
 | Other users reading your library | Database, backups and plugin recordings are readable only by you. fft's own log messages leave out feed addresses, cookies, passwords and the text of plugin errors |
 | Known problems in dependencies | Checked on every change and weekly |

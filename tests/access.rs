@@ -108,6 +108,15 @@ fn distinguishes_missing_malformed_and_unreadable_passwords() {
     assert!(fft(&dir).arg("config").output().unwrap().status.success());
     let error = || {
         let output = fft(&dir).arg("serve").output().unwrap();
+        let health = fft(&dir).arg("container-health").output().unwrap();
+        assert!(!health.status.success());
+        let reason = if file.is_dir() {
+            "cannot read"
+        } else {
+            "fft set-password"
+        };
+        let probe_error = String::from_utf8(health.stderr).unwrap();
+        assert!(probe_error.contains(reason), "{probe_error}");
         let err = String::from_utf8(output.stderr).unwrap();
         assert!(
             !output.status.success() && err.contains("0.0.0.0:3001"),

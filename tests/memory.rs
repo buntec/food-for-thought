@@ -90,6 +90,9 @@ async fn hostile_feeds_take_limited_memory() {
         println!("{name}: {used} MiB");
         assert!(used > 6, "{name} wasn't even read");
         assert!(used < 250, "{name} took {used} MiB");
+        // Release the router's response body before sampling the next baseline.
+        drop(source);
         server.abort();
+        let _ = server.await;
     }
 }

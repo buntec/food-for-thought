@@ -1,0 +1,14 @@
+services:
+  fft:
+    image: fft:${FFT_VERSION:-0.1.0}
+    init: true
+    pull_policy: never
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - data:/data
+      - config:/config
+    restart: unless-stopped
+volumes:
+  data:
+  config:
