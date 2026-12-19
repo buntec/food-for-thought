@@ -21,7 +21,17 @@ impl Document {
 
     /// Feed small chunks to the real HTML parser so implicit closing tags,
     /// comments and raw script text use exactly the same rules as selection.
-    pub fn parse_bounded(mut body: &str, base: Url, deadline: Instant) -> Result<Self, String> {
+    pub fn parse_bounded(body: &str, base: Url, deadline: Instant) -> Result<Self, String> {
+        let (document, complete) = Self::parse_partial(body, base, deadline);
+        complete.map(|()| document)
+    }
+
+    /// Also returns what was parsed before reaching a limit.
+    pub fn parse_partial(
+        mut body: &str,
+        base: Url,
+        deadline: Instant,
+    ) -> (Self, Result<(), String>) {
         struct Handles(Cell<usize>);
         impl Tracer for Handles {
             type Handle = ego_tree::NodeId;
@@ -33,8 +43,12 @@ impl Document {
             scraper::HtmlTreeSink::new(Html::new_document()),
             Default::default(),
         );
+        let mut complete = Ok(());
         while !body.is_empty() {
-            check_deadline(deadline)?;
+            complete = check_deadline(deadline);
+            if complete.is_err() {
+                break;
+            }
             let (chunk, rest) = body.split_at(body.floor_char_boundary(512));
             parser.process(chunk.into());
             body = rest;
@@ -42,10 +56,11 @@ impl Document {
             let handles = Handles(Cell::new(0));
             parser.tokenizer.sink.trace_handles(&handles);
             if handles.0.get() > 256 {
-                return Err("HTML nesting exceeds parser limit (256 active handles)".into());
+                complete = Err("HTML nesting exceeds parser limit (256 active handles)".into());
+                break;
             }
         }
-        Ok(Self::from_html(parser.finish(), base))
+        (Self::from_html(parser.finish(), base), complete)
     }
 
     fn from_html(html: Html, base: Url) -> Self {

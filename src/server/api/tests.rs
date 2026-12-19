@@ -743,6 +743,7 @@ async fn article_detail_sanitizes_only_on_read() {
                 details: Some(crate::feeds::FeedDetails {
                     title: None,
                     site_url: site.map(String::from),
+                    ..Default::default()
                 }),
                 entries: vec![crate::feeds::Entry {
                     source_id: Some(i.to_string()),

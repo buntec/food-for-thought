@@ -251,6 +251,8 @@ impl Storage {
             // free for another subscription. store_success records a new redirect.
             if changed > 0 {
                 tx.execute("DELETE FROM feed_urls WHERE feed_id=?", [id])?;
+                // So was its icon. Look for the new one right away.
+                tx.execute("DELETE FROM feed_icons WHERE feed_id=?", [id])?;
             }
             let now = tx.query_row("SELECT unixepoch()", [], |row| row.get(0))?;
             super::store_success(&tx, id, batch, now, default_interval)?;
@@ -281,15 +283,16 @@ impl Storage {
             let details = result.details.clone().unwrap_or_default();
             let state = &result.state;
             let id = tx.query_row(
-                "INSERT INTO feeds(url,source,config,title,site_url,etag,last_modified,
+                "INSERT INTO feeds(url,source,config,title,site_url,icon_url,etag,last_modified,
                     source_state,folder_id,last_success_at,next_fetch_at)
-                 VALUES(?,?,?,?,?,?,?,?,?,unixepoch(),unixepoch()+?) RETURNING id",
+                 VALUES(?,?,?,?,?,?,?,?,?,?,unixepoch(),unixepoch()+?) RETURNING id",
                 params![
                     result.permanent_url.as_deref().unwrap_or(&config.url),
                     config.source,
                     config.config.to_string(),
                     details.title,
                     details.site_url,
+                    details.icon_url,
                     state.etag,
                     state.last_modified,
                     state.source_state.to_string(),

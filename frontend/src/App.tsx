@@ -25,9 +25,10 @@ import { Tags, type Editing } from './Tags'
 import type { Entry, EntryDetail, Feed, Folder, Tag } from './api.generated'
 import { Article, date, originalUrl } from './Article'
 import {
-  Add, AppearanceDark, AppearanceLight, AppearanceSystem, Article as ArticleIcon, Feed as FeedIcon, Folder as FolderIcon,
+  Add, AppearanceDark, AppearanceLight, AppearanceSystem, Article as ArticleIcon, Folder as FolderIcon,
   FolderPlus, Inbox, Keyboard, Refresh, Retention, Star, StarFilled, Tag as TagIcon, Tags as TagsIcon, Transfer,
 } from './icons'
+import { SiteIcon } from './SiteIcon'
 import { useLive } from './live'
 import { FeedMenu, ManageDialogs, RefreshStatus, Trouble, Welcome, type Managing } from './ManageFeeds'
 import { FolderMenu } from './ManageLibrary'
@@ -71,10 +72,10 @@ type Cursor = { at: string, id: number, takesFocus: boolean }
 // A step that has to wait for more of the list before its target is known.
 type Waiting = { at: string, from: number | undefined, direction: 1 | -1, opens: boolean }
 
-function Rows({ entries, names, selected, cursor, request, onFocus, url, place, more, load, loads, positions, status, end, snapshot, shown, isComplete }: {
+function Rows({ entries, names, selected, cursor, request, onFocus, icons, url, place, more, load, loads, positions, status, end, snapshot, shown, isComplete }: {
   cursor: number | undefined, request: Cursor | undefined, onFocus: (id: number) => void,
   positions: Positions, status: React.ReactNode,
-  entries: Entry[], names: Map<number, string>, selected: number, url: string, place: string,
+  entries: Entry[], names: Map<number, string>, icons: Map<number, string | null>, selected: number, url: string, place: string,
   more: boolean, load: () => void, loads: number,
   end: number, snapshot: number, shown: boolean, isComplete: boolean,
 }) {
@@ -144,7 +145,10 @@ function Rows({ entries, names, selected, cursor, request, onFocus, url, place, 
       <List style={{ height: rows.getTotalSize(), position: 'relative', overflow: 'visible', overflowAnchor: 'none' }}>
         {visible.map(row => {
           const entry = entries[row.index]
-          const description = [entry.read ? 'Read' : 'Unread', names.get(entry.feed_id), date(entry)].filter(Boolean).join(' · ')
+          const source = names.get(entry.feed_id)
+          const description = <Text type="supporting" maxLines={1}>
+            {entry.read ? 'Read' : 'Unread'} · {source && <><SiteIcon icon={icons.get(entry.feed_id)} isInline /> {source} · </>}{date(entry)}
+          </Text>
           return <ListItem key={entry.id} data-index={row.index} ref={rows.measureElement}
             // Only some rows are in the page. The total is unknown until all are loaded.
             aria-posinset={row.index + 1} aria-setsize={isComplete ? entries.length : -1}
@@ -157,7 +161,7 @@ function Rows({ entries, names, selected, cursor, request, onFocus, url, place, 
               {entry.starred && <><Icon icon={StarFilled} size="xsm" label="Starred" style={{ display: 'inline' }} />{' '}</>}{entry.title || 'Untitled'}
             </Text>}
             description={entry.excerpt ? <>
-              <Text maxLines={1}>{description}</Text>
+              {description}
               <Text maxLines={3} wordBreak="break-word">
                 {entry.excerpt.map((part, i) => i % 2 ? <mark key={i}>{part}</mark> : part)}
               </Text></> : description} />
@@ -242,6 +246,7 @@ export function App({ mode, cycle, onExpired }: { mode: Mode, cycle: () => void,
   const place = generation + url
   const feeds = reading.feeds(subscriptions.data ?? [])
   const names = new Map(feeds.map(feed => [feed.id, name(feed)]))
+  const icons = new Map(feeds.map(feed => [feed.id, feed.icon]))
   // After a live update, pages can overlap rows that were already shown.
   const loaded = [...new Map(pages.data?.pages.flatMap(page => page.entries.map(entry => [entry.id, entry]))).values()]
     .map(reading.project)
@@ -270,7 +275,7 @@ export function App({ mode, cycle, onExpired }: { mode: Mode, cycle: () => void,
     ? folders.data?.find(folder => folder.id === scopeId)?.name : 'All feeds'
   function nav(key: string, label: string, count: number, children?: React.ReactNode, feed?: Feed, folder?: Folder) {
     const Item = folder ? FolderItem : SideNavItem
-    return <Item key={key} label={label} icon={folder ? FolderIcon : feed ? FeedIcon : Inbox} href={'#' + key + '/' + filter + suffix}
+    return <Item key={key} label={label} icon={folder ? FolderIcon : feed ? <SiteIcon icon={feed.icon} /> : Inbox} href={'#' + key + '/' + filter + suffix}
       isSelected={!problems && scope === key}
       endContent={<HStack gap={1} vAlign="center">
         {feed && live.fetching.has(feed.id) && !refresh.has(feed) && <Spinner size="sm" aria-label="Refreshing" />}
@@ -752,7 +757,7 @@ export function App({ mode, cycle, onExpired }: { mode: Mode, cycle: () => void,
       </VStack>
     </LayoutHeader>}
       content={isCovered ? null : entries.length && first
-        ? <Rows key={place} place={place} positions={positions} status={status} entries={entries} names={names} url={url} selected={Number(id)}
+        ? <Rows key={place} place={place} positions={positions} status={status} entries={entries} names={names} icons={icons} url={url} selected={Number(id)}
           cursor={cursor} request={moved}
           onFocus={entry => { if (entry !== cursor) setMoved({ at: hash, id: entry, takesFocus: false }) }}
           end={gap < 0 ? entries.length : gap} snapshot={first.snapshot} shown={queueKey(list, first.snapshot) === shown}

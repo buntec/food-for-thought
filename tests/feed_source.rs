@@ -308,6 +308,37 @@ async fn xml_decoding_precedence_and_lossy_recovery() {
 }
 
 #[tokio::test]
+async fn images_named_by_feeds() {
+    let atom = |images: &str| {
+        format!("<feed xmlns='http://www.w3.org/2005/Atom'><title>T</title>{images}</feed>")
+    };
+    for (document, path) in [
+        (
+            atom("<logo>/wide.png</logo><icon>/icon.png</icon>"),
+            Some("/icon.png"),
+        ),
+        (
+            atom("<icon>data:image/png;base64,</icon><logo>/wide.png</logo>"),
+            Some("/wide.png"),
+        ),
+        (atom(""), None),
+        (
+            "<rss version='2.0'><channel><title>T</title><image><url>/rss.png</url></image></channel></rss>".into(),
+            Some("/rss.png"),
+        ),
+        (
+            r#"{"version":"https://jsonfeed.org/version/1.1","title":"T","items":[],
+                "icon":"/large.png","favicon":"/small.png"}"#.into(),
+            Some("/small.png"),
+        ),
+    ] {
+        let icon = fetch_bytes(document).await.details.unwrap().icon_url;
+        let url = icon.map(|url| reqwest::Url::parse(&url).unwrap());
+        assert_eq!(url.as_ref().map(|url| url.path()), path);
+    }
+}
+
+#[tokio::test]
 async fn older_rss_formats_and_permalink_guids() {
     let rdf = fetch_bytes(include_str!("fixtures/rss.rdf")).await;
     let item = &rdf.entries[0];

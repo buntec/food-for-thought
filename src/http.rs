@@ -19,6 +19,7 @@ pub(crate) const TIMEOUT: Duration = Duration::from_secs(30);
 pub struct HttpClient {
     client: Client,
     hosts: Arc<Mutex<HashMap<String, Weak<Semaphore>>>>,
+    per_host: usize,
     timeout: Duration,
     max_bytes: usize,
 }
@@ -118,9 +119,30 @@ impl HttpClient {
         Ok(Self {
             client,
             hosts: Default::default(),
+            per_host: PER_HOST,
             timeout: TIMEOUT,
             max_bytes: crate::scrape::PAGE_LIMIT,
         })
+    }
+
+    /// For optional work. It has its own budget of one request per host, so that
+    /// it never takes a permit that a feed is waiting for.
+    pub(crate) fn background(&self) -> Self {
+        Self {
+            client: self.client.clone(),
+            hosts: Default::default(),
+            per_host: 1,
+            timeout: Duration::from_secs(10),
+            max_bytes: self.max_bytes,
+        }
+    }
+
+    /// The same client and host budget with another limit on response bodies.
+    pub(crate) fn with_limit(&self, max_bytes: usize) -> Self {
+        Self {
+            max_bytes,
+            ..self.clone()
+        }
     }
 
     fn limit(&self, host: &str) -> Arc<Semaphore> {
@@ -129,7 +151,7 @@ impl HttpClient {
             return limit;
         }
         hosts.retain(|_, limit| limit.strong_count() > 0);
-        let limit = Arc::new(Semaphore::new(PER_HOST));
+        let limit = Arc::new(Semaphore::new(self.per_host));
         hosts.insert(host.to_owned(), Arc::downgrade(&limit));
         limit
     }
@@ -285,6 +307,18 @@ mod tests {
         );
         drop(permits);
         assert_eq!(queued.await.unwrap().body, b"ok");
+    }
+
+    #[tokio::test]
+    async fn background_requests_take_no_permits_from_others() {
+        let client = HttpClient::new().unwrap();
+        let background = client.background();
+        let limited = background.with_limit(10);
+        let permit = background.limit("example.org").acquire_owned().await;
+        assert!(limited.limit("example.org").try_acquire().is_err());
+        let all = client.limit("example.org");
+        assert!(all.try_acquire_many(PER_HOST as u32).is_ok());
+        drop(permit);
     }
 
     #[tokio::test]

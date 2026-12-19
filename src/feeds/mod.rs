@@ -16,6 +16,7 @@ pub use plugin::PluginSource;
 mod builtin;
 pub use builtin::{FeedSource, FetchError, TemporaryError};
 mod identity;
+pub(crate) use identity::digest_hex;
 mod problem;
 pub use problem::Problem;
 mod scheduler;
@@ -47,6 +48,9 @@ pub struct FetchState {
 pub struct FeedDetails {
     pub title: Option<String>,
     pub site_url: Option<String>,
+    /// The image the feed names for itself. Not part of exports or digests.
+    #[serde(skip)]
+    pub icon_url: Option<String>,
 }
 
 #[derive(Debug)]
@@ -119,6 +123,7 @@ fn feed(row: &Row<'_>) -> rusqlite::Result<Feed> {
         details: FeedDetails {
             title: row.get("title")?,
             site_url: row.get("site_url")?,
+            icon_url: row.get("icon_url")?,
         },
         state: FetchState {
             etag: row.get("etag")?,
@@ -311,10 +316,11 @@ fn store_success(
     }
     if let Some(details) = &result.details {
         tx.execute(
-            "UPDATE feeds SET title=?,site_url=?,generation=generation+? WHERE id=?",
+            "UPDATE feeds SET title=?,site_url=?,icon_url=?,generation=generation+? WHERE id=?",
             params![
                 details.title,
                 details.site_url,
+                details.icon_url,
                 !result.entries.is_empty(),
                 id
             ],

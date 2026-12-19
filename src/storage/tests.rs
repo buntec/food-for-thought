@@ -798,3 +798,28 @@ async fn retention_upgrade_keeps_old_read_articles_and_enables_incremental_vacuu
         2
     );
 }
+
+#[tokio::test]
+async fn icon_upgrade_fetches_feeds_once_in_full() {
+    let dir = tempdir().unwrap();
+    let old = Storage::initialize(dir.path(), &MIGRATIONS[..14]).unwrap();
+    old.write(|db| {
+        db.execute_batch(
+            "INSERT INTO feeds(url,source,config,etag,last_modified,title) VALUES
+                ('https://a','feed','null','x','y','A'),('https://b','css','{}','x','y','B');",
+        )
+    })
+    .await
+    .unwrap();
+    drop(old);
+    let feeds = Storage::open(dir.path())
+        .await
+        .unwrap()
+        .feeds()
+        .await
+        .unwrap();
+    assert_eq!(feeds[0].state.etag, None);
+    assert_eq!(feeds[0].state.last_modified, None);
+    assert_eq!(feeds[0].details.title.as_deref(), Some("A"));
+    assert_eq!(feeds[1].state.etag.as_deref(), Some("x"));
+}

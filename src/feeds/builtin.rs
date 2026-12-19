@@ -304,9 +304,16 @@ fn parse(response: &Response) -> Result<(FeedDetails, Vec<Entry>), FetchError> {
         _ => return Err(FetchError::NotFeed),
     };
     let format = &feed.feed_type;
+    // A logo can be a wide banner, so prefer the icon. Skip embedded images.
+    let icon_url = [&feed.icon, &feed.logo]
+        .into_iter()
+        .flatten()
+        .filter_map(|image| resolve(base, &image.uri))
+        .find(|url| url.len() <= 2048);
     let details = FeedDetails {
         title: title(format, feed.title),
         site_url,
+        icon_url,
     };
     let feed_author = authors(format, &feed.authors);
     let entries = feed

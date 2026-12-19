@@ -134,6 +134,7 @@ impl Selectors {
                 .next()
                 .and_then(text),
             site_url: Some(response.url.into()),
+            ..Default::default()
         });
         let mut count = 0;
         let mut invalid_dates = 0;

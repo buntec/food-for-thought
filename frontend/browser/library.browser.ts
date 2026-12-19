@@ -4,7 +4,7 @@ import { openFeeds, settle } from './layout'
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
 const feed = (id: number, title: string, folder_id: number | null = null, source = 'feed'): Feed => ({
-  id, source, url: `https://${title.toLowerCase()}.test/feed`, title, custom_title: null, site_url: null,
+  id, source, url: `https://${title.toLowerCase()}.test/feed`, title, custom_title: null, site_url: null, icon: null,
   folder_id, unread: id, last_error: null, problem: null, fetch_interval_seconds: null,
   last_success_at: 1700000000, retry_after_until: null, gone_at: null,
 })

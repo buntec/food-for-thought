@@ -120,6 +120,15 @@ pub async fn serve(
         }
         Ok(())
     });
+    let icons = crate::icons::run(storage.clone(), http.clone());
+    let mut stop_icons = stopped.clone();
+    servers.spawn(async move {
+        tokio::select! {
+            _ = icons => (),
+            _ = stop_icons.changed() => (),
+        }
+        Ok(())
+    });
     let mut shutdown = stopped.clone();
     servers.spawn(async move {
         scheduler

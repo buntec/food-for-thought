@@ -37,6 +37,25 @@ async fn retention(Extension(db): Db, Json(request): Json<Retention>) -> Reply<P
         })
 }
 
+/// Publishers wrote these files. Raster icons were encoded again, but an SVG is
+/// still theirs. Opened on its own, it is a document that must stay inert.
+async fn icon(Extension(db): Db, Path(hash): Path<String>) -> Result<impl IntoResponse, Code> {
+    let (mime, data) = db.icon(hash).await?;
+    Ok((
+        [
+            ("content-type", mime.as_str()),
+            // The address names the content.
+            ("cache-control", "private, max-age=31536000, immutable"),
+            (
+                "content-security-policy",
+                "default-src 'none'; img-src data:; style-src 'unsafe-inline'; frame-ancestors 'none'; sandbox",
+            ),
+        ],
+        data,
+    )
+        .into_response())
+}
+
 async fn tags(Extension(db): Db) -> Reply<Vec<Tag>> {
     Ok(Json(db.tags().await?))
 }
@@ -76,6 +95,7 @@ pub(super) fn routes() -> Router {
         .route("/folders/{id}", put(rename).delete(delete_folder))
         .route("/folders/{id}/feeds", post(change_folder))
         .route("/folders/{id}/refresh", post(refresh_folder))
+        .route("/icons/{hash}", get(icon))
         .route("/retention", post(retention))
         .route("/tags", get(tags).patch(change_tags))
         .route("/entries", get(entries::list))
@@ -273,6 +293,8 @@ struct Feed {
     title: Option<String>,
     custom_title: Option<String>,
     site_url: Option<String>,
+    // The site's icon is at /api/icons/{icon}.
+    icon: Option<String>,
     folder_id: Option<i64>,
     unread: i64,
     last_error: Option<String>,
@@ -286,6 +308,7 @@ struct Feed {
 async fn feeds(Extension(db): Db) -> Reply<Vec<Feed>> {
     const SQL: &str = "SELECT f.source,f.id,f.url,f.title,f.custom_title,f.site_url,f.folder_id,
         f.last_error,f.fetch_interval_seconds,f.last_success_at,f.retry_after_until,f.gone_at,
+        (SELECT hash FROM feed_icons WHERE feed_id=f.id) AS icon,
         (SELECT count(*) FROM entry_state WHERE feed_id=f.id AND read_at IS NULL) AS unread
         FROM feeds f ORDER BY id";
     let rows = db
@@ -302,6 +325,7 @@ async fn feeds(Extension(db): Db) -> Reply<Vec<Feed>> {
                         title: r.get("title")?,
                         custom_title: r.get("custom_title")?,
                         site_url: r.get("site_url")?,
+                        icon: r.get("icon")?,
                         folder_id: r.get("folder_id")?,
                         unread: r.get("unread")?,
                         last_error,
