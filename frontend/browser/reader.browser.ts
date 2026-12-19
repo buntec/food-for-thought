@@ -16,6 +16,12 @@ test.beforeEach(async ({ page }) => {
       case '/api/feeds': json = [{ id: 1, title: 'Journal', folder_id: 2, unread }]; break
       case '/api/folders': json = [{ id: 2, name: 'Science', unread }]; break
       case '/api/entries': {
+        if (params.has('q')) {
+          const ids = params.get('date') === 'true' ? [140, 23] : [23, 140]
+          json = { entries: ids.map(id => ({ ...entries[150 - id], excerpt: ['A ', params.get('q'), ' story'] })),
+            snapshot: 150, next_before: null }
+          break
+        }
         const before = Number(params.get('before') ?? 151)
         if (before < 151) expect(params.get('snapshot')).toBe('150')
         const items = entries.filter(e => e.id < before && !(params.has('unread') && e.read)
@@ -322,4 +328,22 @@ test('reopening an article marked unread elsewhere marks it read again', async (
   expect(saved.postDataJSON()).toEqual({ ids: [150], read: true })
   await expect(page.getByText('Fresh copy')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Mark unread' })).toBeVisible()
+})
+
+test('search shortcut, literal highlight, sort and clear', async ({ page }) => {
+  const search = page.getByLabel('Search entries', { exact: true })
+  await expect(search).toBeVisible()
+  await page.keyboard.press('/')
+  await expect(search).toBeFocused()
+  await search.fill('Café "<b>"/')
+  await search.press('Enter')
+  await expect(page.locator('mark').first()).toHaveText('Café "<b>"/')
+  const first = page.locator('[data-index="0"]')
+  await expect(first).toContainText('Story 23')
+  await page.getByRole('button', { name: 'Sort by date' }).click()
+  await expect(first).toContainText('Story 140')
+  await page.reload()
+  await expect(search).toHaveValue('Café "<b>"/')
+  await page.getByRole('button', { name: 'Clear', exact: true }).click()
+  await expect(first).toContainText('Story 150')
 })

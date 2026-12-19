@@ -13,6 +13,7 @@ async function choose(page: Page) {
 
 const screens: Record<string, { hash?: string, library?: Parameters<typeof serve>[1], open?: (page: Page) => Promise<void> }> = {
   'the list': {},
+  'search results': { hash: 'library/all/best/Story' },
   'an article': { hash: 'library/unread/119', open: page => expect(page.getByText('The end')).toBeAttached() },
   'a missing article': { hash: 'library/unread/999', async open(page) {
     await page.route('**/entries/999', route => route.fulfill({ status: 404 }))

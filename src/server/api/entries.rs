@@ -6,10 +6,15 @@ use rusqlite::params_from_iter;
 #[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
 #[serde(deny_unknown_fields)]
 pub(super) struct EntryQuery {
+    q: Option<String>,
+    after: Option<i64>,
+    date: Option<bool>,
+    score: Option<f64>,
     unread: Option<bool>,
     starred: Option<bool>,
     feed_id: Option<i64>,
     folder_id: Option<i64>,
+    tag_id: Option<i64>,
     before: Option<i64>,
     snapshot: Option<i64>,
     limit: Option<u16>,
@@ -27,6 +32,9 @@ pub(super) struct Entry {
     fetched_at: i64,
     read: bool,
     starred: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    excerpt: Option<Vec<String>>,
 }
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -34,6 +42,9 @@ pub(super) struct EntryPage {
     entries: Vec<Entry>,
     snapshot: i64,
     next_before: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    next_score: Option<f64>,
 }
 
 // Only append static predicates. The partial indexes need literal NULL tests.
@@ -77,6 +88,10 @@ fn page_sql(q: &EntryQuery, snapshot: i64, limit: u16) -> (String, Vec<i64>) {
             " AND s.read_at IS NOT NULL"
         })
     }
+    if let Some(id) = q.tag_id {
+        sql.push_str(" AND s.entry_id IN (SELECT entry_id FROM entry_tags WHERE tag_id=?)");
+        args.push(id);
+    }
     scope(&mut sql, &mut args, q.feed_id, q.folder_id, q.starred);
     sql.push_str(
         " ORDER BY s.entry_id DESC LIMIT ?) page
@@ -86,9 +101,55 @@ fn page_sql(q: &EntryQuery, snapshot: i64, limit: u16) -> (String, Vec<i64>) {
     (sql, args)
 }
 
-pub(super) async fn list(Extension(db): Db, Query(q): Query<EntryQuery>) -> Reply<EntryPage> {
+fn search_page(
+    tx: &rusqlite::Connection,
+    q: EntryQuery,
+    query: String,
+    snapshot: i64,
+    limit: u16,
+) -> rusqlite::Result<EntryPage> {
+    let search = crate::search::Search {
+        after: q.after,
+        query,
+        date: q.date.unwrap_or_default(),
+        unread: q.unread,
+        starred: q.starred,
+        feed_id: q.feed_id,
+        folder_id: q.folder_id,
+        tag_id: q.tag_id,
+    };
+    let mut hits = search.page(tx, snapshot, q.score.zip(q.before), limit + 1)?;
+    let more = hits.len() > usize::from(limit);
+    hits.truncate(limit.into());
+    let last = hits.last().filter(|_| more);
+    let next_before = last.map(|h| h.id);
+    let next_score = last.map(|h| h.score);
+    let mut stmt = tx.prepare(
+        "SELECT e.id,e.feed_id,e.title,e.url,e.author,e.published_at,e.updated_at,e.fetched_at,
+                        s.read_at IS NOT NULL,s.starred_at IS NOT NULL
+                        FROM entries e JOIN entry_state s ON s.entry_id=e.id WHERE e.id=?",
+    )?;
+    let entries = hits
+        .into_iter()
+        .map(|hit| {
+            let mut row = stmt.query_row([hit.id], entry)?;
+            row.excerpt = Some(hit.excerpt);
+            Ok(row)
+        })
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(EntryPage {
+        entries,
+        snapshot,
+        next_before,
+        next_score,
+    })
+}
+
+pub(super) async fn list(Extension(db): Db, Query(mut q): Query<EntryQuery>) -> Reply<EntryPage> {
     let limit = q.limit.unwrap_or(50);
     if !(1..=200).contains(&limit)
+        || q.score.is_some_and(|s| !s.is_finite())
+        || q.score.is_some() != (q.q.is_some() && q.before.is_some())
         || q.snapshot.is_some_and(|s| s < 0)
         || q.before.is_some_and(|b| b <= 0)
     {
@@ -101,6 +162,9 @@ pub(super) async fn list(Extension(db): Db, Query(q): Query<EntryQuery>) -> Repl
                 r.get::<_, i64>(0)
             })?;
             let snapshot = q.snapshot.unwrap_or(latest).min(latest);
+            if let Some(query) = q.q.take() {
+                return search_page(&tx, q, query, snapshot, limit);
+            }
             let (sql, args) = page_sql(&q, snapshot, limit);
             let mut entries = tx
                 .prepare(&sql)?
@@ -116,6 +180,7 @@ pub(super) async fn list(Extension(db): Db, Query(q): Query<EntryQuery>) -> Repl
                 entries,
                 snapshot,
                 next_before,
+                next_score: None,
             })
         })
         .await?,
@@ -314,5 +379,6 @@ pub(super) fn entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
         fetched_at: r.get(7)?,
         read: r.get(8)?,
         starred: r.get(9)?,
+        excerpt: None,
     })
 }

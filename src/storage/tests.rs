@@ -478,3 +478,211 @@ async fn live_updates_upgrade_keeps_plugin_state_and_tracks_existing_feeds() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+#[ignore = "builds and searches a 300k entry library"]
+async fn search_benchmark() {
+    use std::time::Instant;
+    let dir = tempfile::tempdir().unwrap();
+    let old = Storage::initialize(dir.path(), &MIGRATIONS[..10]).unwrap();
+    old.write(|db| {
+        let tx = db.transaction()?;
+        tx.execute_batch("
+            WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<300)
+            INSERT INTO feeds(id,url,source,config) SELECT i,'https://feed/'||i,'feed','null' FROM n;
+            WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<300000)
+            INSERT INTO entry_identities(id,feed_id) SELECT i,1+i%300 FROM n;")?;
+        let mut insert = tx.prepare("INSERT INTO entries(id,feed_id,title,author,content,published_at)
+            VALUES(?1,1+?1%300,'Article '||?1,'Author '||(?1%300),?2,?1)")?;
+        // Sample log-uniform ranks for a few frequent words and a long tail.
+        let words: Vec<_> = (1..=30000).map(|i| format!("word{i} ")).collect();
+        let mut seed = 216_u64;
+        let mut body = String::new();
+        for id in 1..=300000 {
+            body.clear();
+            body.push_str("<h2>Railway</h2>");
+            if id % 100 == 1 {
+                body.push_str("<b>Alpine</b>");
+            }
+            for _ in 0..8 {
+                body.push_str("<p>");
+                for _ in 0..50 {
+                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    let sample = (seed >> 32) as f64 / 4294967296.0;
+                    let rank = 30000_f64.powf(sample) as usize - 1;
+                    if id % 10 == 0 {
+                        body.push(char::from_u32(0x4e00 + (rank % 20000) as u32).unwrap());
+                    } else {
+                        body.push_str(&words[rank]);
+                    }
+                }
+                body.push_str("</p>");
+            }
+            insert.execute(rusqlite::params![id,body])?;
+        }
+        drop(insert);
+        tx.execute_batch("INSERT INTO entry_state SELECT id,feed_id,NULL,NULL FROM entries")?;
+        tx.commit()
+    }).await.unwrap();
+    drop(old);
+    let size = || std::fs::metadata(dir.path().join(DATABASE)).unwrap().len();
+    eprintln!("before {}", size());
+    let start = Instant::now();
+    let db = Storage::open(dir.path()).await.unwrap();
+    eprintln!("upgrade {:?}", start.elapsed());
+    db.read(|conn| {
+        for (query, date) in [
+            ("alpine", false),
+            ("alpine", true),
+            ("railway", false),
+            ("railway", true),
+        ] {
+            let search = crate::search::Search {
+                query: query.into(),
+                date,
+                ..Default::default()
+            };
+            let start = Instant::now();
+            for _ in 0..5 {
+                assert_eq!(search.page(conn, 300000, None, 50)?.len(), 50);
+            }
+            eprintln!("{query} date={date} {:?}", start.elapsed() / 5);
+        }
+        Ok(())
+    })
+    .await
+    .unwrap();
+    drop(db);
+    eprintln!("after {}", size());
+}
+
+#[tokio::test]
+async fn search_backfill_edits_and_cascades() {
+    use crate::search::Search;
+    let dir = tempdir().unwrap();
+    let old = Storage::initialize(dir.path(), &MIGRATIONS[..10]).unwrap();
+    old.write(|db| db.execute_batch("INSERT INTO feeds(id,url,source,config) VALUES(1,'https://a','feed','null');
+    INSERT INTO entry_identities(id,feed_id) VALUES(1,1);
+    INSERT INTO entries(id,feed_id,title,author,content) VALUES(1,1,'Café','José','<p class=secret>我爱北京市 日本語の文章 ภาษาไทย &amp; co<em>ffee</em></p>
+    <dl><dt>Alpha</dt><dd>beta</dd></dl><details><summary>Spoiler</summary>inside</details>
+    <figure><figcaption>Caption</figcaption></figure>After<header>Head</header><main>Main</main><custom-tag>Extra</custom-tag><script>bad</script><style>bad</style><p hidden>bad</p>');
+    INSERT INTO entry_state VALUES(1,1,NULL,1);")).await.unwrap();
+    drop(old);
+    let db = Storage::open(dir.path()).await.unwrap();
+    db.write(|db| {
+        let find = |q: &str| {
+            Search {
+                query: q.into(),
+                ..Default::default()
+            }
+            .page(db, 1, None, 20)
+        };
+        for q in [
+            "cafe jose coffee",
+            "alpha beta spoiler inside caption after head main extra",
+            "北京",
+            "本語",
+            "ไทย",
+            "\"Café\" + *",
+            "coffee",
+        ] {
+            let hits = find(q)?;
+            assert_eq!(hits.len(), 1, "{q}");
+            assert!(hits[0].excerpt.len() >= 3);
+        }
+        for q in [
+            "bad",
+            "secret",
+            "amp",
+            "京北",
+            "\"",
+            "*",
+            "::",
+            "NEAR OR -^ (",
+            "\0",
+        ] {
+            assert!(find(q)?.is_empty(), "{q}");
+        }
+        db.execute_batch("UPDATE entries SET title='New',author=NULL,content=NULL")?;
+        assert!(find("coffee")?.is_empty());
+        assert_eq!(find("new")?.len(), 1);
+        db.execute_batch("DELETE FROM feeds")?;
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM entries_fts", [], |r| r
+                .get::<_, i64>(0))?,
+            0
+        );
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn search_cursor_survives_new_arrivals() {
+    use crate::search::Search;
+    let dir = tempdir().unwrap();
+    let db = Storage::open(dir.path()).await.unwrap();
+    db.write(|db| {
+        db.execute_batch(
+            "INSERT INTO feeds(id,url,source,config) VALUES(1,'https://a','feed','null');
+            INSERT INTO entry_identities(id,feed_id) VALUES(1,1),(2,1),(3,1);
+            INSERT INTO entries(id,feed_id,title) VALUES(1,1,'rust one'),(2,1,'rust two');
+            UPDATE entries SET published_at=id;
+            INSERT INTO entry_state SELECT id,feed_id,NULL,NULL FROM entries;",
+        )?;
+        let search = Search {
+            query: "rust".into(),
+            ..Default::default()
+        };
+        let first = search.page(db, 2, None, 1)?.pop().unwrap();
+        assert_eq!(first.id, 2);
+        // Even a nonmatching arrival changes the average document length.
+        db.execute_batch(
+            "INSERT INTO entries(id,feed_id,title)
+            VALUES(3,1,'a much longer article with more words');
+            INSERT INTO entry_state VALUES(3,1,NULL,NULL);",
+        )?;
+        let next = search.page(db, 2, Some((first.score, first.id)), 2)?;
+        assert_eq!(next.iter().map(|h| h.id).collect::<Vec<_>>(), [1]);
+
+        // Date pagination uses the saved timestamp directly.
+        let date = Search {
+            date: true,
+            ..search
+        };
+        let newest = date.page(db, 2, None, 1)?.pop().unwrap();
+        let older = date.page(db, 2, Some((newest.score, newest.id)), 1)?;
+        assert_eq!(older[0].id, 1);
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+#[tokio::test]
+async fn search_highlights_long_phrases() {
+    use crate::search::Search;
+    let dir = tempdir().unwrap();
+    let db = Storage::open(dir.path()).await.unwrap();
+    db.write(|db| {
+        db.execute_batch(
+            "INSERT INTO feeds(id,url,source,config) VALUES(1,'https://a','feed','null');
+            INSERT INTO entry_identities(id,feed_id) VALUES(1,1);",
+        )?;
+        let query = "東京".repeat(40);
+        db.execute(
+            "INSERT INTO entries(id,feed_id,content) VALUES(1,1,?)",
+            [&query],
+        )?;
+        db.execute_batch("INSERT INTO entry_state VALUES(1,1,NULL,NULL);")?;
+        let search = Search {
+            query,
+            ..Default::default()
+        };
+        let hit = search.page(db, 1, None, 1)?.pop().unwrap();
+        assert_eq!(hit.excerpt[1], search.query);
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
