@@ -18,6 +18,7 @@ impl Source for Fake {
                 assert_eq!(state.etag, Some((page - 1).to_string()));
             }
             Ok(FetchResult {
+                truncated: false,
                 entries: self.0.clone(),
                 details: Some(FeedDetails {
                     title: Some(format!("page {page}")),
@@ -696,4 +697,119 @@ async fn retention_protects_state_and_expires_search_and_tombstones() {
         .unwrap(),
         4
     );
+}
+
+#[tokio::test]
+async fn thousands_of_entries_can_share_a_link() {
+    for guid in ["", "same"] {
+        let (_dir, db, id) = setup().await;
+        let mut batch: Vec<_> = (0..1_500)
+            .map(|i| Entry {
+                title: Some(i.to_string()),
+                ..item(guid, "home")
+            })
+            .collect();
+        assert_eq!(fetch(&db, id, batch.clone()).await, 1_500);
+        db.set_entry_state(1_500, Some(true), Some(true))
+            .await
+            .unwrap();
+        let before = db.entries(id).await.unwrap();
+        // Alone, the oldest one must not take the place of the newest.
+        let oldest = batch[0].clone();
+        assert_eq!(fetch(&db, id, vec![oldest]).await, 0);
+        assert!(db.entries(id).await.unwrap() == before);
+        batch.reverse();
+        assert_eq!(fetch(&db, id, batch.clone()).await, 0);
+        assert!(db.entries(id).await.unwrap() == before);
+        // An edited one can't be told from the others, so it becomes a new one.
+        let edited = Entry {
+            content: Some("revised".into()),
+            ..batch[700].clone()
+        };
+        assert_eq!(fetch(&db, id, vec![edited.clone()]).await, 1);
+        assert_eq!(fetch(&db, id, vec![edited]).await, 0);
+        assert!(db.entries(id).await.unwrap()[..1_500] == before);
+    }
+    // IDs of their own still identify them after any change.
+    let (_dir, db, id) = setup().await;
+    let mut entries: Vec<_> = (0..1_500).map(|i| item(&i.to_string(), "same")).collect();
+    assert_eq!(fetch(&db, id, entries.clone()).await, 1_500);
+    entries[3].title = Some("Edited".into());
+    assert_eq!(fetch(&db, id, entries).await, 0);
+    let stored = db.entries(id).await.unwrap();
+    assert_eq!(stored[3].title.as_deref(), Some("Edited"));
+}
+
+#[tokio::test]
+async fn truncated_responses_do_not_age_what_they_leave_out() {
+    let (_dir, db, id) = setup().await;
+    let mut entries: Vec<_> = (0..MAX_ENTRIES + 10)
+        .map(|i| item(&i.to_string(), &format!("https://example.org/{i}")))
+        .collect();
+    let old = entries.pop().unwrap();
+    let details = || Some(FeedDetails::default());
+    let refresh = async |entries: Vec<Entry>| {
+        let result = FetchResult {
+            entries,
+            details: details(),
+            ..Default::default()
+        };
+        db.store_fetch(id, result).await.unwrap()
+    };
+    assert_eq!(refresh(vec![old.clone()]).await, 1);
+    db.write(|db| {
+        db.execute("DELETE FROM entries", [])?;
+        db.execute(
+            "UPDATE entry_identities SET last_seen_at=unixepoch()-31*86400",
+            [],
+        )
+    })
+    .await
+    .unwrap();
+    entries.push(old.clone());
+    assert_eq!(refresh(entries.clone()).await, MAX_ENTRIES);
+    for _ in 0..3 {
+        assert_eq!(refresh(entries.clone()).await, 0);
+    }
+    // An unchanged feed may prune what earlier responses aged.
+    db.store_fetch(id, FetchResult::default()).await.unwrap();
+    let short = entries[..10].to_vec();
+    let complete = [&short[..], std::slice::from_ref(&old)].concat();
+    // It was there all along, so it stays deleted.
+    assert_eq!(refresh(complete.clone()).await, 0);
+    // Also if it comes back beyond the limit, after really being gone.
+    for _ in 0..2 {
+        assert_eq!(refresh(short.clone()).await, 0);
+    }
+    db.write(|db| {
+        db.execute(
+            "UPDATE entry_identities SET last_seen_at=unixepoch()-31*86400
+             WHERE last_seen_at IS NOT NULL",
+            [],
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(refresh(entries).await, 0);
+    assert_eq!(refresh(complete).await, 0);
+}
+
+#[tokio::test]
+async fn one_response_adds_a_limited_number_of_entries() {
+    let (_dir, db, id) = setup().await;
+    let entries: Vec<_> = (0..MAX_ENTRIES + 10)
+        .map(|i| item(&i.to_string(), &format!("https://example.org/{i}")))
+        .collect();
+    assert_eq!(fetch(&db, id, entries).await, MAX_ENTRIES);
+    let first = db
+        .read(|db| {
+            db.query_row(
+                "SELECT count(*) FROM entries WHERE url LIKE '%/0'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+        })
+        .await
+        .unwrap();
+    assert_eq!(first, 1);
 }

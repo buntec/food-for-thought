@@ -476,6 +476,7 @@ fn limits_match() {
             let (first, last) = feeds::plugin::DATES.into_inner();
             format!("{first} to {last}")
         }),
+        ("Entries used", feeds::MAX_ENTRIES.to_string()),
         ("Page, decompressed", bytes(scrape::PAGE_LIMIT)),
         ("URL", bytes(host::URL_LIMIT)),
         ("Time for a page", time(http::TIMEOUT)),

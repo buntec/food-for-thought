@@ -2,6 +2,14 @@
 
 fft keeps feeds and articles in one SQLite database in its [data directory](configuration.md#config-file-and-directories).
 
+Feed addresses and plugin options can contain secrets, so only your user can read the database and its backups. fft creates
+the data directory with mode 700 and these files with mode 600, and restricts database files from older versions when it
+opens them. It leaves the mode of an existing directory alone. Copies that you make yourself, and OPML exports, need the same care.
+
+fft doesn't start if it can't restrict the database, or if `fft.sqlite3`, `fft.sqlite3-wal` or `fft.sqlite3-shm` is a link or
+another special file. To keep the library elsewhere, link or [configure](configuration.md#config-file-and-directories) the whole
+directory. Some file systems, such as Windows drives in WSL, ignore modes. There, protect the directory itself.
+
 ## Backups before upgrades
 
 Before upgrading an existing database, fft takes a consistent SQLite backup

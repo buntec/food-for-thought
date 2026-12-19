@@ -4,7 +4,7 @@ use fft_core::{
         Discovery, FeedConfig, FeedSource, PluginSource, Refresh, Scheduler, Skip, Source,
         Transform, discover,
     },
-    http::HttpClient,
+    network::NetworkConfig,
     plugins::Plugins,
     storage::{Storage, StorageError},
 };
@@ -147,7 +147,7 @@ pub enum FolderCommand {
 type Result<T> = std::result::Result<T, CliError>;
 
 // Publisher text must not emit terminal escape sequences or extra rows.
-fn plain(s: &str) -> String {
+pub(crate) fn plain(s: &str) -> String {
     s.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect()
@@ -186,7 +186,13 @@ fn feed_error(id: Option<i64>, error: StorageError) -> CliError {
 }
 
 impl Command {
-    pub async fn run(self, db: Storage, json: bool, plugins: Plugins) -> Result<()> {
+    pub async fn run(
+        self,
+        db: Storage,
+        json: bool,
+        plugins: Plugins,
+        network: &NetworkConfig,
+    ) -> Result<()> {
         let interactive = !json && io::stdin().is_terminal() && io::stderr().is_terminal();
         match self {
             Self::Transforms { id, set, .. } => {
@@ -436,7 +442,7 @@ impl Command {
                     )
                 })
             }
-            Self::Refresh { ids } => refresh(db, ids, json, plugins).await,
+            Self::Refresh { ids } => refresh(db, ids, json, plugins, network).await,
             Self::Add {
                 url,
                 select,
@@ -445,10 +451,10 @@ impl Command {
                 css,
             } => {
                 if css.item.is_some() {
-                    return add_css(db, url, *css, json, plugins).await;
+                    return add_css(db, url, *css, json, plugins, network).await;
                 }
                 let Some(name) = plugin else {
-                    return add(db, url, select, interactive, json, plugins).await;
+                    return add(db, url, select, interactive, json, plugins, network).await;
                 };
                 let config = FeedConfig {
                     url: parse_url(&url)?.into(),
@@ -459,7 +465,7 @@ impl Command {
                 if let Some(id) = db.subscription_id(config.clone()).await? {
                     return added(&db, id, false, json, &[]).await;
                 }
-                let source = PluginSource::new(plugins, HttpClient::new()?, db.clone());
+                let source = PluginSource::new(plugins, network.client()?, db.clone());
                 let result = source
                     .fetch(&config, &Default::default())
                     .await
@@ -617,6 +623,7 @@ async fn add_css(
     css: CssArgs,
     json: bool,
     plugins: Plugins,
+    network: &NetworkConfig,
 ) -> Result<()> {
     let config = FeedConfig::css(
         parse_url(&url)?,
@@ -631,7 +638,7 @@ async fn add_css(
     {
         return added(&db, id, false, json, &[]).await;
     }
-    let http = HttpClient::new()?;
+    let http = network.client()?;
     let (result, warnings) = FeedSource::new(http.clone())
         .fetch_css(&config, &Default::default())
         .await
@@ -712,9 +719,10 @@ async fn add(
     interactive: bool,
     json: bool,
     plugins: Plugins,
+    network: &NetworkConfig,
 ) -> Result<()> {
     let config = FeedConfig::builtin(parse_url(&url)?.into());
-    let http = HttpClient::new()?;
+    let http = network.client()?;
     let source = PluginSource::new(plugins, http.clone(), db.clone());
     let mut feeds = discover(&db, http, config).await?;
     if feeds.is_empty() {
@@ -850,7 +858,13 @@ impl Outcome {
     }
 }
 
-async fn refresh(db: Storage, mut ids: Vec<i64>, json: bool, plugins: Plugins) -> Result<()> {
+async fn refresh(
+    db: Storage,
+    mut ids: Vec<i64>,
+    json: bool,
+    plugins: Plugins,
+    network: &NetworkConfig,
+) -> Result<()> {
     let batch = ids.is_empty();
     if batch {
         ids = db.feed_ids().await?;
@@ -858,7 +872,7 @@ async fn refresh(db: Storage, mut ids: Vec<i64>, json: bool, plugins: Plugins) -
         ids.sort_unstable();
         ids.dedup();
     }
-    let http = HttpClient::new()?;
+    let http = network.client()?;
     let source = PluginSource::new(plugins, http.clone(), db.clone());
     let scheduler = Scheduler::new(db, FeedSource::new(http)).with_plugins(source);
     let mut queue = ids.into_iter();

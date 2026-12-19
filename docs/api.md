@@ -221,6 +221,7 @@ Library errors return ApiError. Choice.error and RefreshResult.error use the
 same object on failure and null on success. Branch on the stable code. Display
 message only as plain text. Its wording can change. For failed fetches, `problem` says what
 went wrong in a form to base advice on. Feed.problem does the same for last_error.
+`local_host` means that fft refused to connect to [a private network](configuration.md#feeds-on-your-own-network).
 Plugin failures other than rate limits are `other`. For rate_limited, a known
 Retry-After delay appears in retry_after_seconds, rounded up to whole seconds
 and capped at seven days like the scheduler.
@@ -243,6 +244,7 @@ The inner limit bounds article lookups to the requested page plus one.
 ## Live updates
 
 Open one same-origin `new EventSource("/api/events")` per visible reader.
+Other clients must send `Accept: text/event-stream`, or get status 406.
 With HTTP/1.1, browsers typically allow about six connections per origin across
 all tabs. Each stream holds one connection and enough tabs can stall API calls.
 Close the stream and cancel pending retries when a tab becomes hidden or the

@@ -88,6 +88,13 @@ pub struct PluginError {
     pub(crate) detail: String,
 }
 
+impl PluginError {
+    /// Where it happened. Unlike the rest of the message, this is never the plugin's own text.
+    pub(crate) fn line(&self) -> Option<u64> {
+        self.detail.split_once(':')?.0.parse().ok()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Plugins {
     directory: PathBuf,

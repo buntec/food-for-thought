@@ -5,7 +5,36 @@ fn clean(input: &str) -> String {
     sanitize(
         input,
         Some(&Url::parse("https://journal.test/posts/day/").unwrap()),
+        &|_| false,
     )
+}
+
+#[test]
+fn images_cannot_reach_the_local_network() {
+    let http = HttpClient::with_local_hosts(&["photos.lan".into()])
+        .unwrap()
+        .trusting_url("http://blog.home/feed");
+    let html = sanitize(
+        "<img src='http://192.168.1.1/reboot'><img srcset='//localhost:3000/api/events 2x'>\
+         <img data-src='http://[::1]/'><img src='http://router/'><img src='http://0x7f.1/'>\
+         <img src='/a.png'><img src='http://photos.lan/b.png'><img src='https://example.org/c.png'>",
+        Some(&Url::parse("http://blog.home/posts/").unwrap()),
+        &|host| http.refuses(host),
+    );
+    let page = Html::parse_fragment(&html);
+    let images = Selector::parse("img").unwrap();
+    let found: Vec<_> = page
+        .select(&images)
+        .map(|img| img.attr("src").unwrap())
+        .collect();
+    assert_eq!(
+        found,
+        [
+            "http://blog.home/a.png",
+            "http://photos.lan/b.png",
+            "https://example.org/c.png"
+        ]
+    );
 }
 
 #[test]

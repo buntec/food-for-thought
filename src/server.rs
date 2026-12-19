@@ -51,9 +51,9 @@ pub async fn serve(
     listeners: Vec<Listener>,
     storage: Storage,
     plugins: crate::plugins::Plugins,
+    http: crate::http::HttpClient,
     tailscale: TailscaleOptions,
 ) -> Result<(), ServerError> {
-    let http = crate::http::HttpClient::new()?;
     let (stop, stopped) = watch::channel(());
     let events = events::Events::new(128);
     let progress = events.clone();

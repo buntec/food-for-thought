@@ -107,13 +107,15 @@ fn run(cli: Cli) -> Result<(), CliError> {
         Command::PluginWorker { .. } | Command::TailscaleGuard { .. } => unreachable!(),
         Command::Plugin(command) => {
             let runtime = tokio::runtime::Runtime::new().map_err(CliError::Runtime)?;
-            return runtime.block_on(command.run(&paths, plugins()?, cli.json));
+            return runtime.block_on(command.run(&paths, plugins()?, &config.network, cli.json));
         }
         Command::Feeds(command) => {
             let runtime = tokio::runtime::Runtime::new().map_err(CliError::Runtime)?;
             return runtime.block_on(async {
                 let storage = fft_core::storage::Storage::open(&paths.data_dir).await?;
-                command.run(storage, cli.json, plugins()?).await
+                command
+                    .run(storage, cli.json, plugins()?, &config.network)
+                    .await
             });
         }
         Command::Serve { port, tailscale } => {
@@ -137,7 +139,8 @@ fn run(cli: Cli) -> Result<(), CliError> {
             let runtime = tokio::runtime::Runtime::new().map_err(CliError::Runtime)?;
             return runtime.block_on(async {
                 let storage = fft_core::storage::Storage::open(&paths.data_dir).await?;
-                fft_core::server::serve(listeners, storage, plugins()?, tailscale).await?;
+                let http = config.network.client()?;
+                fft_core::server::serve(listeners, storage, plugins()?, http, tailscale).await?;
                 Ok(())
             });
         }
@@ -162,6 +165,10 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 if !config.tailscale.allow.is_empty() {
                     settings["tailscale"] = serde_json::json!({"allow": config.tailscale.allow});
                 }
+                if !config.network.local_hosts.is_empty() {
+                    settings["network"] =
+                        serde_json::json!({"local_hosts": config.network.local_hosts});
+                }
                 writeln!(out, "{settings}")?;
                 return Ok(());
             }
@@ -180,10 +187,28 @@ fn run(cli: Cli) -> Result<(), CliError> {
                     config.tailscale.allow.join(", ")
                 )?;
             }
+            if !config.network.local_hosts.is_empty() {
+                writeln!(
+                    out,
+                    "Local hosts that feeds may use: {}",
+                    config.network.local_hosts.join(", ")
+                )?;
+            }
             writeln!(out, "Log level: {}", config.log_level)?;
         }
     }
     Ok(())
+}
+
+/// Errors can repeat what a site or plugin sent. It must not control the terminal.
+fn printable(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\n' | '\t' => c,
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect()
 }
 
 fn main() -> ExitCode {
@@ -213,6 +238,7 @@ fn main() -> ExitCode {
                 }
                 let _ = writeln!(io::stderr().lock(), "{diagnostic}");
             } else {
+                let error = printable(&error.to_string());
                 let _ = writeln!(io::stderr().lock(), "fft: {error}");
             }
             match error {
@@ -221,5 +247,17 @@ fn main() -> ExitCode {
                 _ => ExitCode::FAILURE,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn errors_cannot_control_the_terminal() {
+        let error = "feed\x1b]0;title\x07 failed\r\u{9b}2J\n\tsee docs ☃";
+        assert_eq!(
+            super::printable(error),
+            "feed ]0;title  failed  2J\n\tsee docs ☃"
+        );
     }
 }

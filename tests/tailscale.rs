@@ -485,6 +485,7 @@ async fn can_be_switched_while_the_server_runs() {
     let mut events = server
         .client
         .get(format!("{target}/api/events"))
+        .header(header::ACCEPT, "text/event-stream")
         .header(header::HOST, NAME)
         .header("Tailscale-User-Login", OWNER)
         .send()

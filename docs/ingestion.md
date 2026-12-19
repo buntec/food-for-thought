@@ -27,9 +27,48 @@ Direct `Source::fetch` does not take the lock. Reserve direct calls for discover
 
 The default success interval is one hour. Use `with_interval(NonZeroU32)` for a different default in seconds across callers. `set_interval(id, Option<NonZeroU32>)` persists an override or clears it and recomputes healthy deadlines from the last success. Errors use exponential backoff with uniform jitter in the upper half of a window starting at two minutes and capped at a day. Retry-After is a minimum even beyond that cap, rounded conservatively for integer timestamps and limited to seven days to avoid indefinite lockouts. Success or an error without a valid Retry-After clears retry_after_until. HTTP 410 sets gone_at, retains the subscription and entries and clears next_fetch_at to NULL. Only explicit refresh can probe a gone feed. Failure keeps it gone. Success including 304 revives it, resets errors and schedules the next fetch.
 
+## The local network (task 222)
+
+A site must not be able to send fft to a service that trusts this machine or its network. `HttpClient` refuses every
+address that isn't public, at every hop, unless the host is trusted. `src/network.rs` has the rules, and the
+[configuration guide](configuration.md#feeds-on-your-own-network) explains them to users.
+
+- Hosts in `[network] local_hosts` are always trusted. Build clients with `NetworkConfig::client`, not `HttpClient::new`.
+- `trusting` and `trusting_url` add hosts that the **user** chose, and only count if the name is local by its spelling. The
+  owner of any other name could point it at a local address later. Pass the subscription URL or a plugin's declared hosts.
+  Never pass anything from a response, such as a site URL, link, icon or redirect.
+- Names are checked when connecting, in the DNS resolver of the client. A check before that could get another answer.
+- A refused feed fails with `HttpError::LocalHost`, which clients see as the problem `local_host`. Discovery leaves out links that
+  lead to refused hosts, or one click would subscribe to them. Icons skip them.
+
+## Limits on hostile feeds (task 222)
+
+Anything that multiplies or takes the square of its input needs a limit. Besides the 8 MiB for a response:
+
+| What | Limit |
+| --- | --- |
+| Entries used from one response, in its order | 5000, cut before feed-rs parses them |
+| Fields of a JSON Feed | Only those that fft uses. The rest is skipped, as parsed values take up to a hundred times their size |
+| Title, before parsing its HTML | 16 KiB |
+| Feed authors repeated for entries, as one text | 1 KiB |
+| Authors of a JSON Feed item | 64 |
+| URL of a feed, entry or candidate, also after resolving it or taken from a GUID | 8 KiB |
+| Entry links of one feed | 16 MiB in total, or the feed is rejected |
+| Copies of `xml:base` while parsing a feed | 128 MiB in total, or the feed is rejected |
+| Nodes of a web page | 500,000 |
+| Attributes of a web page, with the copies that HTML repairs make | 64 MiB, counting 64 bytes for each and its text |
+| Stored entries compared for one shared ID or link | 500. With more, only an unchanged title, date and content identify an entry |
+| Folder path in OPML | 1 KiB. Feeds in deeper folders go to the last one that fits |
+
+In a feed without IDs where more than 500 entries share one link, an edited article counts as a new one. Comparing with only
+some of them could overwrite another article and pass on its star.
+
+`FetchResult.truncated` says that a source left out entries. Set it in every source that applies the limit. Such a response
+says nothing about the entries it leaves out, so it never counts as a miss for [retention](#state-and-retention).
+
 ## Built-in feeds (task 194)
 
-Create one `fft_core::http::HttpClient::new()?` per process and pass a clone to `fft_core::feeds::FeedSource::new(http.clone())`. Clones share connections and four in-flight GETs per host, including across redirects. Each fetch has a 30-second network budget shared across redirect hops, a 10-second connect timeout, at most ten redirects and an 8 MiB limit on the decompressed response. Waiting for a host permit at any hop does not consume the budget. Use HTTP(S) URLs without embedded credentials.
+Create one `HttpClient` per process and pass a clone to `fft_core::feeds::FeedSource::new(http.clone())`. Clones share connections and four in-flight GETs per host, including across redirects. Each fetch has a 30-second network budget shared across redirect hops, a 10-second connect timeout, at most ten redirects and an 8 MiB limit on the decompressed response. Waiting for a host permit at any hop does not consume the budget. Use HTTP(S) URLs without embedded credentials.
 
 The built-in source tries feed parsing regardless of MIME type. Discovery reuses the first successful response and resolves links against the final response URL, respecting the HTML base element. The public Source interface still returns `NotFeed` for unrecognized documents. Malformed JSON and recognized XML feed roots stop discovery so a broken feed cannot silently subscribe to an unrelated root feed. Generic XML and JSON MIME types on links with unrelated relations such as API metadata are insufficient to advertise a feed. The plugin host checks declared hosts at **every hop** before sending. Built-in and plugin requests share rate-limit parsing. On a failed hook, `FetchError::Plugin` carries `PluginError.rate_limit`. It preserves the longest Retry-After seen during that invocation, even if the plugin caught the HTTP error. A successful hook remains successful.
 
@@ -63,7 +102,9 @@ selectors (1024 bytes each) and the Luau date parser. After BOM and HTTP charset
 check the first 1024 bytes for meta charset and http-equiv Content-Type.
 CSS parsing checks for excessive nesting every 512 bytes (256 active parser
 handles including open elements and formatting). Parsing and extraction share
-a five-second cooperative deadline checked between chunks and items.
+a five-second cooperative deadline checked between chunks and items. HTML repairs
+copy open formatting elements with their attributes, so chunks get smaller while
+those hold much text (`fragment::Usage`, shared with the article sanitizer).
 
 Use link text when no title selector was supplied. Try the datetime attribute,
 then element text if missing, blank or invalid. Serialize content after selection,
@@ -165,8 +206,8 @@ Keep `entry_identities` and `entry_keys`. An identity with no payload is a tombs
 
 Prune a tombstone only after **both** 30 days since deletion or its latest
 match and two consecutive misses on nonempty successful responses with
-details. Each match resets both conditions. Empty responses, errors and
-304s never count as misses. Migration 014 gives existing tombstones a fresh
+details. Each match resets both conditions. Empty responses, errors, 304s and
+responses with more entries than fft uses never count as misses. Migration 014 gives existing tombstones a fresh
 30 days. Each successful fetch may prune up to 64 eligible identities and
 their keys under the feed lock. A source that republishes a removed item
 after pruning may deliver it as a new arrival.
@@ -285,7 +326,8 @@ Migration 010 compares existing payloads directly on first observation.
 
 If a hook fails or returns invalid data, discard the chain's edits and tags for
 that item and store the publisher version. Other items continue. The feed keeps
-the first diagnostic in last_error until the next successful refresh and honors
+the first diagnostic in last_error until the next successful refresh (the server log
+only gets the feed, plugin, entry and line, as the text can hold secrets) and honors
 the longest failed hook Retry-After. The source fetch still succeeds.
 
 After a failed invocation reports a rate limit, fft skips that plugin by name

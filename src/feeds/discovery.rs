@@ -1,15 +1,19 @@
 use super::builtin::Document;
 use super::{Feed, FeedConfig, FeedSource, FetchError, FetchResult, TemporaryError};
 use crate::{
-    http::HttpClient,
+    http::{HttpClient, HttpError, MAX_URL},
+    scrape,
     storage::{Storage, StorageError},
 };
 use quick_xml::{Reader, events::Event};
 use reqwest::{StatusCode, Url};
 use rusqlite::OptionalExtension;
-use scraper::{Html, Selector};
-use std::ops::ControlFlow::{self, Break, Continue};
-use tokio::task::JoinSet;
+use scraper::Selector;
+use std::{
+    ops::ControlFlow::{self, Break, Continue},
+    time::{Duration, Instant},
+};
+use tokio::task::{JoinSet, spawn_blocking};
 
 const PATHS: &[&str] = &[
     "/feed",
@@ -25,15 +29,19 @@ const PATHS: &[&str] = &[
 ];
 
 fn links(page: &Url, body: &str) -> Vec<Url> {
-    let html = Html::parse_document(body);
-    let base = html
-        .select(&Selector::parse("base[href]").unwrap())
-        .next()
-        .and_then(|el| page.join(el.attr("href")?).ok())
-        .unwrap_or_else(|| page.clone());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    // What was read before reaching a limit is enough, as feeds are declared early.
+    let (html, _) = scrape::Document::parse_partial(body, page.clone(), deadline);
     let mut urls = Vec::new();
+    // Each relative link repeats the base.
+    if html.base().as_str().len() > MAX_URL {
+        return urls;
+    }
     for el in html.select(&Selector::parse("link[href],a[href]").unwrap()) {
-        let Ok(mut url) = base.join(el.attr("href").unwrap()) else {
+        if Instant::now() >= deadline {
+            break;
+        }
+        let Ok(mut url) = html.base().join(el.attr("href").unwrap()) else {
             continue;
         };
         url.set_fragment(None);
@@ -81,6 +89,8 @@ fn links(page: &Url, body: &str) -> Vec<Url> {
             && url.username().is_empty()
             && url.password().is_none()
             && matches!(url.scheme(), "http" | "https")
+            // It would fail later, in the place of one that works.
+            && url.as_str().len() <= MAX_URL
         {
             urls.push(url);
             if urls.len() == 16 {
@@ -195,7 +205,12 @@ async fn verified(
                 Err(
                     FetchError::NotFeed
                     | FetchError::Gone(_)
-                    | FetchError::Temporary(TemporaryError::Status(StatusCode::NOT_FOUND)),
+                    | FetchError::Temporary(
+                        TemporaryError::Status(StatusCode::NOT_FOUND)
+                        // Often left over from building the site, or else malicious.
+                        // Offering it would let one click lead fft there.
+                        | TemporaryError::Transport(HttpError::LocalHost(_)),
+                    ),
                 ) => continue,
                 Err(_) if guessed => continue,
                 _ => results.push((index, Candidate { config, result })),
@@ -283,6 +298,8 @@ async fn search(
     config: FeedConfig,
     replacing: Option<&(i64, String)>,
 ) -> Result<Vec<Candidate>, DiscoveryError> {
+    // The page must not lead to other hosts on the local network.
+    let http = http.trusting_url(&config.url);
     let page = match probe(db, &http, &config.url, false, replacing).await? {
         Break(found) => {
             return Ok(vec![Candidate {
@@ -292,16 +309,20 @@ async fn search(
         }
         Continue(page) => page,
     };
-    let body = super::builtin::decode(&page);
-    if feed_document(&body) {
-        return Err(FetchError::NotFeed.into());
-    }
-    let advertised = links(&page.url, &body);
+    let url = page.url.clone();
+    let advertised = spawn_blocking(move || {
+        let body = super::builtin::decode(&page);
+        (!feed_document(&body)).then(|| links(&page.url, &body))
+    })
+    .await
+    .map_err(TemporaryError::from)
+    .map_err(FetchError::from)?
+    .ok_or(FetchError::NotFeed)?;
     let found = verified(db, &http, &advertised, false, replacing).await?;
     if !found.is_empty() {
         return Ok(found);
     }
-    let mut directory = page.url.clone();
+    let mut directory = url.clone();
     if !directory.path().ends_with('/') {
         let last = directory.path().rsplit('/').next().unwrap();
         if last.contains('.') {
@@ -310,12 +331,12 @@ async fn search(
             directory.path_segments_mut().expect("HTTP URL").push("");
         }
     }
-    let root = page.url.join("/").expect("HTTP URL");
+    let root = url.join("/").expect("HTTP URL");
     for base in [&directory, &root] {
         let guesses: Vec<_> = PATHS
             .iter()
             .filter_map(|path| base.join(&path[1..]).ok())
-            .filter(|url| url != &page.url && !advertised.contains(url))
+            .filter(|guess| *guess != url && !advertised.contains(guess))
             .collect();
         let found = verified(db, &http, &guesses, true, replacing).await?;
         if !found.is_empty() || base.path() == "/" {
@@ -323,4 +344,24 @@ async fn search(
         }
     }
     Ok(Vec::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_base_addresses_cannot_multiply() {
+        let page = Url::parse("https://example.org/blog/").unwrap();
+        let link = "<link rel=alternate type='application/rss+xml' href='feed.xml'>";
+        let with_base = |path: &str| format!("<base href='/{path}/'>{link}");
+        let found = links(&page, &with_base("news"));
+        assert_eq!(found[0].as_str(), "https://example.org/news/feed.xml");
+        assert!(links(&page, &with_base(&"a".repeat(MAX_URL))).is_empty());
+        // Links that are too long by themselves don't take the place of others.
+        let long = format!("<a href='/{}.rss'>RSS</a>", "a".repeat(MAX_URL));
+        let found = links(&page, &(long.repeat(20) + link));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].as_str(), "https://example.org/blog/feed.xml");
+    }
 }

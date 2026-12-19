@@ -30,6 +30,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/013_retention.sql"),
     include_str!("../../migrations/014_retention_safety.sql"),
     include_str!("../../migrations/015_icons.sql"),
+    include_str!("../../migrations/016_shared_keys.sql"),
 ];
 const TEMP_PREFIX: &str = ".fft-backup-";
 const KEEP_BACKUPS: usize = 3;
@@ -96,7 +97,7 @@ impl Storage {
     }
 
     fn initialize(dir: &Path, migrations: &[&str]) -> Result<Self> {
-        fs::create_dir_all(dir)?;
+        create_private_dir(dir)?;
         // Serialize even the switch to WAL, which can race before BEGIN IMMEDIATE.
         let lock = File::options()
             .read(true)
@@ -106,6 +107,7 @@ impl Storage {
             .open(dir.join("fft.lock"))?;
         lock.lock()?;
         let path = dir.join(DATABASE);
+        restrict_database(&path)?;
         let mut writer = Connection::open(&path)?;
         writer.set_transaction_behavior(TransactionBehavior::Immediate);
         configure(&writer, false)?;
@@ -210,6 +212,80 @@ async fn run<T: Send + 'static>(
         Ok(result?)
     })
     .await?
+}
+
+/// Private feeds have secrets in their addresses, so other users of the machine get no
+/// access. Directories that exist keep their permissions, as the user may have set them.
+pub(crate) fn create_private_dir(dir: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
+}
+
+/// Give only the owner access, or fail. SQLite would apply the umask, and gives its
+/// other files the mode of the database.
+#[cfg(unix)]
+fn restrict_database(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let created = File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path);
+    if let Err(error) = created
+        && error.kind() != io::ErrorKind::AlreadyExists
+    {
+        return Err(error);
+    }
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        let file = Path::new(&file);
+        // Another process can remove the last two at any time.
+        let result = restrict(file).or_else(|error| match error.kind() {
+            io::ErrorKind::NotFound => Ok(()),
+            _ => Err(error),
+        });
+        result.map_err(|error| {
+            let hint = "Other users could read your library. Make sure that it's a regular file \
+                        that you own";
+            let message = format!(
+                "cannot restrict access to {}: {error}. {hint}",
+                file.display()
+            );
+            io::Error::new(error.kind(), message)
+        })?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn restrict(file: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let check = |found: &fs::Metadata| {
+        if !found.is_file() {
+            return Err(io::Error::other("not a regular file"));
+        }
+        Ok(found.permissions().mode())
+    };
+    // Closing a database file drops all locks that this process has on it. So only
+    // open those that older versions left readable.
+    if check(&fs::symlink_metadata(file)?)? & 0o077 == 0 {
+        return Ok(());
+    }
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(file)?;
+    let mode = check(&file.metadata()?)?;
+    file.set_permissions(fs::Permissions::from_mode(mode & 0o700))
+}
+
+#[cfg(not(unix))]
+fn restrict_database(_: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -332,7 +408,7 @@ fn remove_backup(path: &Path) {
 
 fn backup(reader: &Connection, dir: &Path) -> Result<Snapshot> {
     let dir = dir.join("backups");
-    fs::create_dir_all(&dir)?;
+    create_private_dir(&dir)?;
     let mut previous = Vec::new();
     for entry in fs::read_dir(&dir)? {
         let entry = entry?;

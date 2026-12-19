@@ -733,6 +733,7 @@ dependencies = [
  "getrandom 0.4.4",
  "html5ever",
  "httpdate",
+ "hyper-util",
  "image",
  "libc",
  "mime",

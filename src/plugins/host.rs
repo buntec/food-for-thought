@@ -92,6 +92,7 @@ impl Host {
         let scoped = cached.as_ref().map(|c| (&c.url, c.validators.clone()));
         let response = match self
             .http
+            .trusting(hosts.iter().map(String::as_str))
             .get_until(&request, scoped, |url, _| {
                 let host = url.host_str().unwrap_or_default();
                 std::future::ready((!declares(&hosts, url)).then(|| undeclared_host(host)))

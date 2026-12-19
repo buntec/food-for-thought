@@ -1,8 +1,8 @@
-use crate::CliError;
+use crate::{CliError, commands::plain};
 use fft_core::{
     Paths,
     feeds::{Entry, FeedConfig, FeedDetails, FetchState, PluginSource, Source, preview},
-    http::HttpClient,
+    network::NetworkConfig,
     plugins::{Manifest, Plugins, Trial, valid_name},
     storage::StorageError,
 };
@@ -100,7 +100,13 @@ fn write_types(dir: &Path) -> Result<PathBuf> {
 }
 
 impl Command {
-    pub async fn run(self, paths: &Paths, plugins: Plugins, json: bool) -> Result<()> {
+    pub async fn run(
+        self,
+        paths: &Paths,
+        plugins: Plugins,
+        network: &NetworkConfig,
+        json: bool,
+    ) -> Result<()> {
         let dir = paths.config_dir.join("plugins");
         match self {
             Self::New { name, transform } => {
@@ -143,7 +149,7 @@ impl Command {
                 Ok(())
             }
             Self::List => list(paths, plugins, &dir, json).await,
-            Self::Test(test) => test.run(paths, plugins, json).await,
+            Self::Test(test) => test.run(paths, plugins, network, json).await,
         }
     }
 }
@@ -284,7 +290,13 @@ fn print_list(rows: Vec<Listing>, dir: &Path, json: bool) -> Result<()> {
 }
 
 impl Test {
-    async fn run(self, paths: &Paths, plugins: Plugins, json: bool) -> Result<()> {
+    async fn run(
+        self,
+        paths: &Paths,
+        plugins: Plugins,
+        network: &NetworkConfig,
+        json: bool,
+    ) -> Result<()> {
         let (plugins, m) = plugins
             .for_file(&self.file)
             .await
@@ -345,9 +357,10 @@ impl Test {
             state.offline(&path).map_err(|e| file_error(&path, e))?;
         }
         let state = Arc::new(Mutex::new(state));
-        let source = PluginSource::trial(plugins, HttpClient::new()?, state.clone());
+        let source = PluginSource::trial(plugins, network.client()?, state.clone());
         let mut results = vec![];
         let mut dropped = 0;
+        let mut truncated = false;
         let mut details = None;
         let mut failure = None;
         if transform {
@@ -378,13 +391,14 @@ impl Test {
             match source.fetch(&config, &FetchState::default()).await {
                 Ok(result) => {
                     details = result.details;
+                    truncated = result.truncated;
                     results = result.entries.into_iter().map(|e| json!(e)).collect();
                 }
                 Err(e) => failure = Some(e.to_string()),
             }
         }
         let mut state = state.lock().unwrap();
-        let output = print_test(json, &state.logs, details, results, dropped);
+        let output = print_test(json, &state.logs, details, results, dropped, truncated);
         if let Some((line, error)) = &state.failure {
             return Err(CliError::Message(format!(
                 "{}:{line}: {error}",
@@ -405,21 +419,26 @@ fn print_test(
     details: Option<FeedDetails>,
     results: Vec<Value>,
     dropped: usize,
+    truncated: bool,
 ) -> Result<()> {
     let mut out = io::stdout().lock();
     if json {
-        let report = json!({"details":details,"entries":results,"dropped":dropped,"logs":logs});
+        let report = json!({"details":details,"entries":results,"dropped":dropped,
+            "truncated":truncated,"logs":logs});
         writeln!(out, "{report}")?;
     } else {
         for log in logs {
             writeln!(out, "Log: {}", log.escape_debug())?;
         }
         if let Some(details) = details {
-            writeln!(out, "Feed: {}", json!(details))?;
+            writeln!(out, "Feed: {}", plain(&json!(details).to_string()))?;
         }
         writeln!(out, "Entries: {} ({} dropped)", results.len(), dropped)?;
+        if truncated {
+            writeln!(out, "fft uses only the first {} entries", results.len())?;
+        }
         for (index, entry) in results.iter().enumerate() {
-            writeln!(out, "  {}. {entry}", index + 1)?;
+            writeln!(out, "  {}. {}", index + 1, plain(&entry.to_string()))?;
         }
     }
     Ok(())

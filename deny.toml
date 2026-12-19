@@ -1,0 +1,16 @@
+# Known problems in Rust dependencies. `just audit` and CI check them with cargo-deny.
+
+[advisories]
+# Explain each entry, with what has to happen before it can go.
+ignore = [
+    # chrono is unmaintained, without a known vulnerability. feed-rs needs it, so
+    # replacing it in src/scrape.rs wouldn't remove it. Drop both once feed-rs does.
+    "RUSTSEC-2026-0543",
+]
+yanked = "deny"
+# Others can only be replaced by the crates that use them.
+unmaintained = "workspace"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

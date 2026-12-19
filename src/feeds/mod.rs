@@ -31,6 +31,10 @@ use rusqlite::{Row, params};
 use serde_json::Value;
 use std::pin::Pin;
 
+/// How many entries of one response to use, in the publisher's order, which usually
+/// starts with the newest. Storing them keeps everything else waiting.
+pub(crate) const MAX_ENTRIES: usize = 5_000;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct FeedConfig {
     pub url: String,
@@ -91,6 +95,8 @@ pub struct FetchResult {
     pub permanent_url: Option<String>,
     /// Complete replacement, including any validators to retain.
     pub state: FetchState,
+    /// The source had more entries than fft uses. Absence from it means nothing.
+    pub truncated: bool,
 }
 
 pub type FetchFuture<'a, E> = Pin<Box<dyn Future<Output = Result<FetchResult, E>> + Send + 'a>>;
@@ -332,7 +338,7 @@ fn store_success(
                 details.title,
                 details.site_url,
                 Value::from(details.icon_urls.clone()).to_string(),
-                !result.entries.is_empty(),
+                !result.entries.is_empty() && !result.truncated,
                 id
             ],
         )?;
@@ -341,6 +347,9 @@ fn store_success(
     let added = identity::store(tx, id, &result.entries, batch.plan)?;
     // Keep this under the refresh lock so a prune cannot invalidate an
     // in-flight transform plan. A 304 can drain a backlog but never ages it.
+    if result.truncated {
+        return Ok(added);
+    }
     tx.execute(
         "DELETE FROM entry_identities WHERE id IN (
             SELECT id FROM entry_identities WHERE feed_id=?1

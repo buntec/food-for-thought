@@ -127,7 +127,8 @@ The options of the subscription or transform, plus the subscription URL in `ctx.
 ### `ctx.http.get(url: string): Page`
 
 Fetches an HTTP(S) URL without credentials, using GET. The host must be in `hosts`, and so must every host it redirects to. Anything but a
-successful response raises an error such as `HTTP 404 Not Found`. There are no other methods, request headers,
+successful response raises an error such as `HTTP 404 Not Found`. A declared host that leads to a private network despite a
+public name must also be in [`local_hosts`](configuration.md#feeds-on-your-own-network). There are no other methods, request headers,
 cookies or credentials.
 
 fft remembers recent pages and asks the server whether they changed, so repeated fetches are cheap for sites that
@@ -145,7 +146,8 @@ at once and stays even if the run fails later. It starts empty in `fft plugin te
 
 ### `ctx.log(message: string): nil`
 
-Returns nil. Writes to the log of `fft serve`. `fft plugin test` prints it.
+Returns nil. Writes to the log of `fft serve`. `fft plugin test` prints it. Don't log secrets, such as tokens from
+options. fft keeps them out of its own messages, but writes yours as they are.
 
 ### `ctx.date(text: string): number`
 
@@ -255,6 +257,7 @@ Running out of time, calls or total memory ends the run, even inside `pcall`.
 | Host name | 253 bytes |
 | Part of a host name between dots | 63 bytes |
 | Dates, as Unix seconds, inclusive | -210866760000 to 253402300799 |
+| Entries used from one fetch, in order | 5000 |
 | Page, decompressed | 8 MiB |
 | URL | 8 KiB |
 | Time for a page, with redirects | 30 s |

@@ -471,3 +471,258 @@ async fn preserves_distinct_large_numeric_json_ids() {
         Some("18446744073709551617")
     );
 }
+
+fn with_item(item: &str) -> String {
+    format!("<rss version='2.0'><channel><title>x</title>{item}</channel></rss>")
+}
+
+#[tokio::test]
+async fn hostile_titles_are_cut_before_parsing() {
+    // Repairing this nesting takes the square of its length, minutes at this size.
+    let mut title = String::from("&lt;p&gt;Start");
+    for i in 0..50_000 {
+        title.push_str(&format!("&lt;b a={i}&gt;"));
+    }
+    title.push_str(&"&lt;p&gt;x".repeat(50_000));
+    let feed = with_item(&format!(
+        "<item><guid>1</guid><title>{title}</title></item>"
+    ));
+    let started = std::time::Instant::now();
+    let result = fetch_bytes(feed).await;
+    assert!(started.elapsed() < Duration::from_secs(20));
+    let title = result.entries[0].title.as_deref().unwrap();
+    assert!(title.starts_with("Start") && title.len() <= 16 * 1024);
+
+    let plain = with_item(&format!(
+        "<item><title>{}</title></item>",
+        "é".repeat(50_000)
+    ));
+    let result = fetch_bytes(plain).await;
+    assert_eq!(result.entries[0].title.as_ref().unwrap().len(), 16 * 1024);
+}
+
+#[tokio::test]
+async fn long_base_addresses_cannot_multiply() {
+    let items = "<item><link>b</link></item>".repeat(20_000);
+    let error = async |feed: String| {
+        let url = server(Router::new().route("/", get(|| async { feed }))).await;
+        source()
+            .fetch(&config(url), &FetchState::default())
+            .await
+            .unwrap_err()
+    };
+    let long = format!("http://example.org/{}/", "a".repeat(100_000));
+    let feed = |base: &str, items: &str| {
+        format!(
+            "<rss version='2.0'><channel xml:base='{base}'><title>x</title>{items}</channel></rss>"
+        )
+    };
+    assert!(matches!(
+        error(feed(&long, &items)).await,
+        FetchError::NotFeed
+    ));
+    // Broken attributes before it don't hide it.
+    let hidden = feed(&long, &items).replace("xml:base", "a='' a='' b xml:base");
+    assert!(matches!(error(hidden).await, FetchError::NotFeed));
+    // Nested relative ones add up too.
+    let mut nested = String::new();
+    for _ in 0..200 {
+        nested.push_str(&format!("<a xml:base='{}/'>", "a".repeat(10_000)));
+    }
+    nested.push_str(&"</a>".repeat(200));
+    assert!(matches!(
+        error(feed("http://example.org/", &nested)).await,
+        FetchError::NotFeed
+    ));
+    let usual = fetch_bytes(feed(
+        "http://example.org/blog/",
+        "<item><link>b</link></item>",
+    ))
+    .await;
+    assert_eq!(
+        usual.entries[0].url.as_deref(),
+        Some("http://example.org/blog/b")
+    );
+}
+
+#[tokio::test]
+async fn feed_authors_are_not_copied_at_full_length() {
+    let entry = "<entry><id>1</id><title>a</title></entry>";
+    let many: String = (0..1_000)
+        .map(|i| format!("<author><name>Someone called {i}</name></author>"))
+        .collect();
+    let long = format!(
+        "<author><name>Someone {}</name></author>",
+        "é".repeat(5_000)
+    );
+    for authors in [many, long] {
+        let feed = format!(
+            "<feed xmlns='http://www.w3.org/2005/Atom'><title>x</title>{authors}{entry}</feed>"
+        );
+        let result = fetch_bytes(feed).await;
+        let author = result.entries[0].author.as_ref().unwrap();
+        assert!(author.starts_with("Someone"));
+        assert!((1_000..=1024).contains(&author.len()));
+    }
+}
+
+#[tokio::test]
+async fn only_the_first_entries_are_parsed() {
+    const LIMIT: usize = 5_000;
+    let items = |count: usize, item: &dyn Fn(usize) -> String| -> String {
+        (0..count).map(|i| item(i) + "\n <!-- next --> ").collect()
+    };
+    let rss = |i| format!("<item><guid>{i}</guid><title>é{i}</title><a><item/></a></item>");
+    let atom = |i| format!("<x:entry><x:id>{i}</x:id><x:title>é{i}</x:title></x:entry>");
+    for count in [LIMIT, LIMIT + 10] {
+        let feeds = [
+            // With something after the items, which must stay.
+            format!(
+                "<rss version='2.0'><channel>{}<title>Name</title></channel></rss>",
+                items(count, &rss)
+            ),
+            format!(
+                "<x:feed xmlns:x='http://www.w3.org/2005/Atom'>{}<x:title>Name</x:title></x:feed>",
+                items(count, &atom)
+            ),
+            serde_json::json!({
+                "version": "https://jsonfeed.org/version/1.1",
+                "title": "Name",
+                "items": (0..count)
+                    .map(|i| serde_json::json!({"id": i.to_string(), "title": format!("é{i}")}))
+                    .collect::<Vec<_>>(),
+            })
+            .to_string(),
+        ];
+        for feed in feeds {
+            let result = fetch_bytes(feed).await;
+            assert_eq!(result.details.unwrap().title.as_deref(), Some("Name"));
+            assert_eq!(result.entries.len(), LIMIT);
+            assert_eq!(result.truncated, count > LIMIT);
+            let last = &result.entries[LIMIT - 1];
+            assert_eq!(last.title.as_deref(), Some("é4999"));
+            assert_eq!(last.source_id.as_deref(), Some("4999"));
+        }
+    }
+    // Empty elements count too, and what is left out must still be complete.
+    let empty = with_item(&"<item/>".repeat(LIMIT + 10));
+    let result = fetch_bytes(empty).await;
+    assert!(result.truncated && result.entries.len() <= LIMIT);
+    let broken = with_item(&items(LIMIT + 10, &rss)).replace("<guid>5005</guid>", "<guid>");
+    let url = server(Router::new().route("/", get(|| async { broken }))).await;
+    let error = source().fetch(&config(url), &FetchState::default()).await;
+    assert!(matches!(error, Err(FetchError::NotFeed)));
+}
+
+#[tokio::test]
+async fn links_cannot_multiply_a_long_address() {
+    // Each item repeats the address that the feed was found at.
+    let items: Vec<_> = (0..4_000)
+        .map(|i| serde_json::json!({"id": i.to_string(), "url": "?", "title": "x"}))
+        .collect();
+    let feed = serde_json::json!({
+        "version": "https://jsonfeed.org/version/1.1", "title": "x", "items": items,
+    })
+    .to_string();
+    let url = server(Router::new().fallback(get(|| async { feed }))).await;
+    let fetch = async |path: String| {
+        let config = config(format!("{url}/{path}"));
+        source().fetch(&config, &FetchState::default()).await
+    };
+    assert_eq!(fetch("a".into()).await.unwrap().entries.len(), 4_000);
+    let error = fetch("a".repeat(8_000)).await;
+    assert!(matches!(error, Err(FetchError::NotFeed)));
+}
+
+#[tokio::test]
+async fn entries_have_no_overlong_links() {
+    let long = format!("https://example.org/{}", "a".repeat(8 * 1024));
+    let feed = with_item(&format!(
+        "<item><title>a</title><link>{long}</link><guid>{long}</guid></item>\
+         <item><title>b</title><guid>https://example.org/b</guid></item>"
+    ));
+    let result = fetch_bytes(feed).await;
+    assert_eq!(result.entries[0].url, None);
+    assert_eq!(
+        result.entries[1].url.as_deref(),
+        Some("https://example.org/b")
+    );
+
+    let page = |base: &str| {
+        format!(
+            "<base href='https://example.org/{base}/'><p><a href='one'>One</a></p>\
+             <p><a href='https://example.org/two'>Two</a></p>"
+        )
+    };
+    let url = server(Router::new().route(
+        "/{length}",
+        get(
+            async move |axum::extract::Path(length): axum::extract::Path<usize>| {
+                axum::response::Html(page(&"a".repeat(length)))
+            },
+        ),
+    ))
+    .await;
+    for (length, expected) in [(10, 2), (8 * 1024, 1)] {
+        let config = FeedConfig {
+            url: format!("{url}/{length}"),
+            source: "css".into(),
+            config: serde_json::json!({"item": "p", "link": "a"}),
+        };
+        let result = source().fetch(&config, &FetchState::default()).await;
+        assert_eq!(result.unwrap().entries.len(), expected);
+    }
+}
+
+#[tokio::test]
+async fn feeds_cannot_lead_to_other_local_hosts() {
+    use fft_core::{
+        feeds::{DiscoveryError, discover},
+        storage::Storage,
+    };
+    use std::sync::{Arc, Mutex};
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let url = server(Router::new().fallback(
+        async move |headers: HeaderMap, uri: axum::http::Uri| {
+            let host = headers["host"].to_str().unwrap().to_owned();
+            log.lock().unwrap().push(host.clone());
+            let other = host.replace("127.0.0.1", "localhost");
+            match uri.path() {
+                "/moved" => (
+                    StatusCode::MOVED_PERMANENTLY,
+                    [("location", format!("http://{other}/hidden"))],
+                )
+                    .into_response(),
+                "/page" => axum::response::Html(format!(
+                    "<link rel=alternate type='application/rss+xml' href='http://{other}/hidden'>"
+                ))
+                .into_response(),
+                "/hidden" => RSS.into_response(),
+                _ => StatusCode::NOT_FOUND.into_response(),
+            }
+        },
+    ))
+    .await;
+    let http = HttpClient::new().unwrap();
+    let error = source()
+        .fetch(&config(format!("{url}/moved")), &FetchState::default())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        fft_core::feeds::Problem::from_message(&error.to_string()),
+        fft_core::feeds::Problem::LocalHost
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let db = Storage::open(dir.path()).await.unwrap();
+    // Offering the feed would let one click lead fft there.
+    let found = discover(&db, http.clone(), config(format!("{url}/page"))).await;
+    assert!(found.is_ok_and(|feeds| feeds.is_empty()));
+    let moved = discover(&db, http.clone(), config(format!("{url}/moved"))).await;
+    assert!(matches!(moved, Err(DiscoveryError::Fetch(_))));
+    let requests = std::mem::take(&mut *seen.lock().unwrap());
+    assert!(requests.iter().all(|host| host.starts_with("127.0.0.1")));
+    // The same feed is fine if the user asks for it.
+    let direct = config(format!("{}/hidden", url.replace("127.0.0.1", "localhost")));
+    assert_eq!(discover(&db, http, direct).await.unwrap().len(), 1);
+}

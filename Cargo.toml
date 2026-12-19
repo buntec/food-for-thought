@@ -23,6 +23,7 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.4"
 html5ever = "0.40"
 httpdate = "1"
+hyper-util = { version = "0.1", default-features = false, features = ["client-proxy-system"] }
 mime = "0.3"
 mime_guess = "2"
 mlua = { version = "0.11", features = ["luau"] }

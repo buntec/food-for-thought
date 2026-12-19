@@ -30,6 +30,7 @@ const problems: Record<Problem, Advice> = {
   timed_out: { title: 'The site took too long to answer', help: 'This usually passes. Try again later.' },
   too_large: { title: 'This feed is too large', help: 'fft reads feeds up to 8 MB. Look for a smaller one on the site.' },
   redirects: { title: 'This address leads nowhere', help: 'It keeps redirecting. Look for a new address on the site.' },
+  local_host: { title: 'This address is on a private network', help: 'fft only goes there if you allow it. If you trust the address, add its host to local_hosts under [network] in config.toml and restart fft.' },
   other: { title: 'fft couldn’t read this feed', help: 'Try again. If that doesn’t help, look for another address on the site.' },
 }
 

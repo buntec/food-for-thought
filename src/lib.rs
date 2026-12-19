@@ -61,6 +61,7 @@ pub struct Config {
     #[serde(deserialize_with = "parse_level")]
     pub log_level: LevelFilter,
     pub tailscale: tailscale::TailscaleConfig,
+    pub network: network::NetworkConfig,
 }
 
 fn parse_level<'de, D: Deserializer<'de>>(deserializer: D) -> Result<LevelFilter, D::Error> {
@@ -85,6 +86,7 @@ impl Default for Config {
             listeners: Vec::new(),
             log_level: LevelFilter::INFO,
             tailscale: Default::default(),
+            network: Default::default(),
         }
     }
 }
@@ -124,17 +126,26 @@ impl Config {
 pub fn init_server_logging(
     config: &Config,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    tracing_subscriber::fmt()
+    use tracing_subscriber::{filter::Targets, layer::SubscriberExt, util::SubscriberInitExt};
+    // Detailed logs of libraries contain addresses, headers and pages.
+    let filter = Targets::new()
+        .with_default(config.log_level.min(LevelFilter::INFO))
+        .with_target("fft", config.log_level);
+    let output = tracing_subscriber::fmt::layer()
         .json()
-        .with_writer(io::stderr)
-        .with_max_level(config.log_level)
-        .try_init()
+        .with_writer(io::stderr);
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(output)
+        .try_init()?;
+    Ok(())
 }
 
 pub mod feeds;
 mod fragment;
 pub mod http;
 mod icons;
+pub mod network;
 pub mod plugins;
 mod qr;
 pub mod retention;
