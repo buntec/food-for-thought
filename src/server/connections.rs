@@ -66,13 +66,13 @@ pub(super) async fn serve<L>(
 ) where
     L: Listener<Addr = SocketAddr>,
 {
-    let address = listener.local_addr().ok();
+    let address = listener.local_addr().ok().map(tracing::field::display);
     let mut warned = None::<Instant>;
     let mut warn = |reason: &str| {
         // Somebody may be trying to fill the log too.
         if warned.is_none_or(|at| at.elapsed() >= Duration::from_secs(60)) {
             warned = Some(Instant::now());
-            tracing::warn!(address = ?address, reason, "too many connections");
+            tracing::warn!(address, reason, "too many connections");
         }
     };
     let peers = Arc::new(Peers::default());
