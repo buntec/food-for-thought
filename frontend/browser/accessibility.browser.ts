@@ -293,7 +293,7 @@ test('the page title follows the visible heading', async ({ page }) => {
   ] as const) {
     await page.evaluate(id => { location.hash = 'library/all/' + id }, id)
     await expect(page.getByRole('region', { name: 'Reading pane' }).getByRole('heading', { name: heading })).toBeVisible()
-    await expect(page).toHaveTitle(heading + ' · food-for-thought')
+    await expect(page).toHaveTitle(heading + ' · Food for Thought')
     if (heading === 'Loading article…') release()
   }
 })
@@ -301,7 +301,7 @@ test('the page title follows the visible heading', async ({ page }) => {
 test('the skip link, landmarks and page title tell where you are', async ({ page }) => {
   await serve(page)
   await page.goto('/#feed-1/all')
-  await expect(page).toHaveTitle('Feed 1 · food-for-thought')
+  await expect(page).toHaveTitle('Feed 1 · Food for Thought')
   await page.keyboard.press('Tab')
   await expect(page.getByRole('link', { name: 'Skip to content' })).toBeFocused()
   await page.keyboard.press('Enter')
@@ -312,14 +312,14 @@ test('the skip link, landmarks and page title tell where you are', async ({ page
   await expect(entries.getByRole('list')).toHaveCount(1)
   await expect(entries.getByRole('listitem').first()).toHaveAttribute('aria-posinset', '1')
   await entries.getByRole('link').first().click()
-  await expect(page).toHaveTitle('Story 120 · food-for-thought')
+  await expect(page).toHaveTitle('Story 120 · Food for Thought')
   // One main heading, also beside the list.
   await expect(title(page)).toHaveText(isPhone(page) ? 'Story 120' : 'Feed 1')
   await expect(page.getByRole('region', { name: 'Reading pane' })).toBeVisible()
   await page.goBack()
-  await expect(page).toHaveTitle('Feed 1 · food-for-thought')
+  await expect(page).toHaveTitle('Feed 1 · Food for Thought')
   await page.goto('/#problems')
-  await expect(page).toHaveTitle('Feeds with problems · food-for-thought')
+  await expect(page).toHaveTitle('Feeds with problems · Food for Thought')
 })
 
 test('closing an article returns the focus to its row', async ({ page }) => {
@@ -392,7 +392,7 @@ test('can be installed on the home screen', async ({ page, request }) => {
   const { errors, data } = await client.send('Page.getAppManifest')
   expect(errors).toEqual([])
   const manifest = JSON.parse(data!)
-  expect(manifest).toMatchObject({ name: 'food-for-thought', display: 'standalone', start_url: '/' })
+  expect(manifest).toMatchObject({ name: 'Food for Thought', display: 'standalone', start_url: '/' })
   for (const { src, sizes } of [...manifest.icons, { src: '/apple-touch-icon.png', sizes: '180x180' }]) {
     const png = await (await request.get(src)).body()
     // The size is at a fixed place in a PNG's header.

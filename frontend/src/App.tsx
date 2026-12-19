@@ -593,7 +593,7 @@ export function App({ mode, cycle, onExpired }: { mode: Mode, cycle: () => void,
   const pageTitle = isEmpty ? 'Welcome' : problems ? 'Feeds with problems' : title ?? 'Entries'
   useEffect(() => {
     // An open article sets its own title.
-    if (!id) document.title = pageTitle + ' · food-for-thought'
+    if (!id) document.title = pageTitle + ' · Food for Thought'
   }, [pageTitle, id])
 
   const status = pages.isError

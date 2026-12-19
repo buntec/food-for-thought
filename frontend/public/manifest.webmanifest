@@ -1,6 +1,6 @@
 {
   "id": "/",
-  "name": "food-for-thought",
+  "name": "Food for Thought",
   "short_name": "fft",
   "description": "Your self-hosted feed reader",
   "start_url": "/",

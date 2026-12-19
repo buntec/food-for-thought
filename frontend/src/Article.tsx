@@ -114,7 +114,7 @@ export function Article({ tags, edit, id, reading, scroller, alone, hasShortcuts
   const heading = displayed ? displayed.entry.title || 'Untitled' : missing ? 'This article no longer exists'
     : detail.isError ? 'Couldn’t load article' : 'Loading article…'
   useEffect(() => {
-    document.title = heading + ' · food-for-thought'
+    document.title = heading + ' · Food for Thought'
   }, [heading])
   // The pane has the focus while the article loads. Pass it on for scrolling.
   useLayoutEffect(() => {

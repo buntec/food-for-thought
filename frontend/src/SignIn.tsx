@@ -13,7 +13,7 @@ export default function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
 
-  useEffect(() => { document.title = 'Sign in · food-for-thought' }, [])
+  useEffect(() => { document.title = 'Sign in · Food for Thought' }, [])
 
   async function signIn() {
     setPending(true)
@@ -37,7 +37,7 @@ export default function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
   return (
     <Center role="main" axis="both" padding={6} style={{ minHeight: '100dvh', backgroundColor: 'var(--color-background-body)' }}>
       <VStack gap={4} hAlign="center" style={{ width: '100%', maxWidth: '25rem' }}>
-        <Text type="body" weight="bold" size="lg">food-for-thought</Text>
+        <Text type="body" weight="bold" size="lg">Food for Thought</Text>
         <Card padding={8} width="100%">
           <form onSubmit={event => {
             event.preventDefault()
