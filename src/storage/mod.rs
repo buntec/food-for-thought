@@ -25,6 +25,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/008_plugin_kv.sql"),
     include_str!("../../migrations/009_live_updates.sql"),
     include_str!("../../migrations/010_transforms.sql"),
+    include_str!("../../migrations/011_search.sql"),
 ];
 const TEMP_PREFIX: &str = ".fft-backup-";
 const KEEP_BACKUPS: usize = 3;
@@ -178,6 +179,7 @@ async fn run<T: Send + 'static>(
 }
 
 fn configure(conn: &Connection, foreign_keys: bool) -> Result<()> {
+    crate::search::register(conn)?;
     conn.busy_timeout(Duration::from_secs(5))?;
     conn.pragma_update(None, "foreign_keys", foreign_keys)?;
     Ok(())

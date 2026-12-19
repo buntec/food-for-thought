@@ -39,6 +39,7 @@ Every food-for-thought epic holds a copy of this file. Epic E26 commits it to th
   - `entry_state`: immutable feed ID for filtered indexes, read and starred timestamps. Separate, so that feed updates never touch it
   - `folders` use non-reusable IDs so stale requests cannot target a replacement folder
   - `tags`, `entry_tags`, `plugin_kv`, `entries_fts`
+- [Full-text search](search.md) uses a stored-content FTS5 table keyed by entry ID. SQLite triggers maintain it on payload changes and deletion, including cascades. Storage registers the same fft_text function for migration and ingestion. Rebuild the index in a migration when changing text extraction or token boundaries.
 - Entries have stable integer IDs, which keeps a Google Reader-compatible API possible later. Reader pages and mark-read operations use the maximum arrival ID from the initial list as an inclusive cutoff.
 - Store original HTML and sanitize it when serving, so sanitizer fixes apply to old entries. The [entry detail route](api.md#reading) rebuilds an allowlisted fragment with HTTP(S) images as the only embeds. Keep the shell CSP as a second layer.
 - Deleting an entry keeps its identity and keys as a tombstone so refresh cannot bring it back as unread. Starred entries never expire.

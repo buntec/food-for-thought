@@ -98,11 +98,18 @@ or one second of parsing. Serialization stops at a token boundary after reaching
 16 MiB. These thresholds can be exceeded by the last chunk or token. The reader
 may receive a partial article. Keep a link to the original available.
 
-GET /entries takes EntryQuery parameters. Combine feed_id, folder_id, unread and
+GET /entries takes EntryQuery parameters. Combine feed_id, folder_id, tag_id, unread and
 starred by intersection. Omit either boolean to accept both states, or send true
 or false. Limit defaults to 50 and ranges from 1 to 200.
 
-Entries are sorted by descending arrival ID. Keep the first EntryPage's snapshot.
+Pass `q` for [full-text search](search.md), optionally with `date=true`.
+Search pages use relevance or date order. Render each entry's `excerpt` as
+plain text, highlighting odd array indices. On subsequent pages also pass
+`next_score` as `score` together with `before`. For new matches only, pass
+`after` with the previous arrival snapshot as an exclusive lower ID bound.
+Edits and changes in corpus statistics may change relevance between requests.
+
+Without search, entries are sorted by descending arrival ID. Keep the first EntryPage's snapshot.
 For subsequent pages send that snapshot, the same filters and the previous
 next_before as before. Stop at null. The snapshot bounds arrivals across the
 whole library, including backdated items. State, deletions and folder membership

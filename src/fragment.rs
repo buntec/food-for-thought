@@ -72,6 +72,25 @@ pub(super) fn fragment(mut input: &str) -> Html {
     parser.finish()
 }
 
+use scraper::node::Element;
+pub(crate) fn styles(element: &Element) -> impl Iterator<Item = (&str, &str)> {
+    element
+        .attr("style")
+        .unwrap_or_default()
+        .split(';')
+        .filter_map(|decl| {
+            let (key, value) = decl.split_once(':')?;
+            Some((key.trim(), value.split('!').next()?.trim()))
+        })
+}
+
+pub(crate) fn hidden(element: &Element) -> bool {
+    element.attr("hidden").is_some()
+        || styles(element).any(|(key, value)| {
+            (key.eq_ignore_ascii_case("display") && value.eq_ignore_ascii_case("none"))
+                || (key.eq_ignore_ascii_case("visibility") && value.eq_ignore_ascii_case("hidden"))
+        })
+}
 #[cfg(test)]
 mod tests {
     use super::*;
