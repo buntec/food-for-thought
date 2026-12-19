@@ -1,5 +1,7 @@
 # Command line
 
+To start fft at login or remove it, see [fft service](deployment.md#native-service).
+
 Run these commands with or without `fft serve`. They use the same local database.
 While running, `fft serve` automatically refreshes due feeds and streams
 [live updates](api.md#live-updates) for changes made through the API or CLI.

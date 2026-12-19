@@ -7,6 +7,7 @@ Every food-for-thought epic holds a copy of this file. Epic E26 commits it to th
 - Single user, running locally or self-hosted. No accounts and no per-user tables.
 - Rust backend; React/Vite frontend in TypeScript, fully embedded in the binary.
 - [Release archives](releases.md) contain one native executable and notices. Test the extracted binary on each supported platform before preparing a draft. Publishing is manual.
+- [Background services](deployment.md) run the installed executable as the current user with explicit paths. Docker packages the tested Linux archive as UID 65532. Host Tailscale Serve forwards to the published loopback port with password authentication, independent of native identity-based access.
 
 ## Frontend
 - [Astryx](https://github.com/meta/astryx) for components, layout and theming, with a theme of our own that extends its neutral one. No other component library, Tailwind or hand-written stylesheets. `frontend/AGENTS.md` has the working rules.
@@ -70,7 +71,7 @@ Every food-for-thought epic holds a copy of this file. Epic E26 commits it to th
 
 ## Access
 - The server listens on localhost only by default, where no password is needed. Listening on any other address requires a password.
-- Tailscale traffic arrives through `tailscale serve`, which proxies from localhost, so it would look local. It gets its own local listener, where a Tailscale identity is always required.
+- Native Tailscale traffic arrives through `tailscale serve`, which proxies from localhost, so it would look local. It gets its own local listener, where a Tailscale identity is always required.
 - [Tailscale access](configuration.md#tailscale) runs `tailscale serve` in the foreground, never with `--bg`. Tailscale ties that setup to the process: it can't replace another setup, and disappears with the process. A hidden `fft tailscale-guard` process holds it and ends it when its input closes, so also when fft is killed. Never run `tailscale serve reset`, `off` or `funnel`.
 - Each Tailscale session binds a new loopback port with a policy for the machine's name and allowed logins. Take the owner from `tailscale status`, and set everything up again when the name or owner changes. Tagged machines have no owner. If Tailscale doesn't name the owner of an untagged machine, report a problem instead of leaving the owner out. Refuse any request marked as Funnel traffic, whatever else it claims.
 - Serve requests only after Tailscale confirms the owner once the address is up, as enabling HTTPS can take days. Check again every 30 seconds, and stop serving when no check has succeeded for a minute.

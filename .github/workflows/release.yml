@@ -10,6 +10,12 @@ on:
       - scripts/notices.py
       - scripts/jitterentropy.LICENSE
       - scripts/formula.py
+      - docker/**
+      - scripts/image.sh
+      - scripts/test-*.sh
+      - scripts/check-login.sh
+      - scripts/upgrade.py
+      - src/service.rs
 
 permissions:
   contents: read
@@ -64,6 +70,32 @@ jobs:
           path: target/packages/*.tar.gz
           if-no-files-found: error
 
+      - name: Test systemd installation and upgrade
+        if: runner.os == 'Linux'
+        run: |
+          sudo loginctl enable-linger "$USER"
+          export XDG_RUNTIME_DIR="/run/user/$UID"
+          for _ in {1..20}; do
+            if systemctl --user show-environment >/dev/null; then break; fi
+            sleep 1
+          done
+          bash scripts/test-service.sh
+      - name: Build and test native Docker image
+        if: runner.os == 'Linux'
+        run: |
+          version=$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)
+          platform=${{ matrix.platform }}
+          FFT_VERSION="$version" docker compose -f docker/compose.yaml config --quiet
+          bash scripts/image.sh "target/packages/fft-v$version-$platform.tar.gz"
+          bash scripts/test-image.sh "fft:$version"
+          docker save "fft:$version" | gzip > "target/packages/docker-fft-v$version-$platform.tar.gz"
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Linux'
+        with:
+          name: docker-${{ matrix.platform }}
+          path: target/packages/docker-*.tar.gz
+          if-no-files-found: error
+
   checksums:
     needs: build
     runs-on: ubuntu-latest
@@ -74,7 +106,6 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: packages
-          pattern: fft-*
           merge-multiple: true
       - run: |
           cd packages
@@ -83,7 +114,9 @@ jobs:
           sha256sum "${files[@]}" > SHA256SUMS
           python3 ../scripts/formula.py < SHA256SUMS > fft.rb
           ruby -c fft.rb
-          sha256sum fft.rb >> SHA256SUMS
+          images=(docker-*.tar.gz)
+          test "${#images[@]}" = 2
+          sha256sum fft.rb "${images[@]}" >> SHA256SUMS
           sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@v7
         with:
@@ -106,6 +139,6 @@ jobs:
           sha256sum -c SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --draft --title "fft $GITHUB_REF_NAME" --generate-notes \
-            SHA256SUMS fft.rb fft-*.tar.gz
+            SHA256SUMS fft.rb fft-*.tar.gz docker-*.tar.gz
         env:
           GH_TOKEN: ${{ github.token }}

@@ -4,12 +4,13 @@ See the [release and upgrade policy](docs/releases.md). There are no published v
 
 ## Unreleased
 
+- [Run in Docker or as a per-user launchd or systemd service](docs/deployment.md).
 - Read RSS, Atom and JSON feeds in a browser on desktop or phone. Search articles,
   organize subscriptions in folders, tag articles and import or export OPML.
 - Subscribe to sites with CSS selectors or Luau plugins. Plugin API 1 supports
   both sources and transforms.
 - Run locally, protect a remote listener with a password or connect through Tailscale.
-- Keep the library in SQLite (schema 15), with automatic backups before migrations
+- Keep the library in SQLite (schema 16), with automatic backups before migrations
   and optional retention rules.
 - Download a standalone binary for macOS or Linux, on ARM64 or x86-64.
   Each release includes a Homebrew formula for the same binaries.
