@@ -167,17 +167,95 @@ test('opening on a phone offers to turn access on', async ({ page }) => {
   expect(server.puts).toEqual([true])
 })
 
-test('a server that can’t be reached is no state of Tailscale', async ({ page }) => {
-  const { server, dialog } = await open(page, 'Settings', off)
+test('what is shown goes away while fft can’t be reached', async ({ page }) => {
+  for (const name of ['Open on phone', 'Settings'] as const) {
+    const { server, dialog } = await open(page, name, on)
+    const state = dialog.getByRole('status', { name: 'Tailscale status' })
+    await expect(dialog.getByText(on.url)).toBeVisible()
+    server.status = null
+    await expect(dialog.getByRole('alert')).toContainText('Couldn’t reach fft', { timeout: 10_000 })
+    await expect(state).toHaveText('Current state unknown')
+    await expect(dialog.getByText(on.url)).toHaveCount(0)
+    await expect(dialog.getByRole('img', { name: /^QR code/ })).toHaveCount(0)
+    if (name === 'Settings') await expect(dialog.getByRole('switch', { name: 'Tailscale access' })).toBeDisabled()
+    server.status = on
+    await expect(state).toHaveText('Available on your tailnet')
+    await expect(dialog.getByRole('alert')).toHaveCount(0)
+    await expect(dialog.getByText(on.url)).toBeVisible()
+    await page.unrouteAll()
+    await page.goto('about:blank')
+  }
+})
+
+/** Loses every answer to a change. Returns how to answer the next status requests, which fail until then. */
+async function lose(page: Page, { stalls = false } = {}) {
+  let status: TailscaleStatus | null = null
+  let puts = 0
+  await page.route('**/api/tailscale', route => {
+    if (route.request().method() === 'PUT') {
+      puts++
+      return stalls ? undefined : route.abort()
+    }
+    return status ? route.fulfill({ json: status }) : route.abort()
+  })
+  return { answer: (next: TailscaleStatus) => { status = next }, puts: () => puts }
+}
+
+for (const stalls of [false, true]) test(`a change whose answer ${stalls ? 'never comes' : 'gets lost'} is checked afterwards`, async ({ page }) => {
+  // Only changes wait this long.
+  if (stalls) await page.addInitScript(() => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal)
+    AbortSignal.timeout = limit => timeout(limit === 10_000 ? 1000 : limit)
+  })
+  const { dialog } = await open(page, 'Settings', off)
+  const access = dialog.getByRole('switch', { name: 'Tailscale access' })
+  const state = dialog.getByRole('status', { name: 'Tailscale status' })
+  const alert = dialog.getByRole('alert')
+  await expect(access).toBeEnabled()
+  const server = await lose(page, { stalls })
+  await access.click()
+  await expect(alert).toContainText('It may have made the change or not')
+  await expect(state).toHaveText('Current state unknown')
+  // It did arrive.
+  server.answer(on)
+  await expect(state).toHaveText('Available on your tailnet')
+  await expect(access).toBeChecked()
+  await expect(alert).toHaveCount(0)
+  // This one didn't.
+  await access.click()
+  await expect(alert).toContainText('Tailscale access didn’t change')
+  await expect(state).toHaveText('Available on your tailnet')
+  // Or it only took longer.
+  server.answer(off)
+  await expect(state).toHaveText('Off', { timeout: 10_000 })
+  await expect(alert).toHaveCount(0)
+  // That is settled, so a later change elsewhere is no failure.
+  server.answer(on)
+  await expect(state).toHaveText('Available on your tailnet', { timeout: 10_000 })
+  await expect(alert).toHaveCount(0)
+  expect(server.puts()).toBe(2)
+})
+
+test('losing the answer when turning access off through it', async ({ page, baseURL }) => {
+  const { dialog } = await open(page, 'Settings', { ...on, url: baseURL! })
+  await expect(dialog.getByText(baseURL!)).toBeVisible()
+  const server = await lose(page)
+  await dialog.getByRole('switch', { name: 'Tailscale access' }).click()
+  await button(page.getByRole('alertdialog'), 'Turn off').click()
+  await expect(dialog.getByRole('alert')).toContainText('Tailscale access may be off by now')
+  server.answer(off)
+  await expect(dialog.getByRole('status', { name: 'Tailscale status' })).toContainText('This page is now disconnected')
+  await expect(dialog.getByRole('alert')).toHaveCount(0)
+})
+
+test('a change that fft refuses says so', async ({ page }) => {
+  const { dialog } = await open(page, 'Settings', off)
   const access = dialog.getByRole('switch', { name: 'Tailscale access' })
   await expect(access).toBeEnabled()
-  server.status = null
+  await page.route('**/api/tailscale', route => route.request().method() === 'PUT' ? route.fulfill({ status: 500,
+    json: { code: 'internal', message: '', problem: null, retry_after_seconds: null } }) : route.fallback())
   await access.click()
-  await expect(dialog.getByRole('alert')).toContainText('Couldn’t reach fft')
+  await expect(dialog.getByRole('alert')).toContainText('fft couldn’t do that')
+  await expect(dialog.getByRole('status', { name: 'Tailscale status' })).toHaveText('Off')
   await expect(access).not.toBeChecked()
-  server.status = off
-  server.switched = on
-  await access.click()
-  await expect(dialog.getByRole('status', { name: 'Tailscale status' })).toHaveText('Available on your tailnet')
-  await expect(dialog.getByRole('alert')).toHaveCount(0)
 })

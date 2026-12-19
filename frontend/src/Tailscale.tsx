@@ -13,8 +13,8 @@ import { Switch } from '@astryxdesign/core/Switch'
 import { Heading, Text } from '@astryxdesign/core/Text'
 import type { TailscaleProblemCode, TailscaleState, TailscaleStatus, TailscaleSwitch } from './api.generated'
 import { Phone, Refresh } from './icons'
-import { Failure } from './ManageFeeds'
-import { api, send } from './reading'
+import { explain } from './management'
+import { api, RequestError, send } from './reading'
 
 // There are no live updates for this. It can also change elsewhere or by itself.
 const pause: Record<TailscaleState, number> = { starting: 1000, problem: 2000, on: 5000, off: 5000 }
@@ -25,28 +25,59 @@ function isThrough({ url }: TailscaleStatus) {
   return url ? url === location.origin : location.hostname.endsWith('.ts.net')
 }
 
+// fft answers a change right away, so a longer wait means that the connection is gone.
+const CHANGE_LIMIT = 10_000
+
+type Known = { data?: TailscaleStatus, dataUpdatedAt: number }
+
 function useTailscale() {
   const client = useQueryClient()
   const queryKey = ['tailscale']
   const change = useMutation({
-    mutationFn: ({ enabled }: { enabled: boolean, isCut?: boolean }) =>
-      send<TailscaleStatus>('PUT', 'tailscale', { enabled } satisfies TailscaleSwitch),
-    async onSuccess(status) {
-      // An answer still on its way may be from before the change.
-      await client.cancelQueries({ queryKey })
-      client.setQueryData(queryKey, status)
-    },
+    mutationFn: ({ enabled }: { enabled: boolean, isCut?: boolean }) => send<TailscaleStatus>(
+      'PUT', 'tailscale', { enabled } satisfies TailscaleSwitch, AbortSignal.timeout(CHANGE_LIMIT)),
+    // An answer still on its way would be from before the change.
+    onMutate: () => client.cancelQueries({ queryKey }),
+    onSuccess: status => { client.setQueryData(queryKey, status) },
   })
-  // The server answers once more before this page loses its connection.
-  const isCut = change.isSuccess && !!change.variables.isCut
-  const { data, error } = useQuery({
+  const { variables, isError, isPending, isSuccess, submittedAt, reset } = change
+  // Nothing is asked during a change, so what is newer than its start is from after its end.
+  const isFresh = ({ dataUpdatedAt }: Known) => !isError || dataUpdatedAt > submittedAt
+  // A change can arrive although its answer got lost. Then the state tells.
+  const isDone = (known: Known) => isSuccess
+    || (isError && isFresh(known) && !!known.data && (known.data.state !== 'off') === variables.enabled)
+  // The server may answer once more before this page loses its connection.
+  const isCutBy = (known: Known) => !!variables?.isCut && isDone(known)
+  const query = useQuery({
     queryKey,
     queryFn: ({ signal }) => api<TailscaleStatus>('tailscale', { signal }),
-    enabled: !isCut && !change.isPending,
-    refetchInterval: query => pause[query.state.data?.state ?? 'starting'],
+    enabled: ({ state }) => !isPending && !isCutBy(state),
+    refetchInterval: ({ state }) => pause[state.error ? 'problem' : state.data?.state ?? 'starting'],
     gcTime: 0,
   })
-  return { status: data, error: change.error ?? (isCut ? null : error), change, isCut }
+  const isCut = isCutBy(query)
+  const isSettled = isError && !isCut && isDone(query)
+  useEffect(() => {
+    if (isSettled) reset()
+  }, [isSettled, reset])
+
+  let failure: { title: string, help: string } | null = null
+  if (isCut || isSettled) failure = null
+  else if (change.error && !(isFresh(query) && query.error)) {
+    if (change.error instanceof RequestError) failure = explain(change.error)
+    else if (isFresh(query)) failure = { title: 'Tailscale access didn’t change', help: 'fft didn’t get the request. Try again.' }
+    else {
+      failure = { title: 'Couldn’t reach fft', help: variables?.isCut
+        ? 'Tailscale access may be off by now, which would also disconnect this page. Check on the machine that runs fft.'
+        : 'It may have made the change or not. This shows the current state once fft answers again.' }
+    }
+  } else if (query.error) failure = explain(query.error)
+  return {
+    /** Undefined while it isn't known, as an old address or code may no longer work. */
+    status: isFresh(query) && (isCut || !query.error) ? query.data : undefined,
+    /** The last state, for the switch to keep its position. */
+    last: query.data, failure, change, isCut,
+  }
 }
 
 type Access = ReturnType<typeof useTailscale>
@@ -73,9 +104,9 @@ const problems: Record<TailscaleProblemCode, { title: string, link?: string }> =
 }
 
 /** The current state and what to do about a problem. Screen readers hear it when it changes. */
-function State({ access: { status, error, change, isCut } }: { access: Access }) {
+function State({ access: { status, failure, change, isCut } }: { access: Access }) {
   const region = useRef<HTMLDivElement>(null)
-  const state = status?.state
+  const state = status?.state ?? (failure ? 'unknown' : undefined)
   // A button that had the focus may have gone with the last state.
   useEffect(() => {
     if (state && (!document.activeElement || document.activeElement === document.body)) region.current?.focus()
@@ -83,12 +114,12 @@ function State({ access: { status, error, change, isCut } }: { access: Access })
   const problem = status?.problem
   const known = problem && problems[problem.code]
   return <>
-    <Failure error={error} />
+    {failure && <Banner role="alert" status="error" title={failure.title} description={failure.help} />}
     <VStack gap={3} hAlign="stretch" role="status" aria-label="Tailscale status" tabIndex={-1} ref={region}>
       {status ? <HStack gap={2} vAlign="center">
         <StatusDot variant={states[status.state].variant} label="" aria-hidden />
         <Text>{states[status.state].text}</Text>
-      </HStack> : !error && <Text>Loading…</Text>}
+      </HStack> : <Text>{failure ? 'Current state unknown' : 'Loading…'}</Text>}
       {isCut && <Banner status="info" title="This page is now disconnected"
         description="To turn Tailscale access on again, open fft on the machine it runs on." />}
       {problem && known && <Banner status="warning" title={known.title} collapsible={false}
@@ -132,7 +163,7 @@ const shared = 'Everyone allowed shares this library. They see and change the sa
 /** The section in the settings. */
 export function TailscaleSettings({ openPhone }: { openPhone: () => void }) {
   const access = useTailscale()
-  const { status, change, isCut } = access
+  const { status, last, change, isCut } = access
   const [isAsking, setAsking] = useState(false)
   function turn(enabled: boolean) {
     if (!enabled && status && isThrough(status)) setAsking(true)
@@ -140,7 +171,7 @@ export function TailscaleSettings({ openPhone }: { openPhone: () => void }) {
   }
   return <VStack gap={4} hAlign="stretch">
     <Heading level={3}>Tailscale</Heading>
-    <Switch label="Tailscale access" value={!!status && status.state !== 'off'} isLoading={change.isPending}
+    <Switch label="Tailscale access" value={!!last && last.state !== 'off'} isLoading={change.isPending}
       isDisabled={!status || isCut} onChange={turn}
       description="Read on your phone and other devices in your Tailscale network, your tailnet, without a password." />
     <State access={access} />
