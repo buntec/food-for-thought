@@ -60,6 +60,7 @@ The server only accepts connections from your own computer unless you
 | [Reader API](docs/api.md) | The HTTP API and live updates |
 | [Architecture](docs/architecture.md) | How fft is built, and why |
 | [Feed ingestion](docs/ingestion.md) | Fetching, scheduling and recognizing articles |
+| [Releases](docs/releases.md) | Supported systems, upgrades and [changelog](CHANGELOG.md) |
 | [Development](docs/development.md) | Setup, recipes and conventions |
 
 ## Development

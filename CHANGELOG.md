@@ -1,0 +1,15 @@
+# Changelog
+
+See the [release and upgrade policy](docs/releases.md). There are no published versions yet.
+
+## Unreleased
+
+- Read RSS, Atom and JSON feeds in a browser on desktop or phone. Search articles,
+  organize subscriptions in folders, tag articles and import or export OPML.
+- Subscribe to sites with CSS selectors or Luau plugins. Plugin API 1 supports
+  both sources and transforms.
+- Run locally, protect a remote listener with a password or connect through Tailscale.
+- Keep the library in SQLite (schema 15), with automatic backups before migrations
+  and optional retention rules.
+- Download a standalone binary for macOS or Linux, on ARM64 or x86-64.
+  `fft --version` prints the package version and source commit.

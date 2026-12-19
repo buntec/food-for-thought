@@ -1,0 +1,72 @@
+# Releases and upgrades
+
+## Choosing a binary
+
+Each archive contains `fft`, the project license and third-party notices.
+Only `fft` needs to be on your path. It includes the reader, SQLite and Luau.
+HTTPS uses the system trust store. Optional Tailscale access requires Tailscale.
+
+| System | Oldest supported release | Archive suffix on ARM64 | Archive suffix on x86-64 |
+|---|---|---|---|
+| macOS | 15.0 | `macos-arm64` | `macos-x86_64` |
+| Linux | Ubuntu 22.04 (glibc 2.35, system libstdc++) | `linux-arm64` | `linux-x86_64` |
+
+These are support boundaries. The workflow builds and runs on each listed OS family
+and architecture using the [GitHub runner images](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
+The macOS runners have 15.x updates installed. Packaging checks the minimum OS in the executable
+and checks linked libraries on both systems. Other Linux distributions with compatible
+system libraries may work. The Linux builds target glibc, which excludes stock Alpine.
+
+Download the archive and `SHA256SUMS` from the same release. For example, on Apple Silicon
+for version 0.1.0, run these commands in the download directory.
+
+```sh
+grep '  fft-v0.1.0-macos-arm64.tar.gz$' SHA256SUMS | shasum -a 256 -c -
+tar -xzf fft-v0.1.0-macos-arm64.tar.gz
+./fft-v0.1.0-macos-arm64/fft --version
+```
+
+Continue only if the checksum says OK. A checksum detects a damaged download.
+Keep the notices with any copy you redistribute.
+
+## Compatibility
+
+`Cargo.toml` gives the application version. Tags add a leading `v`.
+Patch releases fix bugs. Minor releases add features and may introduce breaking
+changes during 0.x. From 1.0 onward, incompatible changes to documented CLI,
+configuration or HTTP API behavior require a major release. Record breaking
+changes and upgrade steps in the [changelog](../CHANGELOG.md).
+
+The SQLite schema has its own increasing number. A schema change can ship in
+any release. Keep released migrations unchanged and test upgrades from the
+previous release with existing data. Stop the old server and other fft processes,
+back up your data and configuration, then replace the binary. The first database
+open takes an [automatic backup](storage.md#backups-before-upgrades) before
+applying pending migrations. To downgrade, stop fft and restore the backup
+matching the old binary into a clean data directory. Later edits will be lost.
+
+The [plugin API](plugin-api.md#versioning) is versioned independently.
+Compatible additions keep API 1. Changing existing behavior or tightening a
+limit requires a new API number. Announce supported versions and any removals
+in the changelog. There is no fixed retirement date for API 1.
+
+## Preparing a release
+
+1. Update the package version and lockfile, date the changelog section and check
+   the schema and supported plugin versions. Run `just ci`.
+2. Run **Release** manually on the candidate commit for a dry run. Changes to
+   the release workflow or packaging scripts also run it on pull requests.
+   Check the four archives and SHA256SUMS in the workflow artifacts.
+3. A new tag matching the package version (for example `v0.1.0`) triggers
+   the same checks and prepares a GitHub draft. Review the notes, commit,
+   archives and checksums. Only the maintainer publishes the draft.
+
+For a local dry run, run `just build`, `cargo test --locked --release` and
+`bash scripts/package.sh macos-arm64` with your platform suffix. On macOS
+export `MACOSX_DEPLOYMENT_TARGET=15.0` first. Packaging requires Python 3
+and the rust-docs component. Inspect `target/packages`. The script collects
+license files from Cargo and npm packages. Review the notices when updating
+dependencies, including bundled code and fonts.
+
+Git builds report the checked-out commit. When building from a source archive,
+set `FFT_COMMIT` to the full source commit or the binary reports `unknown`.
