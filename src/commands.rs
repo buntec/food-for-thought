@@ -75,6 +75,13 @@ pub enum Command {
     Folder(FolderCommand),
     /// Show subscriptions, unread counts and last errors
     List,
+    /// List tag IDs and entry counts
+    Tags,
+    /// Edit entry tags
+    Tag {
+        #[command(subcommand)]
+        change: fft_core::tags::TagChange,
+    },
     /// Search titles, authors and article text, best matches first
     Search {
         query: String,
@@ -98,6 +105,8 @@ pub enum Command {
     Entries {
         #[arg(long, default_value_t = 20)]
         limit: u32,
+        #[arg(long, value_name = "ID")]
+        tag: Option<i64>,
     },
     /// Refresh the given feed IDs, or all subscriptions
     Refresh { ids: Vec<i64> },
@@ -342,18 +351,43 @@ impl Command {
                     )
                 })
             }
-            Self::Entries { limit } => print_rows(json, &db.recent_entries(limit).await?, |e| {
-                format!(
-                    "{}  {} UTC  {}  {}{}  {}  {}",
-                    e.id,
-                    e.date_utc.as_deref().unwrap_or("unknown date"),
-                    e.feed_title.as_deref().unwrap_or(&e.feed_url),
-                    if e.read { "read" } else { "unread" },
-                    if e.starred { " starred" } else { "" },
-                    e.title.as_deref().unwrap_or("(untitled)"),
-                    e.url.as_deref().unwrap_or("")
-                )
+            Self::Tags => print_rows(json, &db.tags().await?, |t| {
+                format!("{}  {}  {}", t.id, t.count, t.name)
             }),
+            Self::Tag { change } => {
+                if !change.valid() {
+                    return Err(CliError::Message("expected a nonblank name, distinct merge IDs and 1–1000 entries for assignment".into()));
+                }
+                db.change_tags(change).await.map_err(|error| {
+                    let mut message = plain(&error.to_string());
+                    if matches!(error, fft_core::tags::TagError::Duplicate(_)) {
+                        message.push_str(". Use fft tag merge");
+                    }
+                    CliError::Message(message)
+                })?;
+                if json {
+                    println!("{{}}")
+                }
+                Ok(())
+            }
+            Self::Entries { limit, tag } => {
+                print_rows(json, &db.entries_by_tag(limit, tag).await?, |e| {
+                    format!(
+                        "{}  {} UTC  {}  {}{}  {}  {}{}",
+                        e.id,
+                        e.date_utc.as_deref().unwrap_or("unknown date"),
+                        e.feed_title.as_deref().unwrap_or(&e.feed_url),
+                        if e.read { "read" } else { "unread" },
+                        if e.starred { " starred" } else { "" },
+                        e.title.as_deref().unwrap_or("(untitled)"),
+                        e.url.as_deref().unwrap_or(""),
+                        e.tags
+                            .iter()
+                            .map(|name| format!("  #{name}"))
+                            .collect::<String>()
+                    )
+                })
+            }
             Self::Refresh { ids } => refresh(db, ids, json, plugins).await,
             Self::Add {
                 url,

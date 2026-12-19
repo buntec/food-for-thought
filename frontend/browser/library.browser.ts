@@ -19,6 +19,7 @@ async function open(page: Page, feeds: Feed[], folders: Folder[], path = '/') {
     if (key === 'GET events') return route.fulfill({ contentType: 'text/event-stream', body: `retry: ${library.retry}\ndata: {"type":"reload"}\n\n` })
     if (key === 'GET feeds') return route.fulfill({ json: library.feeds })
     if (key === 'GET folders') return route.fulfill({ json: library.folders })
+    if (key === 'GET tags') return route.fulfill({ json: [] })
     if (key === 'GET entries') return route.fulfill({ json: { entries: [], snapshot: 0, next_before: null } })
     if (key === 'GET opml') {
       return route.fulfill({ body: '<opml/>', headers: { 'content-disposition': 'attachment; filename="food-for-thought.opml"' } })

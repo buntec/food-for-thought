@@ -292,3 +292,27 @@ With `--json`, commands skip prompts. Results go to stdout and errors to stderr.
 | 1 | Operational failure or unconfirmed deletion |
 | 2 | Invalid arguments or selection needed. For ambiguous feeds, stderr includes `choices` |
 | 3 | Some or all refreshes failed. stdout still includes each ID with its new article count, skip reason or error |
+
+## Tags
+
+`fft tags` lists each tag's ID, entry count and name. `fft entries` includes
+tag names. Use entry IDs to assign tags and tag IDs to manage or filter them.
+
+```sh
+fft tag add "City news" 41 42
+fft tag remove "City news" 42
+fft tags
+fft entries --tag 3
+fft tag rename 3 Local
+fft tag merge 3 7
+fft tag delete 7
+```
+
+Merge moves the first tag into the second. Delete removes a tag everywhere.
+Add and remove take 1–1000 entries in one transaction. Names are trimmed and
+case sensitive. Removing a tag blocks future plugin assignments on those
+entries until you add it again. See [tag rules](ingestion.md#tag-edits).
+
+In the reader, use **Tags** above a list to choose from loaded entries, or
+**Edit tags** in an article. Press **t** for the selected or open entry.
+The sidebar lists tags with total counts and a **Manage tags** button.

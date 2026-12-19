@@ -21,6 +21,23 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 
+use crate::tags::{Tag, TagChange, TagError};
+
+async fn tags(Extension(db): Db) -> Reply<Vec<Tag>> {
+    Ok(Json(db.tags().await?))
+}
+async fn change_tags(Extension(db): Db, Json(change): Json<TagChange>) -> Result<Status, Code> {
+    if !change.valid() {
+        return Err(Code::InvalidRequest);
+    }
+    db.change_tags(change).await.map_err(|error| match error {
+        TagError::UnknownTag(_) | TagError::UnknownEntry(_) => Code::NotFound,
+        TagError::Duplicate(_) => Code::Conflict,
+        TagError::Storage(error) => Code::from(error),
+    })?;
+    Ok(Status::NO_CONTENT)
+}
+
 mod article;
 mod entries;
 #[cfg(test)]
@@ -45,6 +62,7 @@ pub(super) fn routes() -> Router {
         .route("/folders/{id}", put(rename).delete(delete_folder))
         .route("/folders/{id}/feeds", post(change_folder))
         .route("/folders/{id}/refresh", post(refresh_folder))
+        .route("/tags", get(tags).patch(change_tags))
         .route("/entries", get(entries::list))
         .route("/entries/{id}", get(article::detail))
         .route("/entries/state", patch(entries::update))

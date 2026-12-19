@@ -1,8 +1,8 @@
 # Search
 
 In a list, press `/` or tap **Search entries**, type your terms and submit.
-Search keeps the current feed or folder and the Unread, All or Starred tab.
-Choose **All feeds** and **All** for the whole library. Switch tabs or feeds
+Search keeps the current feed, folder or tag and the Unread, All or Starred tab.
+Choose **All feeds** and **All** for the whole library. Switch tabs, feeds or tags
 to narrow results. Use **Sort by date** for newest first and **Clear** to
 return to the list. The search and order are in the address, so Back works.
 Mark all read is unavailable during search.

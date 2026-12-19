@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { closeFeeds, isPhone, openFeeds, showList } from './layout'
+import { closeFeeds, isPhone, openFeeds, showList, title } from './layout'
 
 test.beforeEach(async ({ page }) => {
   const entries = Array.from({ length: 150 }, (_, i) => ({
@@ -14,6 +14,7 @@ test.beforeEach(async ({ page }) => {
     switch (pathname) {
       case '/api/health': json = {}; break
       case '/api/feeds': json = [{ id: 1, title: 'Journal', folder_id: 2, unread }]; break
+      case '/api/tags': json = []; break
       case '/api/folders': json = [{ id: 2, name: 'Science', unread }]; break
       case '/api/entries': {
         if (params.has('q')) {
@@ -119,7 +120,7 @@ test('pages through a bounded list and preserves scroll on Back', async ({ page 
 
 test('follows system appearance and remembers an override', async ({ page }) => {
   await openFeeds(page)
-  const heading = page.getByRole('heading', { name: 'food-for-thought' })
+  const heading = title(page)
   const color = () => heading.evaluate(el => getComputedStyle(el).color)
   await page.emulateMedia({ colorScheme: 'light' })
   const light = await color()

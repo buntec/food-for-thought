@@ -24,6 +24,8 @@ fn bindings() -> String {
         crate::feeds::opml::Invalid,
         RefreshResult,
         RefreshQuery,
+        Tag,
+        TagChange,
         EntryQuery,
         Entry,
         EntryPage,
@@ -860,6 +862,124 @@ async fn changes_folders_and_exchanges_opml() {
 }
 
 #[tokio::test]
+async fn tag_edits_counts_and_scoped_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Storage::open(dir.path()).await.unwrap();
+    let app = app(&db);
+    let feed = db
+        .add_feed(FeedConfig::builtin("https://a/".into()), None)
+        .await
+        .unwrap();
+    for title in ["one", "two", "three"] {
+        ingest(&db, feed, title).await
+    }
+    for (change, status) in [
+        (json!({"action":"add","name":"blank","ids":[1,99]}), 404),
+        (json!({"action":"add","name":" news ","ids":[1,2,1]}), 204),
+        (json!({"action":"add","name":"local","ids":[1]}), 204),
+        (json!({"action":"rename","id":1,"name":"local"}), 409),
+        (json!({"action":"rename","id":1,"name":"daily"}), 204),
+        (json!({"action":"merge","id":2,"into":1}), 204),
+    ] {
+        request(&app, "PATCH", "tags", change, status).await;
+    }
+    assert_eq!(
+        read(&app, "tags").await,
+        json!([{"id":1,"name":"daily","count":2}])
+    );
+    assert_eq!(
+        read(&app, "entries/1").await["entry"]["tag_ids"],
+        json!([1])
+    );
+    let page = read(&app, "entries?tag_id=1&limit=1").await;
+    assert_eq!(page["next_before"], 2);
+    let updated = request(
+        &app,
+        "POST",
+        "entries/mark-read",
+        json!({"tag_id":1,"snapshot":3}),
+        200,
+    )
+    .await;
+    assert_eq!(updated["updated"], 2);
+    request(
+        &app,
+        "PATCH",
+        "tags",
+        json!({"action":"remove","name":"daily","ids":[1,2]}),
+        204,
+    )
+    .await;
+    assert_eq!(read(&app, "entries?tag_id=1").await["entries"], json!([]));
+    request(
+        &app,
+        "PATCH",
+        "tags",
+        json!({"action":"delete","id":1}),
+        204,
+    )
+    .await;
+    assert_eq!(read(&app, "tags").await, json!([]));
+}
+
+#[tokio::test]
+async fn merging_tags_preserves_manual_choices_in_both_directions() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Storage::open(dir.path()).await.unwrap();
+    let app = app(&db);
+    let feed = db
+        .add_feed(FeedConfig::builtin("https://a/".into()), None)
+        .await
+        .unwrap();
+    for title in ["one", "two", "three", "four"] {
+        ingest(&db, feed, title).await
+    }
+    // Both tags came from a transform. On each side of the merge, a manual
+    // addition should override a removal, but a transform alone should not.
+    db.write(|db| {
+        db.execute_batch(
+            "INSERT INTO tags(name) VALUES ('source'),('destination');
+             INSERT INTO entry_tags SELECT e.id,t.id,'transform:news' FROM entries e CROSS JOIN tags t;",
+        )
+    })
+    .await
+    .unwrap();
+    for change in [
+        json!({"action":"remove","name":"source","ids":[1,2]}),
+        json!({"action":"remove","name":"destination","ids":[3,4]}),
+        json!({"action":"add","name":"destination","ids":[2]}),
+        json!({"action":"add","name":"source","ids":[4]}),
+        json!({"action":"merge","id":1,"into":2}),
+    ] {
+        request(&app, "PATCH", "tags", change, 204).await;
+    }
+    assert_eq!(
+        read(&app, "tags").await,
+        json!([{"id":2,"name":"destination","count":2}])
+    );
+    let choices = db
+        .read(|db| {
+            db.prepare(
+                "SELECT entry_id,origin FROM entry_tags WHERE tag_id=2 AND origin='manual'
+                 UNION ALL SELECT entry_id,'removed' FROM removed_tags WHERE tag_id=2 ORDER BY entry_id",
+            )?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<(i64, String)>>>()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        choices,
+        [
+            (1, "removed".into()),
+            (2, "manual".into()),
+            (3, "removed".into()),
+            (4, "manual".into())
+        ]
+    );
+}
+
+#[tokio::test]
 async fn ranked_and_dated_search_pages() {
     let dir = tempfile::tempdir().unwrap();
     let db = Storage::open(dir.path()).await.unwrap();
@@ -883,6 +1003,8 @@ async fn ranked_and_dated_search_pages() {
     let tagged = read(&app, "entries?q=rust&tag_id=1").await;
     assert_eq!(tagged["entries"].as_array().unwrap().len(), 1);
     assert_eq!(tagged["entries"][0]["id"], 2);
+    assert_eq!(tagged["entries"][0]["tag_ids"], json!([1]));
+    assert_eq!(tagged["entries"][0]["excerpt"][1], "rust");
     let page = read(&app, "entries?q=rust&limit=1").await;
     assert_eq!(page["entries"][0]["id"], 1);
     assert_eq!(page["entries"][0]["excerpt"][1], "rust");

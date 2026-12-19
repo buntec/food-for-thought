@@ -19,7 +19,8 @@ import { List, ListItem } from '@astryxdesign/core/List'
 import { TabList, Tab } from '@astryxdesign/core/TabList'
 import { Heading, Text } from '@astryxdesign/core/Text'
 import { VisuallyHidden } from '@astryxdesign/core/VisuallyHidden'
-import type { Entry, EntryDetail, Feed, Folder } from './api.generated'
+import { Tags, type Editing } from './Tags'
+import type { Entry, EntryDetail, Feed, Folder, Tag } from './api.generated'
 import { Article, date, originalUrl } from './Article'
 import { Refresh, StarFilled } from './icons'
 import { useLive } from './live'
@@ -187,6 +188,7 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
   const problems = hash === '#problems'
   const scopeId = Number(scope.split('-')[1])
   const constraints = {
+    ...(scope.startsWith('tag-') && { tag_id: scopeId }),
     ...(scope.startsWith('feed-') && { feed_id: scopeId }),
     ...(scope.startsWith('folder-') && { folder_id: scopeId }),
     ...(filter === 'starred' && { starred: true }),
@@ -199,6 +201,8 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
   const [shown, setShown] = useState<string>()
   const arrivals = useArrivals(list, first?.snapshot, setShown)
   const live = useLive(onExpired)
+  const [editing, edit] = useState<Editing>()
+  const tags = useQuery({ queryKey: ['tags'], queryFn: ({ signal }) => api<Tag[]>('tags', { signal }) })
   const subscriptions = useQuery({ queryKey: ['feeds'], queryFn: ({ signal }) => api<Feed[]>('feeds', { signal }) })
   const folders = useQuery({ queryKey: ['folders'], queryFn: ({ signal }) => api<Folder[]>('folders', { signal }) })
   const reading = useReading()
@@ -222,6 +226,7 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
   // Rows stay loaded when another tab unstars them or moves their feed.
   const folder = new Map(feeds.map(feed => [feed.id, feed.folder_id]))
   const entries = loaded.filter(entry => (filter !== 'starred' || entry.starred)
+    && (!constraints.tag_id || entry.tag_ids.includes(scopeId))
     && (!constraints.folder_id || !folder.has(entry.feed_id)
       || folder.get(entry.feed_id) === scopeId))
   // A save can cancel a page load before it ever renders as fetching. Count
@@ -238,7 +243,7 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
   // Entries older than this are still to be loaded, also between shown rows.
   const loadedTo = pages.data?.pages.at(-1)?.next_before ?? 0
   const gap = q ? -1 : entries.findIndex(entry => entry.id < loadedTo)
-  const title = constraints.feed_id ? names.get(scopeId) : constraints.folder_id
+  const title = constraints.tag_id ? tags.data?.find(t => t.id === scopeId)?.name : constraints.feed_id ? names.get(scopeId) : constraints.folder_id
     ? folders.data?.find(folder => folder.id === scopeId)?.name : 'All feeds'
   function nav(key: string, label: string, count: number, children?: React.ReactNode, feed?: Feed, folder?: Folder) {
     return <SideNavItem key={key} label={label} href={'#' + key + '/' + filter + suffix}
@@ -254,7 +259,8 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
   }
   const lists = ['library', ...(folders.data ?? []).flatMap(folder => ['folder-' + folder.id,
     ...feeds.filter(feed => feed.folder_id === folder.id).map(feed => 'feed-' + feed.id)]),
-  ...feeds.filter(feed => feed.folder_id === null).map(feed => 'feed-' + feed.id)]
+  ...feeds.filter(feed => feed.folder_id === null).map(feed => 'feed-' + feed.id),
+  ...(tags.data ?? []).map(tag => 'tag-' + tag.id)]
   const feedItem = (feed: Feed) => nav('feed-' + feed.id, name(feed), feed.unread, undefined, feed)
   const failing = feeds.filter(trouble)
   const current = feeds.find(feed => feed.id === constraints.feed_id)
@@ -271,7 +277,7 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
   // Live arrivals in this list have their own notice beside the tabs. Offer
   // another list only if this one doesn't have all the new articles.
   const updated = feeds.filter(feed => refresh.updated.includes(feed.id))
-  const isElsewhere = updated.length > 0 && (problems || !!q || filter === 'starred' || !updated.every(feed =>
+  const isElsewhere = updated.length > 0 && (problems || !!q || filter === 'starred' || !!constraints.tag_id || !updated.every(feed =>
     (!constraints.feed_id || feed.id === scopeId) && (!constraints.folder_id || feed.folder_id === scopeId)))
   function showUpdated() {
     dismissRefresh()
@@ -421,13 +427,13 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
     }
   })
   useLayoutEffect(() => keepFocus(), [url, id, isAlone])
-  // A dialog returns the focus to what opened it, which goes away with a removed feed.
+  // A dialog returns the focus to what opened it, which can disappear with a feed or the last tag.
   const leaveDialog = useEffectEvent(() => {
     if (!hasNoFocus()) return
     if (navAt === hash) refreshAll.current?.focus()
     else focusTab()
   })
-  const isManaging = !!managing
+  const isManaging = !!managing || !!editing
   const wasManaging = useRef(false)
   useEffect(() => {
     if (wasManaging.current && !isManaging) leaveDialog()
@@ -512,6 +518,10 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
       // Selecting only makes sense while the list can be seen.
       ...(!isCovered && { selectNext: () => step(1, false), selectPrevious: () => step(-1, false) }),
       open, pageDown: event => page(1, event), pageUp: event => page(-1, event),
+      tags() {
+        const entry = currentEntry()
+        if (entry) edit({ entry })
+      },
       read: () => toggle('read'), star: () => toggle('starred'),
       original() {
         const entry = currentEntry()
@@ -583,7 +593,7 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
           setNotice(undefined)
         }} />}
     </>}
-    sideNav={<SideNav header={<Heading level={3} accessibilityLevel={2}>food-for-thought</Heading>}
+    sideNav={<SideNav
       topContent={!isEmpty && <VStack gap={2}>
         <HStack gap={2} wrap="wrap">
           <Button size="sm" variant="primary" label="Add feed" onClick={() => setManaging({ action: 'add' })} />
@@ -622,7 +632,13 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
         : subscriptions.isError || folders.isError
           ? <Button label="Retry loading feeds" onClick={() => { void subscriptions.refetch(); void folders.refetch() }} />
           : <Text>Loading feeds…</Text>}
+      {tags.data?.map(tag => <SideNavItem key={'tag-' + tag.id} label={'#' + tag.name}
+        href={'#tag-' + tag.id + '/' + filter + suffix} isSelected={constraints.tag_id === tag.id}
+        endContent={<Badge label={<>{tag.count}<VisuallyHidden> entries</VisuallyHidden></>} />} />)}
+      {!!tags.data?.length && <Button label="Manage tags" variant="secondary" onClick={() => edit({ manage: true })} />}
+      {tags.isError && <Button label="Retry loading tags" onClick={() => void tags.refetch()} />}
     </SideNav>}>
+    {editing && <Tags editing={editing} tags={tags.data ?? []} inform={inform} close={() => edit(undefined)} />}
     <ManageDialogs managing={managing} manage={setManaging} feeds={feeds} refresh={refresh} folders={folders.data ?? []} onClose={() => setManaging(null)} onAdded={inform}
       onFixed={() => { if (!refresh.isPending && !refresh.updated.length) refresh.dismiss() }}
       onRemoved={feed => { if (constraints.feed_id === feed.id) go('#library/unread') }}
@@ -659,6 +675,8 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
             icon={<Icon icon="warning" color="warning" />}
             style={{ flexShrink: 0 }} onClick={() => setManaging({ action: 'problem', feed: current })} />}
           {constraints.folder_id && refreshButton}
+          <Button size="sm" variant="secondary" label="Tags" style={{ flexShrink: 0 }} isDisabled={!entries.length}
+            onClick={() => edit({ entries })} />
           {q ? <Button size="sm" variant="secondary" label={byDate ? 'Sort by relevance' : 'Sort by date'}
             onClick={() => leave(searchUrl(q, !byDate))} /> : <Button size="sm" variant="secondary" label="Mark all read" isDisabled={!canMarkAll} onClick={markAll}
             style={{ flexShrink: 0 }} />}
@@ -688,7 +706,7 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
         } />}</LayoutContent>}
       end={(id || !isAlone) && <LayoutPanel ref={pane} width={isAlone ? '100%' : '58%'} padding={0} hasDivider={!isAlone}
         isScrollable={false} role="region" label="Reading pane" tabIndex={-1}>
-        {id ? <Article key={id} id={Number(id)} reading={reading} scroller={scroller} alone={isAlone ? {
+        {id ? <Article key={id} tags={tags.data ?? []} edit={entry => edit({ entry })} id={Number(id)} reading={reading} scroller={scroller} alone={isAlone ? {
           close: closeArticle, step: direction => step(direction, true), waiting: waiting?.direction,
           isFirst: !neighbor(-1), isLast: !neighbor(1),
           failed: failed && neighbor(failed.direction) === 'unknown' ? failed.direction : undefined,

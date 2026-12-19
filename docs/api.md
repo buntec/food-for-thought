@@ -135,9 +135,31 @@ Entry metadata by descending ID. It omits missing IDs. Use it to refresh rows
 that may no longer match the list's filter.
 
 POST /entries/mark-read takes MarkRead. Pass the original snapshot and repeat
-any feed_id, folder_id and starred constraints in the JSON body. Query parameters
+any feed_id, folder_id, tag_id and starred constraints in the JSON body. Query parameters
 and explicit null filters are rejected. Omitting those filters marks the
 whole library through that snapshot. The result counts newly read entries.
+
+## Tags
+
+GET /tags returns Tag objects in name order. Each has id, name and count
+(distinct entries, including read entries). Entry metadata includes tag_ids.
+Tag changes send an `entries` event. Refresh the catalog as well as the list
+and open article on these events.
+
+PATCH /tags accepts one TagChange. These are separate request bodies.
+
+```jsonl
+{"action":"add","name":"Local","ids":[41,42]}
+{"action":"remove","name":"Local","ids":[42]}
+{"action":"rename","id":3,"name":"City"}
+{"action":"merge","id":3,"into":7}
+{"action":"delete","id":7}
+```
+
+Success returns 204. Add creates missing names. Add and remove take 1–1000
+IDs and fail atomically on missing entries. Missing IDs or removal of an
+unknown tag return 404. Duplicate names on rename return 409. See the
+[plugin interaction rules](ingestion.md#tag-edits).
 
 ## Errors
 

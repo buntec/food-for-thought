@@ -27,6 +27,17 @@ async function transfer(page: Page) {
 
 const screens: Record<string, { hash?: string, library?: Parameters<typeof serve>[1], ignored?: string, open?: (page: Page) => Promise<void> }> = {
   'the list': {},
+  'managing tags': { async open(page) {
+    await page.route('**/api/tags', route => route.fulfill({ json: [{ id: 1, name: 'Local', count: 2 }] }))
+    await page.reload()
+    await openFeeds(page)
+    await button(page, 'Manage tags').click()
+    await expect(page.getByRole('dialog', { name: 'Manage tags' })).toBeVisible()
+  } },
+  'editing tags': { async open(page) {
+    await button(page, 'Tags').click()
+    await expect(page.getByRole('dialog')).toBeVisible()
+  } },
   'search results': { hash: 'library/all/best/Story' },
   'an article': { hash: 'library/unread/119', open: page => expect(page.getByText('The end')).toBeAttached() },
   'a missing article': { hash: 'library/unread/999', async open(page) {
@@ -285,4 +296,66 @@ test('can be installed on the home screen', async ({ page, request }) => {
   await openFeeds(page)
   await button(page, 'Appearance · system').click()
   await expect.poll(shown).toEqual(['light'])
+})
+
+test('tag shortcut updates the article, count and filtered list', async ({ page }) => {
+  const { entries } = await serve(page)
+  let count = 0
+  await page.route('**/api/tags', route => {
+    const request = route.request()
+    if (request.method() === 'PATCH') {
+      expect(request.postDataJSON()).toEqual({ action: 'add', name: 'Local', ids: [120] })
+      entries[0].tag_ids = [7]
+      count++
+      return route.fulfill({ status: 204 })
+    }
+    return route.fulfill({ json: count ? [{ id: 7, name: 'Local', count }] : [] })
+  })
+  await page.goto('/#library/all/120')
+  await expect(button(page, 'Edit tags')).toBeVisible()
+  await page.keyboard.press('t')
+  await expect(page.getByLabel('Tag name')).toBeFocused()
+  await page.keyboard.type('Local')
+  await page.keyboard.press('Enter')
+  await expect(page.getByText('Local', { exact: true })).toBeVisible()
+  if (isPhone(page)) await button(page, 'Back to list').click()
+  await openFeeds(page)
+  await page.getByRole('link', { name: /#Local 1/ }).click()
+  await expect(page).toHaveURL(/#tag-7\/all$/)
+  await expect(page.getByRole('link', { name: /Story 120/ })).toBeVisible()
+  await expect(page.getByRole('link', { name: /Story 118/ })).toHaveCount(0)
+})
+
+test('apply a tag to several loaded entries', async ({ page }) => {
+  await serve(page, { entries: 3 })
+  await page.goto('/')
+  await button(page, 'Tags').click()
+  await page.getByLabel('Loaded entries', { exact: true }).first().click()
+  await page.getByText('Select all', { exact: true }).click()
+  await page.keyboard.press('Escape')
+  await page.getByLabel('Tag name').fill('Weekend')
+  const sent = page.waitForRequest(request => request.method() === 'PATCH' && request.url().endsWith('/api/tags'))
+  await button(page, 'Add tag').click()
+  expect((await sent).postDataJSON()).toEqual({ action: 'add', name: 'Weekend', ids: [3, 2, 1] })
+  await expect(page.getByText('Added Weekend to 3 entries', { exact: true }).first()).toBeVisible()
+})
+
+test('tag navigation keeps search terms, order and the open result', async ({ page }) => {
+  const { entries } = await serve(page, { entries: 3 })
+  entries[0].tag_ids = [7]
+  await page.route('**/api/tags', route => route.fulfill({ json: [{ id: 7, name: 'Local', count: 1 }] }))
+  await page.goto('/#library/all/best/Story')
+  await openFeeds(page)
+  await page.getByRole('link', { name: /#Local 1/ }).click()
+  await expect(page).toHaveURL(/#tag-7\/all\/best\/Story$/)
+  await expect(button(page, 'Mark all read')).toHaveCount(0)
+  await button(page, 'Sort by date').click()
+  await expect(page).toHaveURL(/#tag-7\/all\/date\/Story$/)
+  const results = page.getByRole('region', { name: 'Entries' })
+  await expect(results.locator('mark')).toHaveText('Story')
+  await results.getByRole('link', { name: /Story 3/ }).click()
+  await expect(page).toHaveURL(/#tag-7\/all\/date\/Story\/3$/)
+  await page.reload()
+  await expect(button(page, 'Edit tags')).toBeVisible()
+  await expect(page.getByText('Local', { exact: true }).filter({ visible: true }).last()).toBeVisible()
 })

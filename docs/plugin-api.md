@@ -73,6 +73,8 @@ So try a filter with `fft plugin test FILE --feed ID` before using it. That comm
 
 Tags from all transforms add up. A transform doesn't see the tags of earlier ones or of the reader, and can't remove
 them. When the publisher changes an entry, fft replaces the tags from transforms and keeps those set by the reader.
+fft respects [reader edits](ingestion.md#tag-edits). It skips tags removed from an entry, redirects renamed
+or merged names to the surviving tag and ignores deleted names until the reader reuses them.
 
 Transforms run in order, the global list first, and each sees the changes of the one before. After an error the
 entry is stored as published, without changes or tags from any transform, and `fft list` shows the error.
