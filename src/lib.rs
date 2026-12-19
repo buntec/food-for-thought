@@ -120,8 +120,10 @@ pub fn init_server_logging(
 }
 
 pub mod feeds;
+mod fragment;
 pub mod http;
 pub mod plugins;
 mod scrape;
+pub mod search;
 pub mod server;
 pub mod storage;

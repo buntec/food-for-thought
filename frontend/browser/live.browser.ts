@@ -54,9 +54,25 @@ class Library {
         const snapshot = Number(params.get('snapshot') ?? this.entries[0].id)
         const before = Number(params.get('before') ?? Infinity)
         const limit = Number(params.get('limit') ?? 50)
-        const found = this.entries.filter(e => e.id <= snapshot && e.id < before
+        const ranked = params.has('q')
+        const found = this.entries.filter(e => e.id <= snapshot && (ranked || e.id < before)
+          && e.id > Number(params.get('after') ?? 0)
           && (!params.has('folder_id') || this.feed.folder_id === Number(params.get('folder_id')))
           && !(params.has('unread') && e.read) && !(params.has('starred') && !e.starred))
+        if (ranked) {
+          // Even IDs first, then odd, with a fractional cursor unlike the ID.
+          const score = (id: number) => (id % 2) - id / 1000
+          if (params.has('before')) {
+            expect(params.get('score')).toBe(String(score(before)))
+            expect(params.get('snapshot')).toBe(String(snapshot))
+          }
+          const matches = found.sort((a, b) => score(a.id) - score(b.id))
+            .filter(e => !params.has('before') || score(e.id) > score(before))
+          const entries = matches.slice(0, limit).map(e => ({ ...e, excerpt: ['A ', 'railway', ' story'] }))
+          const last = entries.at(-1)!
+          return { entries, snapshot, next_before: matches.length > limit ? last.id : null,
+            next_score: matches.length > limit ? score(last.id) : undefined }
+        }
         const entries = found.slice(0, limit)
         return { entries, snapshot, next_before: found.length > limit ? entries.at(-1)!.id : null }
       }
@@ -518,4 +534,27 @@ test('the selection moves on when another tab deletes its row', async ({ page })
   library.send({ type: 'entries', added: 0 })
   await expect(row(page, 99)).toHaveCount(0)
   await expect(row(page, 98)).toBeFocused()
+})
+
+test('an opened unread search result keeps its position and excerpt after lookup', async ({ page }) => {
+  await page.goto('/#library/unread/best/railway')
+  const second = region(page).locator('[data-index="1"]')
+  await expect(second).toContainText('Story 98')
+  library.entries.find(e => e.id === 100)!.title = 'Updated first result'
+  await second.getByRole('link').click()
+  await expect(region(page).getByText('Updated first result')).toBeVisible()
+  await expect(second).toContainText('Read')
+  await expect(second.locator('mark')).toHaveText('railway')
+  await expect(second).toContainText('Story 98')
+})
+
+test('ranked paging and live reload both use the score and ID cursor', async ({ page }) => {
+  await page.goto('/#library/all/best/railway')
+  await expect(region(page).locator('[data-index="1"]')).toContainText('Story 98')
+  await region(page).evaluate(el => el.parentElement!.scrollTop = el.scrollHeight)
+  const firstOnSecondPage = region(page).locator('[data-index="50"]')
+  await expect(firstOnSecondPage).toContainText('Story 99')
+  library.entries.find(e => e.id === 99)!.title = 'Revised story'
+  library.send({ type: 'entries', added: 0 })
+  await expect(firstOnSecondPage).toContainText('Revised story')
 })

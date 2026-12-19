@@ -4,7 +4,7 @@ use ego_tree::NodeId;
 use html5ever::{
     QualName, local_name, ns, parse_fragment, tendril::TendrilSink, tree_builder::Tracer,
 };
-use scraper::{Html, HtmlTreeSink};
+use scraper::{Html, HtmlTreeSink, node::Element};
 use std::{
     cell::Cell,
     time::{Duration, Instant},
@@ -72,6 +72,56 @@ pub(super) fn fragment(mut input: &str) -> Html {
     parser.finish()
 }
 
+// Keep reader output and indexed article text consistent for subtrees
+// whose contents should be discarded, even when they contain plain text.
+pub(crate) fn discard_html(name: &str) -> bool {
+    matches!(
+        name,
+        "script"
+            | "style"
+            | "template"
+            | "noscript"
+            | "object"
+            | "button"
+            | "textarea"
+            | "select"
+            | "canvas"
+            | "datalist"
+    )
+}
+
+pub(crate) fn discard_math(name: &str) -> bool {
+    matches!(
+        name,
+        "script"
+            | "style"
+            | "template"
+            | "noscript"
+            | "annotation"
+            | "annotation-xml"
+            | "mphantom"
+            | "svg"
+    )
+}
+
+pub(crate) fn styles(element: &Element) -> impl Iterator<Item = (&str, &str)> {
+    element
+        .attr("style")
+        .unwrap_or_default()
+        .split(';')
+        .filter_map(|decl| {
+            let (key, value) = decl.split_once(':')?;
+            Some((key.trim(), value.split('!').next()?.trim()))
+        })
+}
+
+pub(crate) fn hidden(element: &Element) -> bool {
+    element.attr("hidden").is_some()
+        || styles(element).any(|(key, value)| {
+            (key.eq_ignore_ascii_case("display") && value.eq_ignore_ascii_case("none"))
+                || (key.eq_ignore_ascii_case("visibility") && value.eq_ignore_ascii_case("hidden"))
+        })
+}
 #[cfg(test)]
 mod tests {
     use super::*;

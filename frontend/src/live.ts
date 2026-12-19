@@ -48,6 +48,39 @@ export function merge(data: List, current: Map<number, Entry>, matching: Set<num
   return merged
 }
 
+// Keep surviving rows that fell out of the search at their old positions.
+// Lookup supplies current metadata but no excerpt. Leave the fresh page
+// boundaries and their score/ID cursors attached to the server's matches.
+export function mergeRanked(previous: List, fresh: List, current: Map<number, Entry>, matching: Set<number>): List {
+  const retained = new Map<number, Entry>()
+  const seen = new Set<number>()
+  let index = 0
+  for (const page of previous.pages) {
+    for (const old of page.entries) {
+      if (seen.has(old.id)) continue
+      seen.add(old.id)
+      const entry = current.get(old.id)
+      if (entry && !matching.has(old.id)) retained.set(index, { ...entry, excerpt: old.excerpt })
+      index++
+    }
+  }
+  let position = 0
+  const pages = fresh.pages.map(page => {
+    const entries: Entry[] = []
+    for (const entry of page.entries) {
+      while (retained.has(position)) {
+        entries.push(retained.get(position)!)
+        retained.delete(position++)
+      }
+      entries.push(entry)
+      position++
+    }
+    return { ...page, entries }
+  })
+  for (const entry of retained.values()) pages.at(-1)!.entries.push(entry)
+  return { ...fresh, pages }
+}
+
 function synchronizer(client: QueryClient, onExpired: () => void) {
   const cache = client.getQueryCache()
   const pending = new Set<Part>()
@@ -103,18 +136,28 @@ function synchronizer(client: QueryClient, onExpired: () => void) {
       const loaded = new Set(data.pages.flatMap(page => page.entries.map(entry => entry.id)))
       const current = new Map<number, Entry>()
       let cursor = data.pages.at(-1)!.next_before
-      const floor = cursor ?? 0
+      const filter = query.queryKey[1] as EntryQuery
+      // Ranked pages have no ID floor. Recompute their cursors together so
+      // publisher edits can change both rank and highlighted text.
+      const ranked: List | undefined = filter.q ? { pages: [], pageParams: [] } : undefined
+      const floor = ranked ? 0 : cursor ?? 0
       // Any number of older entries can start to match, such as those of a
       // moved feed. Add up to a page of them and leave the rest to scrolling.
       let budget = loaded.size + pageSize
       let before: number | null = null
+      let score: number | undefined
       do {
+        const params: EntryQuery = before ? { before, snapshot, ...(score !== undefined && { score }) } : {}
         const page: EntryPage = await entryPage({
-          ...query.queryKey[1] as EntryQuery, snapshot, limit: Math.min(200, budget), ...(before && { before }),
+          ...filter, snapshot, limit: ranked ? pageSize : Math.min(200, budget), ...params,
         }, signal)
         for (const entry of page.entries) if (entry.id >= floor) current.set(entry.id, entry)
         budget -= page.entries.length
         before = page.next_before
+        ranked?.pages.push(page)
+        ranked?.pageParams.push(params)
+        score = page.next_score
+        if (ranked && ranked.pages.length >= data.pages.length) break
       } while (before && before > floor && budget > 0)
       if (before && before > floor) cursor = before
       const matching = new Set(current.keys())
@@ -131,7 +174,9 @@ function synchronizer(client: QueryClient, onExpired: () => void) {
       // newer than these answers, and a running fetch would overwrite them.
       if (query.state.data !== data || query.state.fetchStatus !== 'idle' || writes.committed !== committed) continue
 
-      client.setQueryData<List>(query.queryKey, merge(data, current, matching, cursor))
+      client.setQueryData<List>(query.queryKey, ranked
+        ? mergeRanked(data, ranked, current, matching)
+        : merge(data, current, matching, cursor))
       client.setQueriesData<EntryDetail>({
         queryKey: ['entry'], predicate: q => q.state.status === 'success',
       }, old => {

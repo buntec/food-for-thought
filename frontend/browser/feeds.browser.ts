@@ -53,7 +53,8 @@ async function open(page: Page, feeds: Feed[], handlers: Record<string, Handler>
         const id = Number(searchParams.get('feed_id'))
         const snapshot = Number(searchParams.get('snapshot') ?? Math.max(0, ...entries().map(e => e.id)))
         return route.fulfill({ json: { snapshot, next_before: null,
-          entries: entries().filter(e => (!id || e.feed_id === id) && e.id <= snapshot) } })
+          entries: entries().filter(e => (!id || e.feed_id === id) && e.id <= snapshot
+            && e.title.includes(searchParams.get('q') ?? '')) } })
       }
       default: return route.fulfill({ status: 404, json: error('not_found') })
     }
@@ -473,4 +474,18 @@ test('moving a feed out of an open folder keeps the other rows in place', async 
   // An article that arrived meanwhile is offered and not added.
   await expect(button(page, '1 new entry')).toBeVisible()
   await expect(page.getByText('Other story 21')).toHaveCount(0)
+})
+
+test('Show reaches new articles outside the current search', async ({ page }) => {
+  const { stories } = await open(page, [journal], {
+    'POST feeds/1/refresh': () => {
+      stories.set(1, 2)
+      return { feed_id: 1, added: 1, error: null, retry_at: null }
+    },
+  }, '/#library/all/best/railway')
+  await expect(page.getByRole('heading', { name: 'No matching entries' })).toBeVisible()
+  await press(page, 'Refresh all')
+  await button(page, 'Show').click()
+  await expect(page).toHaveURL(/#feed-1\/unread$/)
+  await expect(page.getByText('Journal story 11')).toBeVisible()
 })
