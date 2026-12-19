@@ -1,6 +1,6 @@
 import { expect, test, type Locator } from '@playwright/test'
 import { serve } from './fixture'
-import { closeFeeds, openFeeds } from './layout'
+import { closeFeeds, openFeeds, settle } from './layout'
 
 const boxes = (locator: Locator) => locator.evaluateAll(nodes => nodes.map(node => {
   const { x, y, width, height } = node.getBoundingClientRect()
@@ -60,4 +60,37 @@ test('nothing moves when an icon arrives', async ({ page }) => {
   await closeFeeds(page)
   await expect(list.locator('img').first()).toBeVisible()
   expect(await boxes(inList)).toEqual(listed)
+})
+
+test('black and white icons stand out in both color schemes', async ({ page }) => {
+  await serve(page)
+  await page.goto('/#library/all')
+  await openFeeds(page)
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme })
+    await settle(page)
+    for (const icon of ['black', 'white']) {
+      const image = page.getByRole('link', { name: /^Feed / }).locator(`img[src$="${icon}"]`).first()
+      await expect(image).toHaveJSProperty('complete', true)
+      const picture = (await image.screenshot()).toString('base64')
+      // The strongest contrast with the background, which shows in the corner.
+      const contrast = await page.evaluate(async picture => {
+        const bitmap = await createImageBitmap(await (await fetch('data:image/png;base64,' + picture)).blob())
+        const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')!
+        context.drawImage(bitmap, 0, 0)
+        const { data } = context.getImageData(0, 0, bitmap.width, bitmap.height)
+        const luminance = (at: number) => [0.2126, 0.7152, 0.0722].reduce((sum, weight, i) => {
+          const value = data[at + i] / 255
+          return sum + weight * (value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
+        }, 0.05)
+        const background = luminance(0)
+        return Math.max(...Array.from({ length: data.length / 4 }, (_, i) => {
+          const pixel = luminance(i * 4)
+          return Math.max(pixel, background) / Math.min(pixel, background)
+        }))
+      }, picture)
+      // As WCAG asks of graphics.
+      expect(contrast, `${icon} in ${colorScheme}`).toBeGreaterThan(3)
+    }
+  }
 })
