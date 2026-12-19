@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <id>http://localhost:8000/orbit/</id>
+  <title>Low Orbit</title>
+  <subtitle>Space, explained from the sofa</subtitle>
+  <link href="http://localhost:8000/orbit/"/>
+  <link rel="self" href="http://localhost:8000/orbit/feed.xml"/>
+  <updated>2026-12-17T19:20:00Z</updated>
+  <entry>
+    <id>http://localhost:8000/orbit/tea</id>
+    <title>Why tea is difficult in orbit</title>
+    <link href="http://localhost:8000/orbit/#tea"/>
+    <updated>2026-12-17T19:20:00Z</updated>
+    <published>2026-12-17T19:20:00Z</published>
+    <author><name>Samir Holt</name></author>
+    <content type="html"><![CDATA[<p>Without gravity, hot water doesn’t rise and bubbles don’t leave. You get a warm, fizzy ball that wants to be somewhere else.</p>]]></content>
+  </entry>
+  <entry>
+    <id>http://localhost:8000/orbit/moons</id>
+    <title>How to find four moons with binoculars</title>
+    <link href="http://localhost:8000/orbit/#moons"/>
+    <updated>2026-12-15T18:00:00Z</updated>
+    <published>2026-12-15T18:00:00Z</published>
+    <author><name>Samir Holt</name></author>
+    <content type="html"><![CDATA[<p>Rest your elbows on a wall, aim at Jupiter and wait for your hands to calm down. The little dots in a line are moons.</p>]]></content>
+  </entry>
+  <entry>
+    <id>http://localhost:8000/orbit/night</id>
+    <title>A satellite, a plane or a star?</title>
+    <link href="http://localhost:8000/orbit/#night"/>
+    <updated>2026-12-11T18:00:00Z</updated>
+    <published>2026-12-11T18:00:00Z</published>
+    <author><name>Samir Holt</name></author>
+    <content type="html"><![CDATA[<p>If it blinks, it’s a plane. If it glides and fades, it’s a satellite. If it stays, make a wish.</p>]]></content>
+  </entry>
+</feed>

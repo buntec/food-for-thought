@@ -1,4 +1,6 @@
 mod commands;
+#[cfg(test)]
+mod docs;
 mod plugin;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod service;

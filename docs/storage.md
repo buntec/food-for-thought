@@ -1,5 +1,7 @@
 # Storage
 
+How fft stores the library. To save or move yours, see [back up and restore](backup.md).
+
 fft keeps feeds and articles in one SQLite database in its [data directory](configuration.md#config-file-and-directories).
 
 Feed addresses and plugin options can contain secrets, so only your user can read the database and its backups. fft creates

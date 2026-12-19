@@ -8,7 +8,7 @@ Intel Macs need Nix 2.35 or older, as later versions have no installer for them.
 there, the last release for them. It gets no more updates after 2026, so the package may stop building at some point.
 For Home Manager, use the 26.05 branches of Nixpkgs (`nixpkgs-26.05-darwin`) and Home Manager (`release-26.05`) in your own
 flake too. With these on macOS 15 or older, activation can print `Failed to stop agent … Unrecognized target specifier`. For fft that
-is harmless, as its module stops the service itself. The [release binaries](releases.md) don't depend on any of this.
+is harmless, as its module stops the service itself. The [release binaries](installation.md#download) don't depend on any of this.
 
 ## Try or install it
 
@@ -105,7 +105,7 @@ All are in `programs.fft`.
 | `settings` | [config.toml](configuration.md). Without any, the file stays yours to write |
 | `plugins` | [Plugins](plugins.md) by name, as files or text |
 | `service.enable` | Run the server in the background, from login |
-| `service.tailscale` | Make the reader available over [Tailscale](configuration.md#tailscale) |
+| `service.tailscale` | Make the reader available over [Tailscale](remote-access.md#tailscale) |
 | `configDir`, `dataDir` | Default to [fft's usual directories](configuration.md#config-file-and-directories), following `xdg.configHome` and `xdg.dataHome` on Linux |
 
 Home Manager runs fft on the settings and loads the plugins while building. A mistake stops the build, and nothing

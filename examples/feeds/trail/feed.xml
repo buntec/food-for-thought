@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <id>http://localhost:8000/trail/</id>
+  <title>Slow Trails</title>
+  <subtitle>Walks that take all day</subtitle>
+  <link href="http://localhost:8000/trail/"/>
+  <link rel="self" href="http://localhost:8000/trail/feed.xml"/>
+  <updated>2026-12-17T16:05:00Z</updated>
+  <entry>
+    <id>http://localhost:8000/trail/fog</id>
+    <title>Over the ridge in fog</title>
+    <link href="http://localhost:8000/trail/#fog"/>
+    <updated>2026-12-17T16:05:00Z</updated>
+    <published>2026-12-17T16:05:00Z</published>
+    <author><name>Lea Brandt</name></author>
+    <content type="html"><![CDATA[<p>There was no view at all, and it was still the best walk of the month. Sounds come closer when you can’t see.</p>]]></content>
+  </entry>
+  <entry>
+    <id>http://localhost:8000/trail/boots</id>
+    <title>Boots, after a thousand kilometres</title>
+    <link href="http://localhost:8000/trail/#boots"/>
+    <updated>2026-12-13T16:05:00Z</updated>
+    <published>2026-12-13T16:05:00Z</published>
+    <author><name>Lea Brandt</name></author>
+    <content type="html"><![CDATA[<p>The soles are done, the laces are new, and the left one still squeaks.</p>]]></content>
+  </entry>
+</feed>

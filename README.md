@@ -3,27 +3,29 @@
 [![CI](https://github.com/buntec/food-for-thought/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/buntec/food-for-thought/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-A modern and extensible self-hosted feed reader.
+fft is a feed reader that you run yourself. It is one small program for macOS or Linux, with your feeds and everything you
+read in a single file on your own computer. No account and no cloud service.
+
+![The reader with folders and feeds on the left, a list of articles, and an open article about a lighthouse](docs/images/reader.png)
+
+<p align="center">
+  <img src="docs/images/phone-list.png" width="270" alt="The list of unread articles on a phone">
+  &nbsp;&nbsp;
+  <img src="docs/images/phone-article.png" width="270" alt="An article on a phone">
+</p>
+
+- **Reads everything:** RSS, Atom and JSON Feed. For sites without a feed, use [CSS selectors or a small Luau plugin](docs/plugins.md).
+- **On every screen:** made for desktop and phone, with keyboard shortcuts, dark mode and live updates.
+- **At home or away:** open it on your phone [over Tailscale](docs/remote-access.md#tailscale) by scanning a code, or behind a password.
+- **Yours to organize:** folders, tags, stars, full-text search, and [transforms](docs/cli.md#transforms) that edit, tag or drop articles.
+- **Easy to leave:** OPML import and export, a [command line](docs/cli.md) with JSON output, and an [HTTP API](docs/api.md).
 
 > [!NOTE]
 > Food for Thought is in early development. There are no releases yet, and anything may still change.
 
-## What works today
+## Quick start
 
-- A reader in the browser, for desktop and phone, with keyboard shortcuts and live updates
-- RSS, Atom and JSON Feed, found from a site's address
-- [CSS selectors or Luau plugins](docs/plugins.md) for sites without feeds
-- [Luau transforms](docs/plugin-api.md#transform) to edit, tag or drop entries from any feed
-- Folders, with OPML import and export
-- Scheduled refreshes that back off when a site has problems
-- An HTTP API, and password sign-in for remote access
-- [Access from your phone](docs/configuration.md#tailscale) and other devices over Tailscale, without a password
-
-Planned next is full-text search.
-
-## Install
-
-Build it from source with stable Rust, Node.js 24 and [just](https://just.systems/):
+Until the first release, build it with stable Rust, Node.js 24 and [just](https://just.systems/):
 
 ```sh
 git clone https://github.com/buntec/food-for-thought.git
@@ -31,46 +33,42 @@ cd food-for-thought
 just install
 ```
 
-This builds the frontend and installs `fft` into Cargo's bin directory. The binary needs nothing else to run.
+Or use [Nix](docs/nix.md). Releases will add [downloads, Homebrew and Docker](docs/installation.md). Then start it and open http://localhost:3000:
 
-With [Nix](docs/nix.md), `nix run github:buntec/food-for-thought -- serve` does it all. There is also a Home Manager module.
+```sh
+fft serve
+```
 
-## Quick start
+Add a site there, or import your feeds from another reader. The same works in a terminal:
 
 ```sh
 fft add https://example.org/      # follow a site or feed
-fft import subscriptions.opml     # or bring your feeds from another reader
-fft list                          # your feeds
-fft entries                       # the latest articles
-fft serve                         # refresh feeds on schedule and serve http://127.0.0.1:3000
-fft serve --tailscale             # the same, and also for your devices on Tailscale
+fft import subscriptions.opml     # bring your feeds from another reader
+fft service install               # run in the background, from login
 ```
 
-The server only accepts connections from your own computer unless you
-[set up remote access](docs/configuration.md#remote-access).
+[First steps](docs/getting-started.md) continues from here.
 
 ## Documentation
 
-| Guide | Contents |
+| Using fft | |
 | --- | --- |
+| [Installation](docs/installation.md) | Download, Homebrew, [Docker](docs/deployment.md#docker-compose), [Nix](docs/nix.md) or from source |
+| [First steps](docs/getting-started.md) | Import your feeds and start reading |
+| [Read on other devices](docs/remote-access.md) | With Tailscale, or a password and HTTPS |
+| [Run in the background](docs/deployment.md) | As a service or in Docker |
+| [Configuration](docs/configuration.md) | Settings, directories and listeners |
 | [Command line](docs/cli.md) | Every command, with JSON output and exit codes |
-| [Sites without feeds](docs/plugins.md) | Tutorial: from CSS selectors to your own plugin, and editor setup |
-| [Plugin API](docs/plugin-api.md) | Reference with limits, sandbox and versioning |
-| [Example plugins](examples/README.md) | Scrapers, a JSON API and transforms |
-| [Configuration and access](docs/configuration.md) | Settings, directories, listeners and passwords |
-| [Nix](docs/nix.md) | The flake, and a declarative setup with Home Manager |
-| [Storage](docs/storage.md) | The database, automatic backups and migrations |
+| [Back up and restore](docs/backup.md), [upgrading](docs/upgrading.md) | Keep your library safe. What's new is in the [changelog](CHANGELOG.md) |
+| [Troubleshooting](docs/troubleshooting.md) | Messages and what to do about them |
+| [Security](SECURITY.md) | What fft protects against, known risks, and how to report a problem |
+
+| Extending fft | |
+| --- | --- |
+| [Sites without feeds](docs/plugins.md) | Tutorial: from CSS selectors to your own plugin |
+| [Plugin API](docs/plugin-api.md), [examples](examples/README.md) | Reference, and plugins to start from |
 | [Reader API](docs/api.md) | The HTTP API and live updates |
-| [Architecture](docs/architecture.md) | How fft is built, and why |
-| [Feed ingestion](docs/ingestion.md) | Fetching, scheduling and recognizing articles |
-| [Releases](docs/releases.md) | Supported systems, upgrades and [changelog](CHANGELOG.md) |
-| [Development](docs/development.md) | Setup, recipes and conventions |
-| [Security](SECURITY.md) | Reporting a problem, what fft protects against and known risks |
-
-## Development
-
-`just dev` starts fft with hot reload and opens the browser. `just` lists the other recipes. `just ci`
-and `just test-browser` run everything CI checks. See [Development](docs/development.md).
+| [Development](docs/development.md) | Setup, recipes and conventions. See also [architecture](docs/architecture.md), [ingestion](docs/ingestion.md), [storage](docs/storage.md), [search](docs/search.md) and [releases](docs/releases.md) |
 
 ## License
 

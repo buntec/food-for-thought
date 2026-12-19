@@ -30,6 +30,25 @@ fft plugin test examples/stories.lua --url http://localhost:8000/stories/ --repl
 To use an example as a start for your own plugin, copy it to the `plugins` folder under your
 [config directory](../docs/configuration.md#config-file-and-directories). Change its `name` along with the filename.
 
+## Sample feeds
+
+[feeds](feeds) has five made-up sites with feeds, to try fft or take screenshots. Serve them from the repository's
+root, with the other site stopped as both use port 8000:
+
+```sh
+python3 -m http.server 8000 --bind 127.0.0.1 --directory examples/feeds
+```
+
+Then, in another terminal, import them into a library of their own:
+
+```sh
+export FFT_CONFIG_DIR="$(mktemp -d)" FFT_DATA_DIR="$(mktemp -d)"
+fft import examples/feeds/subscriptions.opml
+fft serve --port 3001
+```
+
+Open http://localhost:3001.
+
 ## Record again
 
 CI runs every example against its saved responses. After changing the site or a plugin's requests, delete the

@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width">
+  <title>Small Bytes</title>
+  <link rel="icon" type="image/svg+xml" href="icon.svg">
+  <link rel="alternate" type="application/atom+xml" href="feed.xml" title="Small Bytes">
+</head>
+<body>
+  <h1>Small Bytes</h1>
+  <p>Programming in the small</p>
+  <h2 id="cache">The fastest request is the one you don’t make</h2>
+  <article><p>Before tuning a query, count how often it runs. Ours ran once per row, for a list that nobody scrolled.</p><pre><code>let total: u64 = feeds.iter().map(|f| f.unread).sum();</code></pre></article>
+  <h2 id="names">Naming things, once more</h2>
+  <article><p>If the comment explains the name, use the comment as the name.</p></article>
+  <h2 id="delete">A good day’s work: minus 400 lines</h2>
+  <article><p>Nobody missed the feature. Nobody had found it either.</p></article>
+</body>
+</html>

@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <id>http://localhost:8000/bytes/</id>
+  <title>Small Bytes</title>
+  <subtitle>Programming in the small</subtitle>
+  <link href="http://localhost:8000/bytes/"/>
+  <link rel="self" href="http://localhost:8000/bytes/feed.xml"/>
+  <updated>2026-12-18T10:10:00Z</updated>
+  <entry>
+    <id>http://localhost:8000/bytes/cache</id>
+    <title>The fastest request is the one you don’t make</title>
+    <link href="http://localhost:8000/bytes/#cache"/>
+    <updated>2026-12-18T10:10:00Z</updated>
+    <published>2026-12-18T10:10:00Z</published>
+    <author><name>Yuki Tran</name></author>
+    <content type="html"><![CDATA[<p>Before tuning a query, count how often it runs. Ours ran once per row, for a list that nobody scrolled.</p><pre><code>let total: u64 = feeds.iter().map(|f| f.unread).sum();</code></pre>]]></content>
+  </entry>
+  <entry>
+    <id>http://localhost:8000/bytes/names</id>
+    <title>Naming things, once more</title>
+    <link href="http://localhost:8000/bytes/#names"/>
+    <updated>2026-12-16T10:10:00Z</updated>
+    <published>2026-12-16T10:10:00Z</published>
+    <author><name>Yuki Tran</name></author>
+    <content type="html"><![CDATA[<p>If the comment explains the name, use the comment as the name.</p>]]></content>
+  </entry>
+  <entry>
+    <id>http://localhost:8000/bytes/delete</id>
+    <title>A good day’s work: minus 400 lines</title>
+    <link href="http://localhost:8000/bytes/#delete"/>
+    <updated>2026-12-10T10:10:00Z</updated>
+    <published>2026-12-10T10:10:00Z</published>
+    <author><name>Yuki Tran</name></author>
+    <content type="html"><![CDATA[<p>Nobody missed the feature. Nobody had found it either.</p>]]></content>
+  </entry>
+</feed>

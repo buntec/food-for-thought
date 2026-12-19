@@ -1,6 +1,30 @@
 # Command line
 
-To start fft at login or remove it, see [fft service](deployment.md#native-service).
+| Command | What it does |
+| --- | --- |
+| `fft serve` | Run the [reader](getting-started.md) and refresh feeds. `--port` overrides the [port](configuration.md#server), `--tailscale` adds [your other devices](remote-access.md#tailscale) |
+| `fft service install`, `fft service remove` | Run it [in the background](deployment.md#native-service), from login, or stop that. `--tailscale` as above |
+| `fft add` | Follow [a feed, site or page](#add-a-feed) |
+| `fft list` | Show feeds with their IDs, unread counts and errors |
+| `fft refresh` | Fetch [now](#refresh), all feeds or some |
+| `fft remove` | [Unsubscribe](#remove-a-feed) and delete the articles |
+| `fft entries`, `fft search` | Show the [latest](#list-articles) articles, or [find](#search-articles) some |
+| `fft import`, `fft export` | Read and write feeds and folders as [OPML](#import-opml) |
+| `fft folder` | Manage [folders](#folders): `list`, `create`, `rename`, `move` and `delete` |
+| `fft tags`, `fft tag` | List and edit [tags](#tags) |
+| `fft retention` | Delete old articles [automatically](#entry-retention) |
+| `fft transforms` | Choose plugins that [edit or drop](#transforms) articles |
+| `fft plugin` | [Develop](#develop-a-plugin) and inspect plugins |
+| `fft config` | Check the [configuration](configuration.md) and show where it is |
+| `fft set-password` | Set the password for [remote access](remote-access.md#password) |
+
+These options work with every command:
+
+| Option | What it does |
+| --- | --- |
+| `--json` | Print [JSON](#output-and-exit-codes), and never ask anything |
+| `--config-dir`, `--data-dir` | Use [other directories](configuration.md#config-file-and-directories) |
+| `--help` | Explain a command and its options. `fft --version` prints the version |
 
 Run these commands with or without `fft serve`. They use the same local database.
 While running, `fft serve` automatically refreshes due feeds and streams
@@ -20,9 +44,6 @@ fft refresh 1 3
 fft refresh --json
 fft remove 1
 ```
-
-`fft --help` lists every command, and `fft <command> --help` its options.
-[Configuration](configuration.md) covers `serve`, with `--tailscale` for access from other devices, `config` and `set-password`.
 
 ## Add a feed
 

@@ -1,7 +1,7 @@
 # Follow a site without a feed
 
 This tutorial starts with a page that needs no code and ends with your own plugin. It uses a small made-up site
-that you run yourself, so every step gives the results shown here. You need fft [installed](../README.md#install), its
+that you run yourself, so every step gives the results shown here. You need fft [installed](installation.md), its
 repository, Python 3 to serve the site, and a text editor.
 
 - [Set up](#set-up)
