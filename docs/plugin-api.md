@@ -216,7 +216,7 @@ run programs, see your library beyond the entries it transforms, or reach undecl
 what it sees to the hosts it declares, so check `hosts` in `fft plugin list`.
 
 fft looks for a feed's icon on its `site_url`, also only on the declared hosts. Declare the site's host, and that of its
-icon if it differs, to get one.
+icon if it differs, to get one. fft notices a newly declared host within a week.
 
 Every run starts from scratch in its own process. Globals don't survive. Use `ctx.kv` for that.
 

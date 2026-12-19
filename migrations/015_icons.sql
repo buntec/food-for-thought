@@ -8,6 +8,8 @@ UPDATE feeds SET etag=NULL, last_modified=NULL
 CREATE TABLE icons (
     hash TEXT PRIMARY KEY,
     mime TEXT NOT NULL,
+    -- Pixels of the original's longer side, very large for an SVG.
+    size INTEGER NOT NULL,
     data BLOB NOT NULL
 ) STRICT;
 

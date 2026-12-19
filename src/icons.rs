@@ -24,7 +24,7 @@ use image::{Icon, MAX_BYTES, SHARP};
 const DAY: i64 = 86400;
 /// After an answer, with or without an icon.
 const CHECK_AGAIN: i64 = 30 * DAY;
-/// After the site could not be asked.
+/// After a site could not be asked, or a plugin may not ask it.
 const RETRY: i64 = 7 * DAY;
 const MAX_JOBS: usize = 4;
 const IDLE: Duration = Duration::from_secs(5);
@@ -215,7 +215,11 @@ impl Fetcher {
                     matches!(response.status, StatusCode::NOT_FOUND | StatusCode::GONE);
                 None
             }
-            Ok(ControlFlow::Break(())) => None,
+            // The plugin may declare the host later.
+            Ok(ControlFlow::Break(())) => {
+                self.is_final = false;
+                None
+            }
             Err(error) => {
                 self.is_final &= !matches!(error, HttpError::Timeout | HttpError::Request(_));
                 None
@@ -383,9 +387,10 @@ impl Storage {
             let tx = db.transaction()?;
             // The feed may be gone or point to another site by now. The claim
             // already scheduled another check.
-            let current: Option<Option<String>> = tx
+            let current: Option<(Option<String>, u32)> = tx
                 .query_row(
-                    "SELECT i.hash FROM feed_icons i JOIN feeds f ON f.id=i.feed_id
+                    "SELECT i.hash,coalesce(c.size,0) FROM feed_icons i JOIN feeds f ON f.id=i.feed_id
+                     LEFT JOIN icons c ON c.hash=i.hash
                      WHERE f.id=? AND f.url=? AND f.site_url IS ? AND f.icon_urls=?",
                     params![
                         site.feed_id,
@@ -393,19 +398,22 @@ impl Storage {
                         site.site_url,
                         serde_json::Value::from(site.icon_urls).to_string()
                     ],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;
-            let Some(current) = current else {
+            let Some((current, size)) = current else {
                 return Ok(());
             };
-            let hash = if found.is_final || current.is_none() {
+            // While a better one may be out of reach, keep the current icon unless
+            // the new one is as good. Some sites always refuse their page to fft.
+            let replaces = found.icon.as_ref().is_some_and(|icon| icon.size >= size);
+            let hash = if found.is_final || replaces {
                 match found.icon {
                     Some(icon) => {
                         let hash = crate::feeds::digest_hex(&icon.data);
                         tx.execute(
-                            "INSERT OR IGNORE INTO icons(hash,mime,data) VALUES(?,?,?)",
-                            params![hash, icon.mime, icon.data],
+                            "INSERT OR IGNORE INTO icons(hash,mime,size,data) VALUES(?,?,?,?)",
+                            params![hash, icon.mime, icon.size, icon.data],
                         )?;
                         Some(hash)
                     }

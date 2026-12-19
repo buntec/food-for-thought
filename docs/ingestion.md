@@ -201,7 +201,7 @@ The first one that is actually sharp wins, otherwise the largest. Declared icons
 and bases over 8 KiB and everything after the first 1024 icon links of a page are ignored, and the same address counts once.
 
 A plugin chooses its feed's `site_url`, so for its feeds the pages, icons and all redirects are limited to the `hosts`
-it declares. Other requests are skipped without an error. A plugin whose site keeps its icon on another host needs to
+it declares. Other requests are skipped without an error, and tried again after 7 days in case the plugin then declares the host. A plugin whose site keeps its icon on another host needs to
 declare that host too.
 
 **Checks.** `src/icons/image.rs` goes by content, not by the declared type. Files are limited to 1 MiB, embedded ones
@@ -215,7 +215,7 @@ security policy with `sandbox` that allows only inline styles and `data:` images
 any other way.
 
 **Replacing.** A final answer replaces the stored icon, or removes it if the site has none any more. Timeouts, server
-errors and refused requests are not final and keep it. Triggers delete an icon that no feed uses and count a changed
+errors and refused requests are not final and keep it, unless the icon found is at least as large. Triggers delete an icon that no feed uses and count a changed
 icon as a change of feeds, which tells open readers. Migration 015 clears the validators of existing feeds once, as
 a 304 would never reveal the icon the feed names.
 

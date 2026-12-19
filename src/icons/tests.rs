@@ -539,8 +539,26 @@ async fn plugin_hosts_limit_pages_icons_and_redirects() {
     web.set("/favicon.ico", png(64));
     let http = HttpClient::new().unwrap().background();
     let found = find(http.clone(), Some(vec![]), &site).await;
-    assert!(found.icon.is_none());
+    assert!(found.icon.is_none() && !found.is_final);
     assert_eq!(web.requests(), [""; 0]);
     let hosts = Some(vec!["127.0.0.1".into()]);
     assert!(find(http, hosts, &site).await.icon.is_some());
+}
+
+#[tokio::test]
+async fn blurred_icons_are_updated_though_the_page_is_refused() {
+    let web = Web::start().await;
+    let library = Library::new().await;
+    let id = library.add(&web, "feed").await;
+    web.fail("/", 403, "");
+    let mut icons = Vec::new();
+    for (i, side) in (0..).zip([32, 40, 16]) {
+        web.set("/favicon.ico", png(side));
+        assert_eq!(library.check(i * RETRY).await, 1);
+        icons.push(library.icon(id).await.unwrap());
+    }
+    assert_ne!(icons[0], icons[1]);
+    // Worse than the one from before.
+    assert_eq!(icons[1], icons[2]);
+    assert_eq!(library.stored().await, 1);
 }
