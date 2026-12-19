@@ -45,11 +45,13 @@ the listener address and reason for policy rejections.
   fifteen in total in a rolling minute. Successful checks free their slots. Clients
   behind the same proxy or NAT share a peer limit. Repeated failures can keep that
   peer or listener locked out while other listeners remain available.
-* `proxy` is for a trusted proxy you run yourself. [Tailscale access](#tailscale) needs no listener of its own here. It requires a dedicated loopback socket, an origin and an exact `identity` matching
+* `proxy` is for a trusted proxy that you run yourself. [Tailscale access](#tailscale) doesn't need it.
+  It requires a dedicated loopback socket, an origin and an exact `identity` matching
   the trusted proxy's Tailscale-User-Login header. The proxy must strip client-supplied
   identity headers and supply its own. Any local process with access to this port can assert
-  that identity, so use this mode only on a trusted host. Requests from Tailscale Funnel are
-  refused here and on `local` listeners.
+  that identity, so use this mode only on a trusted host.
+
+`local` and `proxy` listeners refuse requests from Tailscale Funnel.
 
 ## Tailscale
 
@@ -87,6 +89,7 @@ after a crash.
 | Tailscale is stopped or signed out | Use the Tailscale app, or run `tailscale up` |
 | HTTPS isn't enabled for the tailnet | Open the link that fft shows, as an admin of the tailnet. Machine names then appear in public certificate logs |
 | fft isn't allowed to change the setup, on Linux | Run `sudo tailscale set --operator=USER` once, with the user that runs fft |
+| fft shows an address, but a device can't open it | Check that the device is connected to the same tailnet, that the tailnet's access rules let it reach this port, and that this machine doesn't block incoming connections ("shields up") |
 
 Any program on this machine could pretend to be a Tailscale user, as with the passwordless local address. Use it only on
 a machine whose users you trust.
