@@ -36,9 +36,13 @@ use tower_http::timeout::TimeoutBody;
 pub(super) struct Limits {
     /// For complete request headers, from connecting or from the last response.
     headers: Duration,
-    /// Without any progress in a request body or a response. Not a limit on the
-    /// whole transfer, as large ones take long on slow connections.
-    stall: Duration,
+    /// Without any progress in a request body. Not a limit on the whole transfer, as
+    /// large ones take long on slow connections.
+    upload: Duration,
+    /// Without any progress in sending a response. The system only accepts more data
+    /// once a good part of its buffer is free, up to a megabyte or so. With a slow
+    /// client, that looks like no progress for a while.
+    response: Duration,
     /// Open connections. More wait until one closes.
     total: usize,
     /// Open connections from one address. More are closed.
@@ -51,7 +55,8 @@ pub(super) struct Limits {
 /// router, in Docker or behind a proxy on another machine.
 pub(super) const LIMITS: Limits = Limits {
     headers: Duration::from_secs(10),
-    stall: Duration::from_secs(30),
+    upload: Duration::from_secs(30),
+    response: Duration::from_secs(120),
     total: 128,
     per_peer: 64,
 };
@@ -114,7 +119,7 @@ async fn connection(
     let service = service_fn(|request: hyper::Request<Incoming>| {
         used.store(true, Ordering::Relaxed);
         let mut request: Request =
-            request.map(|body| Body::new(TimeoutBody::new(limits.stall, body)));
+            request.map(|body| Body::new(TimeoutBody::new(limits.upload, body)));
         request.extensions_mut().insert(ConnectInfo(peer));
         let app = app.clone();
         async move { Ok::<_, Infallible>(app.oneshot(request).await.unwrap_or_else(|e| match e {})) }
@@ -125,7 +130,10 @@ async fn connection(
         http1::Builder::new()
             .timer(TokioTimer::new())
             .header_read_timeout(limits.headers)
-            .serve_connection(TokioIo::new(StallTimeout::new(io, limits.stall)), service)
+            .serve_connection(
+                TokioIo::new(StallTimeout::new(io, limits.response)),
+                service
+            )
     );
     // Errors are about this client only, such as a timeout or a lost connection.
     tokio::select! {

@@ -9,6 +9,7 @@ use futures_util::stream;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
+    sync::Notify,
     task::JoinHandle,
     time::timeout,
 };
@@ -17,7 +18,8 @@ use super::*;
 
 const SHORT: Limits = Limits {
     headers: Duration::from_millis(600),
-    stall: Duration::from_secs(2),
+    upload: Duration::from_secs(2),
+    response: Duration::from_secs(2),
     total: 20,
     per_peer: 20,
 };
@@ -50,11 +52,15 @@ impl Listener for From {
 struct Server {
     address: SocketAddr,
     stop: watch::Sender<()>,
+    /// Signals that the slow handler has started.
+    slow: Arc<Notify>,
     task: JoinHandle<()>,
 }
 
 impl Server {
     async fn start(limits: Limits, peers: &[&'static str]) -> Self {
+        let slow = Arc::new(Notify::new());
+        let started = slow.clone();
         let app = Router::new()
             .route("/", get(|| async { "ok" }))
             .route(
@@ -68,7 +74,8 @@ impl Server {
             )
             .route(
                 "/slow",
-                get(|| async {
+                get(async move || {
+                    started.notify_one();
                     sleep(Duration::from_secs(1)).await;
                     "done"
                 }),
@@ -89,6 +96,7 @@ impl Server {
         Self {
             address,
             stop,
+            slow,
             task: tokio::spawn(serve(listener, app, stopped, limits)),
         }
     }
@@ -160,7 +168,7 @@ async fn keeps_live_streams_and_slow_handlers() {
         .send(b"GET /events HTTP/1.1\r\nHost: fft\r\n\r\n")
         .await;
     let started = Instant::now();
-    while started.elapsed() < SHORT.stall + SHORT.headers {
+    while started.elapsed() < SHORT.response + SHORT.headers {
         read_until(&mut events, "tick").await;
     }
     let mut slow = server
@@ -182,7 +190,7 @@ async fn bodies_may_be_slow_but_not_stall() {
             slow.write_all(b"abc").await.unwrap();
         }
         read_until(&mut slow, "\r\n\r\n30").await;
-        assert!(started.elapsed() > SHORT.stall);
+        assert!(started.elapsed() > SHORT.upload);
     };
     let (answer, ()) = tokio::join!(rest(&mut stalled), upload);
     assert!(answer.starts_with("HTTP/1.1 400"), "{answer}");
@@ -192,7 +200,9 @@ async fn bodies_may_be_slow_but_not_stall() {
 async fn responses_may_be_slow_but_not_stall() {
     let limits = Limits { total: 1, ..SHORT };
     let server = Server::start(limits, &[]).await;
-    let request = b"GET /large HTTP/1.1\r\nHost: fft\r\nConnection: close\r\n\r\n";
+    // Without `Connection: close`, so that the time for the next request must not
+    // start before this response is out.
+    let request = b"GET /large HTTP/1.1\r\nHost: fft\r\n\r\n";
     let mut slow = server.send(request).await;
     let started = Instant::now();
     let mut received = 0;
@@ -210,14 +220,14 @@ async fn responses_may_be_slow_but_not_stall() {
     }
     // The last read was incomplete, as the headers come on top.
     assert_eq!(received, LARGE / 12 * 12);
-    assert!(started.elapsed() > SHORT.stall);
+    assert!(started.elapsed() > SHORT.response);
     drop(slow);
 
     // Without reading, the connection has to make room for the next one.
     let _stalled = server.send(request).await;
     let started = Instant::now();
     read_until(&mut server.send(GET).await, "ok").await;
-    assert!(started.elapsed() >= SHORT.stall);
+    assert!(started.elapsed() >= SHORT.response);
 }
 
 #[tokio::test]
@@ -300,8 +310,7 @@ async fn shutdown_finishes_requests_and_closes_unused_connections() {
     let mut slow = server
         .send(b"GET /slow HTTP/1.1\r\nHost: fft\r\n\r\n")
         .await;
-    // Let the request arrive.
-    sleep(Duration::from_millis(300)).await;
+    timeout(SOON, server.slow.notified()).await.unwrap();
     server.stop.send(()).unwrap();
     timeout(SOON, server.task).await.unwrap().unwrap();
     assert!(rest(&mut slow).await.ends_with("done"));

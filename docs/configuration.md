@@ -61,7 +61,8 @@ These apply to every listener and can't be changed:
 | --- | --- |
 | Time for complete request headers, and for staying open between requests | 10 seconds |
 | Time for the password when signing in | 10 seconds |
-| Time without any progress in an upload or a response | 30 seconds |
+| Time without any progress in an upload | 30 seconds |
+| Time without any progress in sending a response | 2 minutes |
 | Open connections of a listener. More wait until one closes | 128 |
 | Open connections from one address, or one /64 network with IPv6. More are closed | 64 |
 
