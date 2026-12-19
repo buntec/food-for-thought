@@ -16,12 +16,13 @@ Every food-for-thought epic holds a copy of this file. Epic E26 commits it to th
 - TanStack Query for server state, with [Reader API](api.md) types generated from Rust using ts-rs and checked by the test suite.
 - Keyboard shortcuts are defined once in `frontend/src/shortcuts.ts`, which also generates the `?` overlay. They use plain keys without Ctrl, Alt or Cmd, and users can turn them off. Every action is also available without them.
 - Icons come from [Lucide](https://lucide.dev), as the theme's own do, through `frontend/src/icons.tsx`, so that only those in use are in the bundle. Names built into Astryx come first. A button with only an icon has an accessible name and a tooltip that names its shortcut.
-- The app's own files, fonts and icons included, never load from other servers. Only feed content may, such as images in articles.
+- The app's own files, fonts and icons included, never load from other servers. Only feed content may, such as images in articles. Site icons come from fft's own copies.
 
 ## Backend
 - `tokio` and `axum`; `feed-rs` for parsing RSS, Atom and JSON Feed; `rust-embed` for the frontend. The build also stores a gzipped copy of scripts and styles for the server to send, as phones may be on slow connections.
 - The CLI and server share one core library. CLI commands work on the database directly, with or without a server running.
 - Each `fft serve` process runs one scheduler across listeners. Manual HTTP refreshes share it and the HTTP transport. Stop scheduling and close live streams when draining listeners.
+- `fft serve` looks for [site icons](ingestion.md#site-icons-task-232) in a task of its own, with a separate budget of requests, so that feeds never wait for them.
 - SQLite triggers update a single row of library change counters in the transaction that owns each change. One server task samples that row twice a second for all clients, including changes from CLI processes. A bounded broadcast channel carries [live updates](api.md#live-updates). Reload on every connection or overflow.
 - The reader applies live updates in place and never adds new arrivals to an open list. Each visible tab holds one event stream, hidden tabs hold none.
 - Built-in feeds and plugins implement the same internal `Source` interface. [Feed ingestion](ingestion.md) has the details.
@@ -46,7 +47,7 @@ Every food-for-thought epic holds a copy of this file. Epic E26 commits it to th
 - Entries have stable integer IDs, which keeps a Google Reader-compatible API possible later. Reader pages and mark-read operations use the maximum arrival ID from the initial list as an inclusive cutoff.
 - Store original HTML and sanitize it when serving, so sanitizer fixes apply to old entries. The [entry detail route](api.md#reading) rebuilds an allowlisted fragment with HTTP(S) images as the only embeds. Keep the shell CSP as a second layer.
 - Deleting an entry keeps its identity and keys as a tombstone so refresh cannot bring it back as unread. [Retention](ingestion.md#state-and-retention) is opt-in. Starred, unread and tagged entries never expire. The server deletes small batches and runs incremental vacuum in steps of up to 128 pages. After incremental vacuum finishes, request a truncating WAL checkpoint without waiting for readers. Retry a busy checkpoint on a later sweep. For files without pointer maps, only `fft serve` attempts a one-time VACUUM at startup after migration and backup. Failure leaves the library usable and disk reclamation pending until a later server start. Request a truncating WAL checkpoint after the attempt. On reset writers limit the retained WAL to 16 MiB. Allow temporary disk space for the rebuild, backup and WAL.
-- Images are not stored in the database.
+- Images in articles are not stored. The only images in the database are the [feeds' site icons](ingestion.md#site-icons-task-232): checked copies of at most 64 pixels, or SVGs up to 128 KiB, shared between feeds by content hash. In SQLite they follow their feeds without further work: triggers remove an icon with its last feed, backups include them, and the CLI and server see the same ones. `icons` holds the files and `feed_icons` each feed's result and next check, apart from `feeds`, so that a missing icon can't affect a feed's state.
 
 ## Plugins
 - Luau through `mlua`. Read `plugins/<name>.lua` under the config directory on each invocation. Only config and state live in the database.

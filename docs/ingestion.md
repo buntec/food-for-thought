@@ -172,6 +172,53 @@ after pruning may deliver it as a new arrival.
 
 A matching publisher ID can still suppress a deleted item. With an unknown publisher ID, a fallback match to a tombstone additionally requires a matching nonempty title/date fingerprint or matching nonempty content. This lets a new ID at a recycled URL through. With no ID, identical missing metadata also counts, so a bare link stays deleted. If both the ID and supporting evidence change, an expired article can reappear. No article text is retained in these fingerprints.
 
+## Site icons (task 232)
+
+`src/icons.rs` finds the icons that the reader shows beside feed names. It runs only in `fft serve`, so a feed added
+with the CLI gets its icon once a server runs. Nothing waits for it: up to four feeds are checked at once through
+`HttpClient::background()`, which has its own budget of one request per host and a 10-second timeout. Results and
+failures go only to `feed_icons`, never to `feeds`.
+
+**When.** A feed is due once it has been fetched successfully. Claiming it moves its next check to a day later, so
+other processes skip it and a crash doesn't repeat at once. The next check is 30 days after an answer, with or without
+an icon, and 7 days after the site was out of reach. A changed feed URL, site URL or `icon_urls` brings it forward, but
+to no less than a day after the last check, as a feed can change them on every fetch. Correcting a feed's address by
+hand drops its icon and checks right away.
+
+**Where.** Read the feed's `site_url`. Without one, read the subscribed page for `css` and plugin feeds. If that page
+declares no icon, read the front page of the host. Candidates in order, at most six of them from the page:
+
+1. SVG icons the page declares
+2. Declared icons of at least 48 pixels, smallest first. That is sharp for 16 pixels on a phone
+3. Declared icons without a size
+4. The feed's own (`FeedDetails.icon_urls`, up to two): Atom `icon`, then `logo`, RSS `image`, JSON Feed `favicon`, then `icon`
+5. `apple-touch-icon`
+6. Declared smaller icons
+7. `/favicon.ico`
+8. Icons only for dark mode, if nothing else was found
+
+The first one that is actually sharp wins, otherwise the largest. Declared icons may be `data:` URLs. Addresses
+and bases over 8 KiB and everything after the first 1024 icon links of a page are ignored, and the same address counts once.
+
+A plugin chooses its feed's `site_url`, so for its feeds the pages, icons and all redirects are limited to the `hosts`
+it declares. Other requests are skipped without an error, and tried again after 7 days in case the plugin then declares the host. A plugin whose site keeps its icon on another host needs to
+declare that host too.
+
+**Checks.** `src/icons/image.rs` goes by content, not by the declared type. Files are limited to 1 MiB, embedded ones
+included. PNG, ICO, GIF, JPEG, WebP and BMP images of 8 to 2048 pixels are decoded with a memory limit and stored as a
+new PNG of at most 64 pixels. Empty and very wide images don't count. An SVG is stored as it is if it's well-formed
+UTF-8 of up to 128 KiB without entities, deep nesting or many copying elements such as `use`, and has something to
+see: a shape, text or embedded image outside of `defs` and the like, or a copy of one. This reads its structure and
+doesn't render it, so an SVG that is invisible for another reason, such as its colors, still counts. Its scripts and
+links stay in the file. **The headers of `GET /icons/{hash}` make it inert**, also when opened directly: a content
+security policy with `sandbox` that allows only inline styles and `data:` images. Never serve or inline these files
+any other way.
+
+**Replacing.** A final answer replaces the stored icon, or removes it if the site has none any more. Timeouts, server
+errors and refused requests are not final and keep it, unless the icon found is at least as large. Triggers delete an icon that no feed uses and count a changed
+icon as a change of feeds, which tells open readers. Migration 015 clears the validators of existing feeds once, as
+a 304 would never reveal the icon the feed names.
+
 ## CLI subscriptions (task 195)
 
 Use `FeedConfig::builtin(url)` for source `feed` and JSON null. The CLI and API share `FeedConfig::parse_url` to normalize HTTP(S) URLs and remove fragments. Discovery checks `Storage::subscription_id` before each request, including redirect hops. Both add and import recognize current URLs and former URLs recorded in `feed_urls` after permanent redirects, until unsubscribe. The CLI and API call `subscribe_discovered` with a selected result and an optional folder ID. For newly fetched feeds the subscription transaction checks both requested and permanent URLs under the writer lock before inserting the first response and entries atomically. An existing subscription keeps its folder, metadata and schedule. The API stores custom titles separately from publisher metadata. Before recording a permanent redirect to a known subscription, recheck the requested URL under the writer lock. An intervening subscription to that URL takes precedence.

@@ -2,7 +2,7 @@
 export type Code = "invalid_request" | "invalid_url" | "invalid_opml" | "not_found" | "method_not_allowed" | "conflict" | "not_feed" | "fetch_failed" | "rate_limited" | "gone" | "busy" | "changed" | "disabled" | "unsupported" | "internal";
 export type Problem = "gone" | "rate_limited" | "not_feed" | "not_found" | "access_denied" | "server_error" | "unreachable" | "timed_out" | "too_large" | "redirects" | "other";
 export type ApiError = { code: Code, message: string, problem: Problem | null, retry_after_seconds: number | null, };
-export type Feed = { source: string, id: number, url: string, title: string | null, custom_title: string | null, site_url: string | null, folder_id: number | null, unread: number, last_error: string | null, problem: Problem | null, fetch_interval_seconds: number | null, last_success_at: number | null, retry_after_until: number | null, gone_at: number | null, };
+export type Feed = { source: string, id: number, url: string, title: string | null, custom_title: string | null, site_url: string | null, icon: string | null, folder_id: number | null, unread: number, last_error: string | null, problem: Problem | null, fetch_interval_seconds: number | null, last_success_at: number | null, retry_after_until: number | null, gone_at: number | null, };
 export type Folder = { id: number, name: string, unread: number, };
 export type AddFeed = { url: string, folder_id?: number | null, };
 export type Choice = { url: string, title: string | null, error: ApiError | null, };

@@ -22,6 +22,7 @@ impl Source for Fake {
                 details: Some(FeedDetails {
                     title: Some(format!("page {page}")),
                     site_url: Some(config.url.clone()),
+                    ..Default::default()
                 }),
                 state: FetchState {
                     etag: Some(page.to_string()),
@@ -679,6 +680,7 @@ async fn retention_protects_state_and_expires_search_and_tombstones() {
             details: Some(FeedDetails {
                 title: None,
                 site_url: None,
+                ..Default::default()
             }),
             ..Default::default()
         },

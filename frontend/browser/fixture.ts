@@ -1,10 +1,14 @@
 import type { Page } from '@playwright/test'
 import type { Entry, Feed, ImportReport, RefreshResult, Subscription } from '../src/api.generated'
 
+// Black and white on a transparent background, each invisible in one color scheme without some help.
+const icons = { black: '#000', white: '#fff' }
+
 export const longTitle = 'An exceptionally long headline about the Donaudampfschifffahrtsgesellschaftskapitänsmützenabzeichen '
   + 'and everything that followed, in two parts, with an appendix'
 
 /** Serves feeds, folders and 120 entries. Every third entry and feed 2 have a very long title, and feeds 2 and 8 fail.
+ * Feed 1 has a black icon, feed 2 none, feed 3 a white one and feed 4 one that doesn't load, and so on.
  * Any address leads to a site with two similar feeds. Refreshes find nothing new. */
 export async function serve(page: Page, { feeds: count = 12, entries: total = 120, isSignedIn = true, delay = 0 } = {}) {
   const feeds = Array.from({ length: count }, (_, i): Feed => {
@@ -12,6 +16,7 @@ export async function serve(page: Page, { feeds: count = 12, entries: total = 12
     return {
       id: i + 1, source: 'feed', url: `https://feed${i + 1}.test/a/long/path/to/the/feed.xml`,
       title: i === 1 ? longTitle : 'Feed ' + (i + 1), custom_title: null, site_url: null,
+      icon: ['black', null, 'white', 'broken'][i % 4],
       folder_id: i < 4 ? 1 : i < 8 ? 2 : null, unread: i * 1111,
       last_error: isFailing ? 'temporary HTTP failure: 404 Not Found' : null, problem: isFailing ? 'not_found' : null,
       fetch_interval_seconds: null, last_success_at: 1700000000, retry_after_until: null, gone_at: null,
@@ -32,6 +37,11 @@ export async function serve(page: Page, { feeds: count = 12, entries: total = 12
       return route.fulfill({ contentType: 'text/event-stream', body: 'retry: 600000\ndata: {"type":"reload"}\n\n' })
     }
     if (!isSignedIn) return route.fulfill({ status: 401 })
+    if (path.startsWith('icons/')) {
+      const color = icons[path.slice('icons/'.length) as keyof typeof icons]
+      return color ? route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">'
+        + `<circle cx="8" cy="8" r="6" fill="none" stroke="${color}" stroke-width="3"/></svg>` }) : route.fulfill({ status: 404 })
+    }
     const refreshed = /^feeds\/(\d+)\/refresh$/.exec(path)
     const answer = () => {
       if (refreshed) return { feed_id: Number(refreshed[1]), added: 0, error: null, retry_at: null } satisfies RefreshResult

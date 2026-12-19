@@ -13,6 +13,7 @@ The Rust test suite checks the file byte for byte.
 | Request | Body | Result |
 | --- | --- | --- |
 | GET /feeds | | Feed[] including unread counts and refresh status |
+| GET /icons/{icon} | | The image named by a feed's `icon`. Its address changes with its content, so browsers keep it |
 | GET /folders | | Folder[] including unread counts and empty folders |
 | POST /folders | FolderName | FolderId, reusing an existing trimmed name |
 | PUT /folders/{id} | FolderName | 204 after rename, `conflict` for another folder's name |
@@ -30,6 +31,7 @@ The Rust test suite checks the file byte for byte.
 
 Use `custom_title ?? title ?? url` for display. Publisher updates preserve custom titles.
 The CLI uses the same preference for list and entry summaries.
+A null `icon` means that no usable [site icon](ingestion.md#site-icons-task-232) is known. Show a placeholder of the same size.
 The `source` field is `feed` for built-in feeds or `plugin:NAME` for Luau feeds.
 The same URL can have several subscriptions with different sources or options.
 Add plugin subscriptions through the CLI. The API supports listing, organizing,

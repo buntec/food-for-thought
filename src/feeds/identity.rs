@@ -21,7 +21,7 @@ fn fallback(entry: &Entry) -> String {
     format!("hash:{}", digest_hex(data.to_string()))
 }
 
-pub(super) fn digest_hex(data: impl AsRef<[u8]>) -> String {
+pub(crate) fn digest_hex(data: impl AsRef<[u8]>) -> String {
     use std::fmt::Write;
     let digest = Sha256::digest(data);
     let mut key = String::with_capacity(64);

@@ -205,6 +205,7 @@ pub(crate) fn result(value: Value) -> Result<FetchResult, String> {
     let details = FeedDetails {
         title: display_text(&mut fields, "title")?,
         site_url: link(&mut fields, "site_url")?,
+        ..Default::default()
     };
     let entries = items
         .into_iter()

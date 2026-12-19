@@ -122,6 +122,7 @@ pub fn init_server_logging(
 pub mod feeds;
 mod fragment;
 pub mod http;
+mod icons;
 pub mod plugins;
 pub mod retention;
 mod scrape;

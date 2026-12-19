@@ -11,6 +11,7 @@ mod reference;
 mod vm;
 mod worker;
 pub use host::Host;
+pub(crate) use host::declares;
 pub use manifest::Manifest;
 pub use worker::run_worker;
 

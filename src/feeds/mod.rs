@@ -16,6 +16,7 @@ pub use plugin::PluginSource;
 mod builtin;
 pub use builtin::{FeedSource, FetchError, TemporaryError};
 mod identity;
+pub(crate) use identity::digest_hex;
 mod problem;
 pub use problem::Problem;
 mod scheduler;
@@ -47,6 +48,9 @@ pub struct FetchState {
 pub struct FeedDetails {
     pub title: Option<String>,
     pub site_url: Option<String>,
+    /// Images the feed names for itself, best first. Not part of exports or digests.
+    #[serde(skip)]
+    pub icon_urls: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -107,6 +111,16 @@ fn json(row: &Row<'_>, name: &str) -> rusqlite::Result<Value> {
     })
 }
 
+pub(crate) fn strings(row: &Row<'_>, name: &str) -> rusqlite::Result<Vec<String>> {
+    let Value::Array(values) = json(row, name)? else {
+        return Ok(Vec::new());
+    };
+    Ok(values
+        .iter()
+        .filter_map(|value| value.as_str().map(String::from))
+        .collect())
+}
+
 fn feed(row: &Row<'_>) -> rusqlite::Result<Feed> {
     Ok(Feed {
         id: row.get("id")?,
@@ -119,6 +133,7 @@ fn feed(row: &Row<'_>) -> rusqlite::Result<Feed> {
         details: FeedDetails {
             title: row.get("title")?,
             site_url: row.get("site_url")?,
+            icon_urls: strings(row, "icon_urls")?,
         },
         state: FetchState {
             etag: row.get("etag")?,
@@ -311,10 +326,11 @@ fn store_success(
     }
     if let Some(details) = &result.details {
         tx.execute(
-            "UPDATE feeds SET title=?,site_url=?,generation=generation+? WHERE id=?",
+            "UPDATE feeds SET title=?,site_url=?,icon_urls=?,generation=generation+? WHERE id=?",
             params![
                 details.title,
                 details.site_url,
+                Value::from(details.icon_urls.clone()).to_string(),
                 !result.entries.is_empty(),
                 id
             ],
