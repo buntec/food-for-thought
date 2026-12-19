@@ -5,8 +5,11 @@ use reqwest::{Client, Method, RequestBuilder, StatusCode, header};
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::{BufRead, BufReader},
-    os::unix::fs::PermissionsExt,
+    io::{BufRead, BufReader, Read},
+    os::{
+        fd::{FromRawFd, OwnedFd},
+        unix::fs::PermissionsExt,
+    },
     path::PathBuf,
     process::{Child, Command, Stdio},
     sync::mpsc,
@@ -120,6 +123,30 @@ impl World {
     }
 
     fn serve(&self, args: &[&str]) -> Server {
+        let (stdout, child) = std::io::pipe().unwrap();
+        self.serve_to(args, stdout, child.into())
+    }
+
+    /// The same with a terminal, as for people who start fft by hand.
+    fn serve_in_terminal(&self, args: &[&str]) -> Server {
+        let (mut ours, mut theirs) = (0, 0);
+        // SAFETY: both numbers outlive the call, and the rest is optional.
+        let opened = unsafe {
+            libc::openpty(
+                &mut ours,
+                &mut theirs,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(opened, 0);
+        // SAFETY: both were just opened, and nothing else owns them.
+        let (ours, theirs) = unsafe { (OwnedFd::from_raw_fd(ours), OwnedFd::from_raw_fd(theirs)) };
+        self.serve_to(args, fs::File::from(ours), theirs.into())
+    }
+
+    fn serve_to(&self, args: &[&str], stdout: impl Read + Send + 'static, child: Stdio) -> Server {
         // Tests put their own commands first.
         let system = std::env::var("PATH").unwrap();
         let mut child = Command::new(env!("CARGO_BIN_EXE_fft"))
@@ -129,7 +156,7 @@ impl World {
             .env("FFT_CONFIG_DIR", self.dir.path())
             .env("FFT_DATA_DIR", self.dir.path())
             .env("FFT_TAILSCALE", self.path("tailscale"))
-            .stdout(Stdio::piped())
+            .stdout(child)
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
@@ -144,7 +171,7 @@ impl World {
         // Keep the pipes open and empty.
         std::thread::spawn(move || logs.for_each(drop));
         let (send, output) = mpsc::channel();
-        let stdout = BufReader::new(child.stdout.take().unwrap());
+        let stdout = BufReader::new(stdout);
         std::thread::spawn(move || {
             for line in stdout.lines().map_while(Result::ok) {
                 let _ = send.send(line);
@@ -293,7 +320,14 @@ async fn only_allowed_tailscale_users_get_in() {
         server.line(),
         format!("Available on your tailnet: https://{NAME}")
     );
-    let status = server.status().await;
+    let mut status = server.status().await;
+    // Holds only the URL, as the unit tests check.
+    let qr = status.as_object_mut().unwrap().remove("qr").unwrap();
+    let rows = qr.as_array().unwrap();
+    assert!(
+        rows.iter()
+            .all(|row| row.as_str().unwrap().len() == rows.len())
+    );
     assert_eq!(
         status,
         json!({
@@ -352,6 +386,38 @@ async fn only_allowed_tailscale_users_get_in() {
     assert_eq!(direct.send().await.unwrap().status(), 200);
     server.stop();
     world.wait_for_no_sessions();
+}
+
+#[test]
+fn shows_a_qr_code_in_the_terminal() {
+    let world = World::new();
+    let server = world.serve_in_terminal(&["--tailscale"]);
+    assert_eq!(
+        server.line(),
+        format!("Available on your tailnet: https://{NAME}")
+    );
+    assert_eq!(server.line(), "");
+    let mut lines = 0;
+    let after = loop {
+        let line = server.line();
+        // Always dark on light, whatever the terminal's theme.
+        if !line.starts_with("\x1b[38;5;16;48;5;231m") {
+            break line;
+        }
+        assert!(line.ends_with("\x1b[0m"), "{line:?}");
+        lines += 1;
+    };
+    assert!(lines > 15, "{lines}");
+    assert_eq!(after, "");
+    assert!(server.line().starts_with("Scan it with a phone"));
+    server.stop();
+
+    // Files and service logs only get the address.
+    let server = world.serve(&["--tailscale"]);
+    assert!(server.line().ends_with(NAME));
+    let more = server.output.recv_timeout(Duration::from_secs(1));
+    assert!(more.is_err(), "{more:?}");
+    server.stop();
 }
 
 #[tokio::test]

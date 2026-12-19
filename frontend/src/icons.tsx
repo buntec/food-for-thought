@@ -6,7 +6,7 @@ export {
   Plus as Add, Sun as AppearanceLight, Moon as AppearanceDark, SunMoon as AppearanceSystem, ArrowRightLeft as Transfer,
   Pencil as Edit, Download, Mail as Envelope, MailOpen as EnvelopeOpen, Rss as Feed, Folder, FolderPlus, Inbox,
   Keyboard, Link as Address, Merge, FileX as Missing, Newspaper as Article, RefreshCw as Refresh, Trash2 as Remove,
-  History as Retention, Star, Tag, Tags, Minus as TakeAway,
+  Settings, Smartphone as Phone, History as Retention, Star, Tag, Tags, Minus as TakeAway,
 } from 'lucide-react'
 
 export function StarFilled(props: LucideProps) {

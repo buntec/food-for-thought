@@ -136,6 +136,7 @@ mod fragment;
 pub mod http;
 mod icons;
 pub mod plugins;
+mod qr;
 pub mod retention;
 mod scrape;
 pub mod search;

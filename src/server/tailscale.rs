@@ -20,8 +20,9 @@ use tokio::{
 };
 
 use super::{Listener, access::Policy, api::Code};
-use crate::tailscale::{
-    Guard, Machine, Problem, Running, Saved, Tailscale, consent_link, end_leftover,
+use crate::{
+    qr,
+    tailscale::{Guard, Machine, Problem, Running, Saved, Tailscale, consent_link, end_leftover},
 };
 
 /// How often to check that nothing changed outside of fft.
@@ -55,6 +56,9 @@ pub(super) struct Status {
     state: State,
     /// Where to open the reader, while `state` is `on`.
     url: Option<String>,
+    /// A QR code that holds only `url`: its rows from top to bottom, with `1` for
+    /// dark and `0` for light. Show it dark on light, with a light margin of 4.
+    qr: Option<Vec<String>>,
     /// Tailscale logins that may use the reader, while `state` is `on`.
     logins: Vec<String>,
     /// Set while `state` is `problem`.
@@ -66,6 +70,7 @@ impl Status {
         Self {
             state,
             url: None,
+            qr: None,
             logins: Vec::new(),
             problem: None,
         }
@@ -209,9 +214,20 @@ impl Access {
             _ => return,
         };
         if self.options.enable {
-            use std::io::Write;
+            use std::io::{IsTerminal, Write};
             // Logs go to stderr. A closed stdout must not stop the server.
-            let _ = writeln!(std::io::stdout().lock(), "{text}");
+            let mut stdout = std::io::stdout().lock();
+            let _ = writeln!(stdout, "{text}");
+            // Files and service logs can't show it.
+            if let Some(rows) = &status.qr
+                && stdout.is_terminal()
+            {
+                let _ = writeln!(
+                    stdout,
+                    "\n{}\nScan it with a phone that is on the same tailnet.",
+                    qr::terminal(rows)
+                );
+            }
         }
     }
 
@@ -545,10 +561,13 @@ impl Access {
             port,
         } = address;
         let mut pause = self.timing.check;
+        let url = machine.origin(*port);
+        let qr = qr::rows(&url);
         loop {
             // Again after each check, in case it was turned off and on in between.
             self.update(Status {
-                url: Some(machine.origin(*port)),
+                url: Some(url.clone()),
+                qr: qr.clone(),
                 logins: logins.clone(),
                 ..Status::new(State::On)
             });

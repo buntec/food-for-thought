@@ -192,7 +192,7 @@ The answer comes right away, with `starting` while Tailscale is set up, so poll 
 | --- | --- |
 | `off` | Turned off |
 | `starting` | Being set up, usually for a second or two |
-| `on` | Available at `url` for the users in `logins` |
+| `on` | Available at `url` for the users in `logins`. `qr` is a QR code of `url` |
 | `problem` | Not available. Show `problem.message` as text, and `problem.link` if it isn't null |
 
 While there is a `problem`, fft tries again by itself with pauses of up to a minute. Keep polling, as it may go away.
@@ -208,6 +208,9 @@ enabling HTTPS on the linked page.
 | `no_owner` | The machine is tagged and the config allows nobody |
 | `no_port` | All ports fft would use are taken |
 | `failed` | Anything else, with Tailscale's own words in the message |
+
+`qr` has the code's rows from top to bottom, with `1` for dark and `0` for light. It holds only the URL. Show it dark
+on light in every color scheme, with a light margin of four modules, or many phones can't read it.
 
 Turning it off from a device on the tailnet works, and ends that device's connection after the answer.
 There are no live updates about this state.
