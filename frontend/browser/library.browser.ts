@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import type { Feed, Folder, ImportReport } from '../src/api.generated'
+import { serve } from './fixture'
 import { openFeeds, settle } from './layout'
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
@@ -261,4 +262,36 @@ test('exports a file, and says what is special about plugin feeds', async ({ pag
   await page.reload()
   await more(page, 'Import and export…')
   await expect(dialog.getByText('only fft can import them')).toBeVisible()
+})
+
+test('signing out removes the library from the page, and only once it worked', async ({ page }) => {
+  await serve(page, { hasPassword: true })
+  await page.goto('/#feed-1/unread')
+  await page.goto('/#library/unread')
+  await expect(page.getByText('Story 120')).toBeVisible()
+  await openFeeds(page)
+  let status = 500
+  await page.route('**/api/logout', route => status === 204 ? route.fallback() : route.fulfill({ status }))
+  await button(page, 'Sign out').click()
+  await expect(page.getByRole('alert').filter({ hasText: 'Couldn’t sign out. Try again.' })).toBeVisible()
+  await expect(page.getByLabel('Password')).toHaveCount(0)
+  status = 204
+  await button(page, 'Sign out').click()
+  await expect(page.getByLabel('Password')).toBeVisible()
+  await expect(page).toHaveTitle('Sign in · Food for Thought')
+  await expect(page.getByText(/Story|Feed 1/)).toHaveCount(0)
+  // Neither Back nor a reload shows it again.
+  await page.goBack()
+  await expect(page).toHaveURL(/#feed-1\/unread$/)
+  await expect(page.getByLabel('Password')).toBeVisible()
+  await page.reload()
+  await expect(page.getByLabel('Password')).toBeVisible()
+})
+
+test('there is no sign-out without a password', async ({ page }) => {
+  await serve(page)
+  await page.goto('/')
+  await openFeeds(page)
+  await expect(button(page, 'Settings')).toBeVisible()
+  await expect(button(page, 'Sign out')).toHaveCount(0)
 })

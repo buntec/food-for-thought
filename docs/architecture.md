@@ -78,7 +78,7 @@ Every food-for-thought epic holds a copy of this file. Epic E26 commits it to th
 - Tests run a fake command through `FFT_TAILSCALE`. No test may reach the real one, as that would change the developer's tailnet setup.
 - Each configured listener owns its policy. Check Host and Origin before routing, including for embedded files. Require Origin on all methods except GET and HEAD. Allow top-level links to the shell from other sites. Keep private endpoints under `/api`, including live events, where cross-site navigations are denied. Live events also need `Accept: text/event-stream`, or images in an article could use up the browser's connections.
 - Limit failed and pending password checks independently per listener and socket peer IP. Ignore forwarded addresses. Proxied clients share the proxy's limit.
-- `fft set-password` atomically replaces a salted Argon2id hash in the data directory. In-memory sessions belong to one listener and password hash. Check the current hash on every authenticated request. TLS terminates at an external proxy, with the public origin configured explicitly.
+- `fft set-password` atomically replaces a salted Argon2id hash in the data directory. In-memory sessions belong to one listener and password hash. Check the current hash on every authenticated request. [Signing out](api.md#signing-in-and-out) removes only the browser's own session. TLS terminates at an external proxy, with the public origin configured explicitly.
 
 ## Not in v1
 Multi-user support, a Google Reader-compatible API, JavaScript-rendered pages, an embedded Tailscale node, and alternative databases.

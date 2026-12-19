@@ -266,7 +266,10 @@ mod serve {
         let mut response = String::new();
         stream.read_to_string(&mut response).await.unwrap();
         assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
-        assert!(response.ends_with("\r\n\r\nok"), "{response}");
+        assert!(
+            response.ends_with("\r\n\r\n{\"password\":false}"),
+            "{response}"
+        );
     }
 
     #[cfg(unix)]

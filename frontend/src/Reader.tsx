@@ -7,6 +7,7 @@ import { Button } from '@astryxdesign/core/Button'
 import { EmptyState } from '@astryxdesign/core/EmptyState'
 import { Icon } from '@astryxdesign/core/Icon'
 import { Text } from '@astryxdesign/core/Text'
+import type { Health } from './api.generated'
 import { RequestError } from './reading'
 import { App } from './App'
 import { Refresh } from './icons'
@@ -48,6 +49,7 @@ export function Reader() {
 
 function Session({ mode, cycle }: { mode: Mode, cycle: () => void }) {
   const [status, setStatus] = useState<'checking' | 'ready' | 'login' | 'error'>('checking')
+  const [hasPassword, setHasPassword] = useState(false)
   const expire = useCallback(() => setStatus('login'), [])
 
   const [client] = useState(() => {
@@ -68,15 +70,23 @@ function Session({ mode, cycle }: { mode: Mode, cycle: () => void }) {
   useEffect(() => {
     const controller = new AbortController()
     fetch('/api/health', { signal: controller.signal })
-      .then(response => setStatus(response.ok ? 'ready' : response.status === 401 ? 'login' : 'error'))
+      .then(async response => {
+        if (response.ok) setHasPassword((await response.json() as Health).password)
+        setStatus(response.ok ? 'ready' : response.status === 401 ? 'login' : 'error')
+      })
       .catch(() => {
         if (!controller.signal.aborted) setStatus('error')
       })
     return () => controller.abort()
   }, [])
 
+  // Keep nothing of the library once the session is over.
+  useEffect(() => {
+    if (status === 'login') client.clear()
+  }, [status, client])
+
   if (status === 'ready') return <QueryClientProvider client={client}>
-    <App mode={mode} cycle={cycle} onExpired={expire} />
+    <App mode={mode} cycle={cycle} hasPassword={hasPassword} onExpired={expire} />
   </QueryClientProvider>
   if (status === 'login') {
     return (

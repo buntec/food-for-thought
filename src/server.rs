@@ -1,6 +1,6 @@
-use std::{io, net::SocketAddr, time::Duration};
+use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 
-use axum::{Extension, Router, routing::get};
+use axum::{Extension, Json, Router, routing::get};
 use thiserror::Error;
 use tokio::net::TcpListener;
 
@@ -82,7 +82,7 @@ pub async fn serve(
             http.clone(),
         );
         let access = access.clone();
-        move |policy: std::sync::Arc<access::Policy>, stopped: watch::Receiver<()>| {
+        move |policy: Arc<access::Policy>, stopped: watch::Receiver<()>| {
             router()
                 .layer(Extension(storage.clone()))
                 .layer(Extension(events.clone()))
@@ -210,10 +210,24 @@ pub(crate) fn shutdown_signals() -> io::Result<impl AsyncFnMut()> {
     })
 }
 
+/// Tells whoever may use this listener what it offers.
+#[derive(serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct Health {
+    /// Whether this listener uses a password, so that the reader can sign out.
+    password: bool,
+}
+
+async fn health(Extension(policy): Extension<Arc<access::Policy>>) -> Json<Health> {
+    Json(Health {
+        password: policy.has_password(),
+    })
+}
+
 fn router() -> Router {
     let api = api::routes()
         .route("/events", get(events::subscribe))
-        .route("/health", get(|| async { "ok" }));
+        .route("/health", get(health));
     let app = Router::new().nest_service("/api", api);
     #[cfg(embed_frontend)]
     let app = app.fallback_service(get(frontend::serve));
@@ -309,7 +323,11 @@ mod tests {
     use tower::ServiceExt;
 
     async fn request(method: Method, path: &str) -> Response {
+        let listener = super::Listener::local(3000);
+        let address = listener.bind;
+        let policy = listener.policy(address, std::path::Path::new(".")).unwrap();
         super::router()
+            .layer(super::Extension(policy))
             .oneshot(
                 Request::builder()
                     .method(method)

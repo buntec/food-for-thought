@@ -1,6 +1,6 @@
 // Adapted from Astryx table-inbox, copyright Meta Platforms, Inc. and affiliates.
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { defaultRangeExtractor, useVirtualizer, type Range, type VirtualItem } from '@tanstack/react-virtual'
 import { AppShell } from '@astryxdesign/core/AppShell'
 import { SideNav, SideNavItem, type SideNavItemProps } from '@astryxdesign/core/SideNav'
@@ -26,7 +26,7 @@ import type { Entry, EntryDetail, Feed, Folder, Tag } from './api.generated'
 import { Article, date, originalUrl } from './Article'
 import {
   Add, AppearanceDark, AppearanceLight, AppearanceSystem, Article as ArticleIcon, Folder as FolderIcon,
-  FolderPlus, Inbox, Keyboard, Phone, Refresh, Settings, Star, StarFilled, Tag as TagIcon, Tags as TagsIcon, Transfer,
+  FolderPlus, Inbox, Keyboard, Phone, Refresh, Settings, SignOut, Star, StarFilled, Tag as TagIcon, Tags as TagsIcon, Transfer,
 } from './icons'
 import { SiteIcon } from './SiteIcon'
 import { useLive } from './live'
@@ -34,7 +34,7 @@ import { FeedMenu, ManageDialogs, RefreshStatus, Trouble, Welcome, type Managing
 import { FolderMenu } from './ManageLibrary'
 import { name, trouble, useRefresh } from './management'
 import { closeArticle, go, isList, parse, replace, subscribe } from './navigation'
-import { api, queueKey, RequestError, useArrivals, useEntries, useReading } from './reading'
+import { api, limited, queueKey, RequestError, send, useArrivals, useEntries, useReading } from './reading'
 import type { Mode } from './Reader'
 import { ShortcutHelp } from './ShortcutHelp'
 import { hint, useShortcuts, useShortcutSetting } from './shortcuts'
@@ -203,7 +203,9 @@ function FolderItem({ children, ...props }: Omit<SideNavItemProps, 'collapsible'
   </>
 }
 
-export function App({ mode, cycle, onExpired }: { mode: Mode, cycle: () => void, onExpired: () => void }) {
+export function App({ mode, cycle, hasPassword, onExpired }: {
+  mode: Mode, cycle: () => void, hasPassword: boolean, onExpired: () => void,
+}) {
   const [positions] = useState<Positions>(() => new Map())
   const hash = useSyncExternalStore(subscribe, () => location.hash)
   const { scope, filter, id, url, suffix, q, byDate } = parse(hash)
@@ -239,6 +241,13 @@ export function App({ mode, cycle, onExpired }: { mode: Mode, cycle: () => void,
   const [managing, setManaging] = useState<Managing | null>(null)
   const [notice, setNotice] = useState<string>()
   const announce = useAnnounce()
+  const signOut = useMutation({
+    mutationFn: () => send('POST', 'logout', undefined, limited()),
+    onSuccess() {
+      announce('Signed out')
+      onExpired()
+    },
+  })
   const refreshAll = useRef<HTMLButtonElement>(null)
   const closeNav = useRef<HTMLButtonElement>(null)
   // Scroll positions belong to one snapshot of the lists.
@@ -672,6 +681,12 @@ export function App({ mode, cycle, onExpired }: { mode: Mode, cycle: () => void,
           <IconButton size="sm" variant="ghost" label={'Appearance · ' + mode} tooltip={'Appearance · ' + mode}
             icon={<Icon icon={appearance[mode]} />} onClick={cycle} />
         </HStack>
+        {signOut.isError && <Text role="alert">Couldn’t sign out. Try again.</Text>}
+        {/* In a row of its own, as the one above is full on phones. */}
+        {hasPassword && <HStack>
+          <Button size="sm" variant="ghost" label="Sign out" icon={<Icon icon={SignOut} />}
+            isLoading={signOut.isPending} onClick={() => signOut.mutate()} />
+        </HStack>}
       </VStack>}>
       {nav('library', 'All feeds', total(feeds))}
       {failing.length > 0 && <SideNavItem label="Feeds with problems" href="#problems" isSelected={problems}
