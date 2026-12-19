@@ -84,3 +84,8 @@ logins: Array<string>,
 problem: TailscaleProblem | null, };
 export type TailscaleSwitch = { enabled: boolean, };
 export type LibraryEvent = { "type": "reload" } | { "type": "feeds" } | { "type": "entries", added: number, } | { "type": "state" } | { "type": "fetch", feed_id: number, active: boolean, } | { "type": "refresh", completed: number, failed: number, };
+export type Health = {
+/**
+ * Whether this listener uses a password, so that the reader can sign out.
+ */
+password: boolean, };

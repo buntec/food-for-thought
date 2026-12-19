@@ -62,7 +62,13 @@ fn help_and_version_skip_configuration() {
     assert!(help.contains("config") && help.contains("--data-dir"));
     assert_eq!(
         success(fft(tmp.path()).arg("--version")).trim(),
-        concat!("fft ", env!("CARGO_PKG_VERSION"))
+        concat!(
+            "fft ",
+            env!("CARGO_PKG_VERSION"),
+            " (",
+            env!("FFT_COMMIT"),
+            ")"
+        )
     );
 }
 
@@ -266,7 +272,10 @@ mod serve {
         let mut response = String::new();
         stream.read_to_string(&mut response).await.unwrap();
         assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
-        assert!(response.ends_with("\r\n\r\nok"), "{response}");
+        assert!(
+            response.ends_with("\r\n\r\n{\"password\":false}"),
+            "{response}"
+        );
     }
 
     #[cfg(unix)]

@@ -9,10 +9,10 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function mockFetch(status: number | 'offline') {
+function mockFetch(status: number | 'offline', body: object | null = null) {
   const request = vi.fn()
   if (status === 'offline') request.mockRejectedValue(new TypeError('offline'))
-  else request.mockResolvedValue(new Response(null, { status }))
+  else request.mockResolvedValue(new Response(body && JSON.stringify(body), { status }))
   vi.stubGlobal('fetch', request)
   return request
 }
@@ -23,7 +23,7 @@ test.each([
   [403, 'Unable to open the reader'],
   ['offline', 'Unable to open the reader'],
 ] as const)('Reader handles health response %s', async (status, text) => {
-  const request = mockFetch(status)
+  const request = mockFetch(status, status === 200 ? { password: true } : null)
   // jsdom has no event streams.
   vi.stubGlobal('EventSource', class extends EventTarget { close() {} })
   render(<Reader />)

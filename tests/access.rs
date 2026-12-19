@@ -129,7 +129,7 @@ fn distinguishes_missing_malformed_and_unreadable_passwords() {
 
 /// Every path in the routers, so that new routes are covered too.
 fn routes() -> Vec<String> {
-    let mut paths = vec!["/login".to_owned(), "/missing".into()];
+    let mut paths = vec!["/login".to_owned(), "/logout".into(), "/missing".into()];
     for source in [
         include_str!("../src/server/api.rs"),
         include_str!("../src/server.rs"),
@@ -245,7 +245,8 @@ identity="reader@example.org"
             assert_eq!(status, 403, "{method} {path}");
             let status = send(proxy, "proxy.example", "https://proxy.example", &[]).await;
             assert_eq!(status, 403, "{method} {path}");
-            if path != "/login" {
+            // Signing in and out work without a session.
+            if !["/login", "/logout"].contains(&path.as_str()) {
                 let stolen = format!("fft_session_{}=00", protected.rsplit_once(':').unwrap().1);
                 let cookie = ("cookie", stolen.as_str());
                 let status = send(protected, protected, &own(protected), &[user, cookie]).await;
@@ -532,6 +533,127 @@ auth="password"
             .status(),
         204
     );
+}
+
+#[tokio::test]
+async fn sign_out_ends_only_this_session() {
+    use std::time::Duration;
+    use tokio::time::timeout;
+
+    let dir = tempfile::tempdir().unwrap();
+    password(&dir, "example password");
+    fs::write(
+        dir.path().join("config.toml"),
+        r#"
+[[listeners]]
+bind="127.0.0.1:0"
+auth="password"
+origin="https://reader.example"
+[[listeners]]
+bind="127.0.0.1:0"
+auth="local"
+"#,
+    )
+    .unwrap();
+    let mut server = Server(
+        fft(&dir)
+            .arg("serve")
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut logs = BufReader::new(server.0.stderr.take().unwrap()).lines();
+    let [protected, local]: [String; 2] = std::array::from_fn(|_| {
+        let event: serde_json::Value =
+            serde_json::from_str(&logs.next().unwrap().unwrap()).unwrap();
+        event["fields"]["address"].as_str().unwrap().to_owned()
+    });
+    let client = Client::builder().no_proxy().build().unwrap();
+    let origin = "https://reader.example";
+    let request = |method: &str, path: &str, cookie: &str| {
+        client
+            .request(
+                method.parse().unwrap(),
+                format!("http://{protected}/api/{path}"),
+            )
+            .header(header::HOST, "reader.example")
+            .header(header::COOKIE, cookie)
+    };
+    let status = async |cookie: &str| {
+        let response = request("GET", "health", cookie).send().await.unwrap();
+        response.status().as_u16()
+    };
+    let mut sessions = Vec::new();
+    for _ in 0..2 {
+        let login = request("POST", "login", "")
+            .header(header::ORIGIN, origin)
+            .body("example password");
+        let response = login.send().await.unwrap();
+        let set = response.headers()[header::SET_COOKIE].to_str().unwrap();
+        let cookie = set.split(';').next().unwrap().to_owned();
+        let mut stream = request("GET", "events", &cookie)
+            .header(header::ACCEPT, "text/event-stream")
+            .send()
+            .await
+            .unwrap();
+        assert!(stream.chunk().await.unwrap().is_some());
+        sessions.push((cookie, stream));
+    }
+    let (other, mut other_stream) = sessions.pop().unwrap();
+    let (cookie, mut stream) = sessions.pop().unwrap();
+
+    // Nobody else can sign the user out.
+    let logout = || request("POST", "logout", &cookie);
+    for (denied, expected) in [
+        (logout(), 403),
+        (logout().header(header::ORIGIN, "https://evil.example"), 403),
+        (
+            logout()
+                .header(header::ORIGIN, origin)
+                .header("sec-fetch-site", "cross-site"),
+            403,
+        ),
+        (request("GET", "logout", &cookie), 405),
+    ] {
+        let response = denied.send().await.unwrap();
+        assert_eq!(response.status(), expected);
+        assert!(!response.headers().contains_key(header::SET_COOKIE));
+    }
+    assert_eq!(status(&cookie).await, 200);
+
+    // Again without a session, as from a second tab.
+    for _ in 0..2 {
+        let response = logout()
+            .header(header::ORIGIN, origin)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 204);
+        // Browsers only replace a cookie of the same name and path.
+        let name = cookie.split_once('=').unwrap().0;
+        assert_eq!(
+            response.headers()[header::SET_COOKIE],
+            format!("{name}=; HttpOnly; SameSite=Strict; Path=/api; Max-Age=0; Secure")
+        );
+        assert_eq!(status(&cookie).await, 401);
+    }
+    let end = timeout(Duration::from_secs(5), stream.chunk()).await;
+    assert!(end.unwrap().unwrap().is_none());
+    assert_eq!(status(&other).await, 200);
+    let idle = timeout(Duration::from_millis(1500), other_stream.chunk()).await;
+    assert!(idle.is_err(), "the other session's live updates ended");
+
+    // Only a listener with a password offers it.
+    let health = request("GET", "health", &other).send().await.unwrap();
+    let health: serde_json::Value = serde_json::from_str(&health.text().await.unwrap()).unwrap();
+    assert_eq!(health, serde_json::json!({"password": true}));
+    let health = client.get(format!("http://{local}/api/health"));
+    let health = health.send().await.unwrap().text().await.unwrap();
+    assert_eq!(health, r#"{"password":false}"#);
+    let logout = client
+        .post(format!("http://{local}/api/logout"))
+        .header(header::ORIGIN, format!("http://{local}"));
+    assert_eq!(logout.send().await.unwrap().status(), 404);
 }
 
 #[tokio::test]

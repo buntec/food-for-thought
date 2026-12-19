@@ -6,6 +6,7 @@ Every food-for-thought epic holds a copy of this file. Epic E26 commits it to th
 - food-for-thought is a feed reader; its CLI and only binary is `fft`.
 - Single user, running locally or self-hosted. No accounts and no per-user tables.
 - Rust backend; React/Vite frontend in TypeScript, fully embedded in the binary.
+- [Release archives](releases.md) contain one native executable and notices. Test the extracted binary on each supported platform before preparing a draft. Publishing is manual.
 
 ## Frontend
 - [Astryx](https://github.com/meta/astryx) for components, layout and theming, with a theme of our own that extends its neutral one. No other component library, Tailwind or hand-written stylesheets. `frontend/AGENTS.md` has the working rules.
@@ -79,7 +80,7 @@ Every food-for-thought epic holds a copy of this file. Epic E26 commits it to th
 - Each configured listener owns its policy. Check Host and Origin before routing, including for embedded files. Require Origin on all methods except GET and HEAD. Allow top-level links to the shell from other sites. Keep private endpoints under `/api`, including live events, where cross-site navigations are denied. Live events also need `Accept: text/event-stream`, or images in an article could use up the browser's connections.
 - Limit failed and pending password checks independently per listener and socket peer IP. Ignore forwarded addresses. Proxied clients share the proxy's limit.
 - Serve listeners through `src/server/connections.rs`, never with `axum::serve`, which has no limits. It bounds the time for request headers and idle connections, stalls in bodies and responses, and the [number of connections](configuration.md#connection-limits). These apply before authentication. Never limit the duration of a whole transfer or response, as OPML uploads can be slow and live updates don't end. Peers with a loopback address have no limit of their own, as all clients of `tailscale serve` or a proxy that connects there share it. Listeners count separately but share the process's open files. Only HTTP/1.0 and HTTP/1.1 are served. When shutting down, drop connections that never sent a complete request.
-- `fft set-password` atomically replaces a salted Argon2id hash in the data directory. In-memory sessions belong to one listener and password hash. Check the current hash on every authenticated request. TLS terminates at an external proxy, with the public origin configured explicitly.
+- `fft set-password` atomically replaces a salted Argon2id hash in the data directory. In-memory sessions belong to one listener and password hash. Check the current hash on every authenticated request. [Signing out](api.md#signing-in-and-out) removes only the browser's own session. The reader first waits up to five seconds for changes still being saved, then tells the browser's other tabs through `localStorage`, as hidden or offline ones hear nothing from the server. TLS terminates at an external proxy, with the public origin configured explicitly.
 
 ## Not in v1
 Multi-user support, a Google Reader-compatible API, JavaScript-rendered pages, an embedded Tailscale node, and alternative databases.

@@ -1,17 +1,18 @@
 import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Theme } from '@astryxdesign/core/theme'
 import { defaultThemeSlug, themes } from './astryx-themes'
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Center } from '@astryxdesign/core/Center'
 import { Button } from '@astryxdesign/core/Button'
 import { EmptyState } from '@astryxdesign/core/EmptyState'
 import { Icon } from '@astryxdesign/core/Icon'
 import { Text } from '@astryxdesign/core/Text'
+import type { Health } from './api.generated'
 import { RequestError } from './reading'
+import { watchSignOut } from './session'
+import SignIn from './SignIn'
 import { App } from './App'
 import { Refresh } from './icons'
-
-const SignIn = lazy(() => import('./SignIn'))
 
 const modes = ['system', 'light', 'dark'] as const
 export type Mode = typeof modes[number]
@@ -48,6 +49,7 @@ export function Reader() {
 
 function Session({ mode, cycle }: { mode: Mode, cycle: () => void }) {
   const [status, setStatus] = useState<'checking' | 'ready' | 'login' | 'error'>('checking')
+  const [hasPassword, setHasPassword] = useState(false)
   const expire = useCallback(() => setStatus('login'), [])
 
   const [client] = useState(() => {
@@ -67,24 +69,35 @@ function Session({ mode, cycle }: { mode: Mode, cycle: () => void }) {
 
   useEffect(() => {
     const controller = new AbortController()
+    const unwatch = watchSignOut(() => {
+      // Its answer may be from before.
+      controller.abort()
+      setStatus('login')
+    })
     fetch('/api/health', { signal: controller.signal })
-      .then(response => setStatus(response.ok ? 'ready' : response.status === 401 ? 'login' : 'error'))
+      .then(async response => {
+        if (response.ok) setHasPassword((await response.json() as Health).password)
+        setStatus(response.ok ? 'ready' : response.status === 401 ? 'login' : 'error')
+      })
       .catch(() => {
         if (!controller.signal.aborted) setStatus('error')
       })
-    return () => controller.abort()
+    return () => {
+      unwatch()
+      controller.abort()
+    }
   }, [])
 
+  // Keep nothing of the library once the session is over.
+  useEffect(() => {
+    if (status === 'login') client.clear()
+  }, [status, client])
+
   if (status === 'ready') return <QueryClientProvider client={client}>
-    <App mode={mode} cycle={cycle} onExpired={expire} />
+    <App mode={mode} cycle={cycle} hasPassword={hasPassword} onExpired={expire} />
   </QueryClientProvider>
-  if (status === 'login') {
-    return (
-      <Suspense fallback={<Center role="main" height="100dvh"><Text>Loading sign-in…</Text></Center>}>
-        <SignIn onSignedIn={() => window.location.reload()} />
-      </Suspense>
-    )
-  }
+  // Not a chunk of its own, as it must also show without a connection.
+  if (status === 'login') return <SignIn onSignedIn={() => window.location.reload()} />
   return (
     <Center role="main" height="100dvh" padding={6}>
       {status === 'checking' ? <Text>Opening reader…</Text>

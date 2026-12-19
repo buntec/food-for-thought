@@ -339,15 +339,19 @@ impl Policy {
             })
     }
 
-    async fn authenticated(&self, headers: &HeaderMap) -> Result<bool, StatusCode> {
-        let Some(token) = headers
+    /// The session cookies of this listener. Normally there is at most one.
+    fn tokens<'a>(&'a self, headers: &'a HeaderMap) -> impl Iterator<Item = &'a str> {
+        headers
             .get_all(header::COOKIE)
             .iter()
             .filter_map(|v| v.to_str().ok())
             .flat_map(|s| s.split(';'))
             .filter_map(|s| s.trim().split_once('='))
-            .find_map(|(name, value)| (name == self.cookie).then_some(value))
-        else {
+            .filter_map(|(name, value)| (name == self.cookie).then_some(value))
+    }
+
+    async fn authenticated(&self, headers: &HeaderMap) -> Result<bool, StatusCode> {
+        let Some(token) = self.tokens(headers).next() else {
             return Ok(false);
         };
         let (hash, issued) = {
@@ -365,7 +369,38 @@ impl Policy {
     }
 
     pub(super) async fn still_allowed(&self, headers: &HeaderMap) -> bool {
-        self.config.auth != Auth::Password || matches!(self.authenticated(headers).await, Ok(true))
+        !self.has_password() || matches!(self.authenticated(headers).await, Ok(true))
+    }
+
+    pub(super) fn has_password(&self) -> bool {
+        self.config.auth == Auth::Password
+    }
+
+    /// Works without a valid session too, so that the cookie always goes away.
+    /// Streams of the session end at their next check, within a second.
+    fn logout(&self, req: &Request) -> Response {
+        if req.method() != Method::POST {
+            return StatusCode::METHOD_NOT_ALLOWED.into_response();
+        }
+        let mut sessions = self.sessions.lock().unwrap();
+        for token in self.tokens(req.headers()) {
+            sessions.remove(token);
+        }
+        let cookie = self.set_cookie("", Duration::ZERO);
+        (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response()
+    }
+
+    fn set_cookie(&self, token: &str, lifetime: Duration) -> String {
+        let secure = if self.origins[0].starts_with("https://") {
+            "; Secure"
+        } else {
+            ""
+        };
+        format!(
+            "{}={token}; HttpOnly; SameSite=Strict; Path=/api; Max-Age={}{secure}",
+            self.cookie,
+            lifetime.as_secs()
+        )
     }
 
     async fn login(&self, req: Request) -> Response {
@@ -436,16 +471,7 @@ impl Policy {
                 hash,
             },
         );
-        let secure = if self.origins[0].starts_with("https://") {
-            "; Secure"
-        } else {
-            ""
-        };
-        let cookie = format!(
-            "{}={token}; HttpOnly; SameSite=Strict; Path=/api; Max-Age={}{secure}",
-            self.cookie,
-            LIFETIME.as_secs()
-        );
+        let cookie = self.set_cookie(&token, LIFETIME);
         (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response()
     }
 
@@ -496,9 +522,11 @@ impl Policy {
         }
         req.headers_mut().remove(identity);
         let path = req.uri().path();
-        if self.config.auth == Auth::Password && api_path(path) {
-            if path == "/api/login" {
-                return self.login(req).await;
+        if self.has_password() && api_path(path) {
+            match path {
+                "/api/login" => return self.login(req).await,
+                "/api/logout" => return self.logout(&req),
+                _ => {}
             }
             match self.authenticated(req.headers()).await {
                 Ok(true) => {}

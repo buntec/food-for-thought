@@ -42,7 +42,6 @@ everyone else on the network are not.
   the password.
 - Browsers send cookies to every port of a host. Another web server on the same host name could receive the session cookie.
 - Somebody who keeps trying wrong passwords can lock out sign-in for that listener. Other listeners and open sessions keep working.
-- There is no sign-out yet. Sessions end after 12 hours, when fft restarts or with `fft set-password`.
 - Somebody with several network addresses can still use up a listener's connections and keep others out of it. Behind a proxy that
   connects from a loopback address, one client is enough, unless the proxy limits it. Each listener counts its own connections, but all
   share the open files that the system allows fft, so several full listeners can also affect the rest of fft.
