@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { hashKey, useInfiniteQuery, useMutation, useMutationState, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query'
+import { hashKey, useInfiniteQuery, useMutation, useMutationState, useQuery, useQueryClient, type InfiniteData, type QueryClient } from '@tanstack/react-query'
 import type { ApiError, Entry, EntryDetail, EntryPage, EntryQuery, Feed, MarkRead, StateChange, Updated } from './api.generated'
 
 export class RequestError extends Error {
@@ -142,6 +142,23 @@ function counts(feeds: Feed[], change: Change) {
 }
 
 const mutationKey = ['reading']
+
+/** Waits until the changes made so far are saved, but for at most five seconds. */
+export function saved(client: QueryClient) {
+  return new Promise<void>(resolve => {
+    const timer = setTimeout(done, 5000)
+    const unsubscribe = client.getMutationCache().subscribe(check)
+    function done() {
+      clearTimeout(timer)
+      unsubscribe()
+      resolve()
+    }
+    function check() {
+      if (!client.isMutating({ mutationKey })) done()
+    }
+    check()
+  })
+}
 
 /** Lets live updates notice that a change was saved while they were loading. */
 export const writes = { committed: 0 }

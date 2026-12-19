@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import type { CssPreview, Entry, Feed, ImportReport, Preview, RefreshResult, Subscription, TailscaleStatus } from '../src/api.generated'
+import type { CssPreview, Entry, Feed, Health, ImportReport, Preview, RefreshResult, Subscription, TailscaleStatus } from '../src/api.generated'
 
 // Black and white on a transparent background, each invisible in one color scheme without some help.
 const icons = { black: '#000', white: '#fff' }
@@ -54,8 +54,8 @@ export const tailscale = {
 /** Serves feeds, folders and 120 entries. Every third entry and feed 2 have a very long title, and feeds 2 and 8 fail.
  * Feed 1 has a black icon, feed 2 none, feed 3 a white one and feed 4 one that doesn't load, and so on.
  * Any address leads to a site with two similar feeds. A page's preview has long texts and warnings. Refreshes find nothing new.
- * Tailscale access is off unless given, and turning it on or off takes effect at once. */
-export async function serve(page: Page, { feeds: count = 12, entries: total = 120, isSignedIn = true, delay = 0, access = tailscale.off as TailscaleStatus } = {}) {
+ * Tailscale access is off unless given, and turning it on or off takes effect at once. Signing out needs `hasPassword`. */
+export async function serve(page: Page, { feeds: count = 12, entries: total = 120, isSignedIn = true, hasPassword = false, delay = 0, access = tailscale.off as TailscaleStatus } = {}) {
   const feeds = Array.from({ length: count }, (_, i): Feed => {
     const isFailing = i === 1 || i === 7
     return {
@@ -82,6 +82,10 @@ export async function serve(page: Page, { feeds: count = 12, entries: total = 12
       return route.fulfill({ contentType: 'text/event-stream', body: 'retry: 600000\ndata: {"type":"reload"}\n\n' })
     }
     if (!isSignedIn) return route.fulfill({ status: 401 })
+    if (hasPassword && path === 'logout' && request.method() === 'POST') {
+      isSignedIn = false
+      return route.fulfill({ status: 204 })
+    }
     if (path.startsWith('icons/')) {
       const color = icons[path.slice('icons/'.length) as keyof typeof icons]
       return color ? route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">'
@@ -107,7 +111,7 @@ export async function serve(page: Page, { feeds: count = 12, entries: total = 12
           added: feeds.map(feed => feed.url), skipped: ['https://example.org/' + 'a-long-path-without-spaces-'.repeat(3)],
           invalid: [{ outline: 3, line: 12, title: longTitle, reason: 'missing xmlUrl' }],
         } satisfies ImportReport
-        case 'health': return {}
+        case 'health': return { password: hasPassword } satisfies Health
         case 'feeds': return feeds
         case 'tags': return []
         case 'retention': return { current: 'forever', default_policy: 'forever', count: 0, examples: [], token: '', saved: false } satisfies Preview

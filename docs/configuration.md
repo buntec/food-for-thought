@@ -41,6 +41,7 @@ the listener address and reason for policy rejections.
 * `password` is required outside loopback. Run `fft set-password` to set or rotate the password
   interactively or pipe one line on stdin. The data directory holds only a salted Argon2id hash
   in `password.phc`. Rotation and restarts end all sessions. Sessions expire after 12 hours.
+  Sign out at the bottom of the sidebar to end the one in this browser sooner.
   Each listener limits failed and pending sign-ins to five per socket peer IP and
   fifteen in total in a rolling minute. Successful checks free their slots. Clients
   behind the same proxy or NAT share a peer limit. Repeated failures can keep that

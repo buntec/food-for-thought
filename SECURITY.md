@@ -42,7 +42,6 @@ everyone else on the network are not.
   the password.
 - Browsers send cookies to every port of a host. Another web server on the same host name could receive the session cookie.
 - Somebody who keeps trying wrong passwords can lock out sign-in for that listener. Other listeners and open sessions keep working.
-- There is no sign-out yet. Sessions end after 12 hours, when fft restarts or with `fft set-password`.
 - Slow or idle connections aren't limited, so somebody who can reach the port can use up fft's connections without a password.
 - The app's own files load without a password. They contain no data.
 

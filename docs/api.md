@@ -8,6 +8,20 @@ The wire types live in [api.generated.ts](../frontend/src/api.generated.ts).
 After changing the Rust structs, run `just api-types` and commit the result.
 The Rust test suite checks the file byte for byte.
 
+## Signing in and out
+
+| Request | Body | Result |
+| --- | --- | --- |
+| GET /health | | Health. `password` says whether this listener uses one. Offer sign-out only then |
+| POST /login | The password as text, up to 1 KiB | 204 and the session cookie, 401 for a wrong password, or 429 after [too many attempts](configuration.md#listeners) |
+| POST /logout | | 204. Ends the session on the server and removes the cookie |
+
+Without a valid session, all other requests to a `password` listener return 401, including GET /health. POST /logout
+returns 204 even then, so it can be repeated. Other sessions stay signed in. The session's
+[live updates](#live-updates) end within a second.
+The reader also tells the browser's other tabs directly, so that they drop the library even if they are offline.
+Other listeners have neither /login nor /logout and return 404.
+
 ## Subscriptions
 
 | Request | Body | Result |

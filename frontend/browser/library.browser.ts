@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import type { Feed, Folder, ImportReport } from '../src/api.generated'
+import { serve } from './fixture'
 import { openFeeds, settle } from './layout'
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
@@ -262,3 +263,103 @@ test('exports a file, and says what is special about plugin feeds', async ({ pag
   await more(page, 'Import and export…')
   await expect(dialog.getByText('only fft can import them')).toBeVisible()
 })
+
+test('signing out removes the library from the page, and only once it worked', async ({ page }) => {
+  await serve(page, { hasPassword: true })
+  await page.goto('/#feed-1/unread')
+  await page.goto('/#library/unread')
+  await expect(page.getByText('Story 120')).toBeVisible()
+  await openFeeds(page)
+  let status = 500
+  await page.route('**/api/logout', route => status === 204 ? route.fallback() : route.fulfill({ status }))
+  await button(page, 'Sign out').click()
+  await expect(page.getByRole('alert').filter({ hasText: 'Couldn’t sign out. Try again.' })).toBeVisible()
+  await expect(page.getByLabel('Password')).toHaveCount(0)
+  status = 204
+  await button(page, 'Sign out').click()
+  await expect(page.getByLabel('Password')).toBeVisible()
+  await expect(page).toHaveTitle('Sign in · Food for Thought')
+  await expect(page.getByText(/Story|Feed 1/)).toHaveCount(0)
+  // Neither Back nor a reload shows it again.
+  await page.goBack()
+  await expect(page).toHaveURL(/#feed-1\/unread$/)
+  await expect(page.getByLabel('Password')).toBeVisible()
+  await page.reload()
+  await expect(page.getByLabel('Password')).toBeVisible()
+})
+
+test('signing out waits for changes that are being saved, but not for long', async ({ page }) => {
+  const { entries } = await serve(page, { hasPassword: true })
+  const requests: string[] = []
+  page.on('request', request => {
+    if (/state|logout/.test(request.url())) requests.push(new URL(request.url()).pathname.slice(5))
+  })
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/entries/state', async route => { await gate; await route.fallback() })
+  await page.goto('/#library/all')
+  await expect(page.getByText('Story 120')).toBeVisible()
+  const star = async () => { for (const key of ['n', 's', 'n', 's']) await page.keyboard.press(key) }
+  await star()
+  await openFeeds(page)
+  await button(page, 'Sign out').click()
+  await expect(button(page, 'Sign out')).toHaveAttribute('aria-busy', 'true')
+  expect(requests).toEqual(['entries/state'])
+  release()
+  await expect(page.getByLabel('Password')).toBeVisible()
+  expect(requests).toEqual(['entries/state', 'entries/state', 'logout'])
+  expect(entries.slice(0, 2).every(entry => entry.starred)).toBe(true)
+
+  // A save that never ends can't keep the user signed in.
+  await serve(page, { hasPassword: true })
+  await page.route('**/api/entries/state', () => {})
+  await page.reload()
+  await expect(page.getByText('Story 120')).toBeVisible()
+  await star()
+  await openFeeds(page)
+  await button(page, 'Sign out').click()
+  await expect(page.getByLabel('Password')).toBeVisible({ timeout: 10_000 })
+})
+
+test('there is no sign-out without a password', async ({ page }) => {
+  await serve(page)
+  await page.goto('/')
+  await openFeeds(page)
+  await expect(button(page, 'Settings')).toBeVisible()
+  await expect(button(page, 'Sign out')).toHaveCount(0)
+})
+
+for (const isSuspended of [false, true]) {
+  test(`signing out also closes the library in ${isSuspended ? 'a suspended' : 'another'} tab without a connection`, async ({ page, context }) => {
+    await serve(page, { hasPassword: true })
+    const other = await context.newPage()
+    // A suspended tab misses the event.
+    if (isSuspended) await other.addInitScript(() => addEventListener('storage', event => event.stopImmediatePropagation()))
+    await serve(other, { hasPassword: true })
+    for (const tab of [page, other]) {
+      await tab.goto('/')
+      await expect(tab.getByText('Story 120')).toBeVisible()
+    }
+    const show = (state: string) => other.evaluate(state => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state })
+      document.dispatchEvent(new Event('visibilitychange'))
+    }, state)
+    await show('hidden')
+    await other.route('**', route => route.abort())
+
+    await openFeeds(page)
+    await button(page, 'Sign out').click()
+    await expect(page.getByLabel('Password')).toBeVisible()
+    if (isSuspended) {
+      await expect(other.getByText('Story 120')).toBeVisible()
+      await show('visible')
+    }
+    await expect(other.getByLabel('Password')).toBeVisible()
+    await expect(other.getByText(/Story|Feed 1/)).toHaveCount(0)
+
+    // It doesn't affect the next session.
+    await serve(page, { hasPassword: true })
+    await page.reload()
+    await expect(page.getByText('Story 120')).toBeVisible()
+  })
+}

@@ -52,7 +52,8 @@ fn bindings() -> String {
         crate::server::tailscale::State,
         crate::server::tailscale::Status,
         crate::server::tailscale::Switch,
-        crate::server::events::LibraryEvent
+        crate::server::events::LibraryEvent,
+        crate::server::Health
     );
     out
 }
