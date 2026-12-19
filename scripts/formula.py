@@ -27,6 +27,8 @@ print(f'''class Fft < Formula
 
 for system in ("macos", "linux"):
     print(f"\n  on_{system} do")
+    if system == "macos":
+        print("    depends_on macos: :sequoia\n")
     for arch, condition in (("arm64", "arm"), ("x86_64", "intel")):
         print(f'''    on_{condition} do
       url "#{{homepage}}/releases/download/v#{{version}}/fft-v#{{version}}-{system}-{arch}.tar.gz"

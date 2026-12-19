@@ -71,6 +71,13 @@ Compatible additions keep API 1. Changing existing behavior or tightening a
 limit requires a new API number. Announce supported versions and any removals
 in the changelog. There is no fixed retirement date for API 1.
 
+## Runner maintenance
+
+GitHub [retires both Ubuntu 22.04 runner images](https://github.com/actions/runner-images/issues/14254)
+on 17 April 2027, with scheduled outages on 23 and 30 March and 6 and 13 April.
+Before 23 March move both Linux jobs to native Ubuntu 24.04 runners with
+`ubuntu:22.04` build and test containers to preserve the glibc 2.35 baseline.
+
 ## Preparing a release
 
 1. Update the package version and lockfile, date the changelog section and check
@@ -82,7 +89,9 @@ in the changelog. There is no fixed retirement date for API 1.
    the same checks and prepares a GitHub draft. Review the notes, commit,
    archives and checksums. Only the maintainer publishes the draft.
 
-For a local dry run, run `just build`, `cargo test --locked --release` and
+For a local dry run, run `just build-frontend`, `cargo test --locked --release`,
+then `just build` to replace the test build with the production binary. On Intel
+Macs set `RUST_TEST_THREADS=1` for the tests as in CI. Finish with
 `bash scripts/package.sh macos-arm64` with your platform suffix. On macOS
 export `MACOSX_DEPLOYMENT_TARGET=15.0` first. Packaging requires Python 3
 and the rust-docs component. Inspect `target/packages`. The script collects

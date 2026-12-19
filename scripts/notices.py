@@ -57,7 +57,14 @@ for package in packages:
     if name == "qrcodegen":
         extra.append((directory / "src/lib.rs").read_text().split("*/", 1)[0] + "*/")
     if name == "aws-lc-sys":
-        extra.extend(notices(directory / "aws-lc/third_party/fiat"))
+        third_party = directory / "aws-lc/third_party"
+        extra.append((third_party / "fiat/LICENSE").read_text())
+        # The crate omits the license beside the bundled Jitter Entropy source.
+        # https://github.com/aws/aws-lc/blob/v5.16.0/third_party/jitterentropy/jitterentropy-library/LICENSE
+        jitter = third_party / "jitterentropy/jitterentropy-library"
+        if version != "0.48.0" or not (jitter / "src/jitterentropy-base.c").is_file():
+            raise SystemExit("Review the bundled Jitter Entropy license for aws-lc-sys " + version)
+        extra.append("Jitter Entropy library\n" + Path(__file__).with_name("jitterentropy.LICENSE").read_text())
     sibling = {"alloc-stdlib": "alloc-no-stdlib", "selectors": "cssparser",
                "mlua-sys": "mlua"}.get(name)
     include(f"{name} {version}", package["license"],
