@@ -213,7 +213,7 @@ impl Listener {
             .collect()
     }
 
-    pub(super) fn check_password(&self, dir: &Path) -> Result<(), ServerError> {
+    pub fn check_password(&self, dir: &Path) -> Result<(), ServerError> {
         if self.auth != Auth::Password {
             return Ok(());
         }

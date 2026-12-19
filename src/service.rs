@@ -43,12 +43,18 @@ fn run(program: &str, args: &[&str]) -> io::Result<()> {
 fn unit(args: &[String]) -> String {
     let args = args
         .iter()
-        .map(|s| {
+        .enumerate()
+        .map(|(index, s)| {
             let escaped = s
                 .replace('\\', "\\\\")
                 .replace('"', "\\\"")
-                .replace('%', "%%")
-                .replace('$', "$$");
+                .replace('%', "%%");
+            // systemd expands environment variables in arguments only.
+            let escaped = if index == 0 {
+                escaped
+            } else {
+                escaped.replace('$', "$$")
+            };
             format!("\"{escaped}\"")
         })
         .collect::<Vec<_>>()
@@ -59,7 +65,7 @@ fn unit(args: &[String]) -> String {
 Description=food-for-thought
 
 [Service]
-ExecStart=/usr/bin/env -- {args}
+ExecStart={args}
 Restart=on-failure
 RestartSec=5
 
@@ -70,14 +76,17 @@ WantedBy=default.target
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn plist(args: &[String]) -> String {
+fn plist(args: &[String], log: &str) -> String {
+    let escape = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    let log = escape(log);
     let args = args
         .iter()
         .map(|s| {
-            let escaped = s
-                .replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;");
+            let escaped = escape(s);
             format!("    <string>{escaped}</string>\n")
         })
         .collect::<String>();
@@ -89,6 +98,8 @@ fn plist(args: &[String]) -> String {
   <key>ProgramArguments</key>
   <array>
 {args}  </array>
+  <key>StandardErrorPath</key><string>{log}</string>
+  <key>Umask</key><integer>63</integer>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
 </dict>
@@ -115,13 +126,25 @@ fn location() -> io::Result<PathBuf> {
 fn unload() -> io::Result<()> {
     // SAFETY: getuid has no preconditions.
     let target = format!("gui/{}/com.github.buntec.fft", unsafe { libc::getuid() });
-    if Command::new("launchctl")
-        .args(["print", &target])
-        .output()?
-        .status
-        .success()
-    {
+    let loaded = || {
+        Command::new("launchctl")
+            .args(["print", &target])
+            .output()
+            .map(|out| out.status.success())
+    };
+    if loaded()? {
         run("launchctl", &["bootout", &target])?;
+        // bootout returns while fft can still be draining connections.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(25);
+        while loaded()? {
+            if std::time::Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "waiting for launchd to unload fft",
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
     }
     Ok(())
 }
@@ -129,6 +152,56 @@ fn unload() -> io::Result<()> {
 #[cfg(target_os = "linux")]
 fn systemctl(args: &[&str]) -> io::Result<()> {
     run("systemctl", &[&["--user"][..], args].concat())
+}
+
+#[cfg(target_os = "macos")]
+fn prepare_log() -> io::Result<String> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let dir = dirs::home_dir()
+        .ok_or_else(|| io::Error::other("missing home directory"))?
+        .join("Library/Logs");
+    fs::create_dir_all(&dir)?;
+    let path = dir.join("fft.log");
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("expected a regular fft.log file"));
+    }
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    argument(&path)
+}
+
+fn executable() -> io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    // Linux resolves links into versioned Homebrew Cellar directories.
+    // Keep the caller's stable path only if it names this executable.
+    #[cfg(target_os = "linux")]
+    if let Some(name) = std::env::args_os().next() {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = fs::metadata("/proc/self/exe")?;
+        let path = PathBuf::from(name);
+        let matches = |candidate: &PathBuf| {
+            fs::metadata(candidate)
+                .is_ok_and(|m| m.dev() == metadata.dev() && m.ino() == metadata.ino())
+        };
+        if path.is_absolute() && matches(&path) {
+            return Ok(path);
+        }
+        if path.components().count() == 1
+            && let Some(search) = std::env::var_os("PATH")
+            && let Some(found) = std::env::split_paths(&search)
+                .filter(|dir| dir.is_absolute())
+                .map(|dir| dir.join(&path))
+                .find(matches)
+        {
+            return Ok(found);
+        }
+    }
+    Ok(exe)
 }
 
 pub fn manage(action: Action, paths: &fft_core::Paths) -> io::Result<()> {
@@ -160,7 +233,7 @@ pub fn manage(action: Action, paths: &fft_core::Paths) -> io::Result<()> {
         return Ok(());
     };
     let mut args = vec![
-        argument(&std::env::current_exe()?)?,
+        argument(&executable()?)?,
         "--config-dir".into(),
         argument(&paths.config_dir)?,
         "--data-dir".into(),
@@ -173,7 +246,7 @@ pub fn manage(action: Action, paths: &fft_core::Paths) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     let definition = unit(&args);
     #[cfg(target_os = "macos")]
-    let definition = plist(&args);
+    let definition = plist(&args, &prepare_log()?);
     let dir = path.parent().unwrap();
     fs::create_dir_all(dir)?;
     let mut file = NamedTempFile::new_in(dir)?;
@@ -208,8 +281,9 @@ mod tests {
     use super::*;
     #[test]
     fn literal_arguments() {
-        let args = [r#"/a b/$HOME/%u/"\<&>"#.into()];
+        let args = ["/a=b/$HOME/%u".into(), r#"/a b/$HOME/%u/"\<&>"#.into()];
+        assert!(unit(&args).contains(r#"ExecStart="/a=b/$HOME/%%u""#));
         assert!(unit(&args).contains(r#""/a b/$$HOME/%%u/\"\\<&>""#));
-        assert!(plist(&args).contains(r#"<string>/a b/$HOME/%u/"\&lt;&amp;&gt;</string>"#));
+        assert!(plist(&args, "a&b").contains(r#"<string>/a b/$HOME/%u/"\&lt;&amp;&gt;</string>"#));
     }
 }

@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Run on an account without an installed fft service.
 set -euo pipefail
+work=$(mktemp -d)
 case $(uname) in
     Darwin)
+        export HOME="$work"
         definition=$HOME/Library/LaunchAgents/com.github.buntec.fft.plist
         if launchctl print "gui/$UID/com.github.buntec.fft" >/dev/null 2>&1; then exit 1; fi ;;
     Linux)
@@ -12,7 +14,10 @@ case $(uname) in
 esac
 test ! -e "$definition"
 fft=${1:-target/release/fft}
-work=$(mktemp -d)
+if [[ $(uname) == Linux ]]; then
+    ln -s "$(realpath "$fft")" "$work/fft=stable"
+    fft="$work/fft=stable"
+fi
 export FFT_CONFIG_DIR="$work/config & plugins" FFT_DATA_DIR="$work/data %u \$HOME"
 mkdir -p "$FFT_CONFIG_DIR/plugins" "$FFT_DATA_DIR"
 echo '-- retained' > "$FFT_CONFIG_DIR/plugins/test.lua"
@@ -24,14 +29,40 @@ bind = "127.0.0.1:$port"
 auth = "password"
 origin = "https://reader.example.ts.net"
 CONFIG
-echo test-password | "$fft" set-password
 trap '"$fft" service remove && rm -rf "$work"' EXIT
+for state in missing malformed; do
+    if [[ $state == malformed ]]; then echo broken > "$FFT_DATA_DIR/password.phc"; fi
+    if "$fft" service install 2>"$work/error"; then exit 1; fi
+    grep 'fft set-password' "$work/error"
+    test ! -e "$definition"
+done
+echo test-password | "$fft" set-password
 for attempt in 1 2; do
-    "$fft" service install
+    if [[ $attempt == 1 ]]; then
+        "$fft" service install
+    else
+        # Keep the previous server draining while the manager replaces it.
+        python3 - "$port" "$fft" <<'PYTHON'
+import socket, subprocess, sys, time
+
+with socket.create_connection(("127.0.0.1", int(sys.argv[1]))) as client:
+    client.sendall(b"GET / HTTP/1.1\r\nHost: reader.")
+    time.sleep(0.2)
+    subprocess.run([sys.argv[2], "service", "install"], check=True, timeout=35)
+    client.settimeout(2)
+    assert not client.recv(1)
+PYTHON
+    fi
     test -s "$definition"
+    if [[ $(uname) == Linux ]]; then grep -F "$fft" "$definition"; fi
     curl --retry 12 --retry-connrefused --retry-delay 1 -fsS -H 'Host: reader.example.ts.net' "http://127.0.0.1:$port/" >/dev/null
     bash scripts/check-login.sh "$port"
 done
+if [[ $(uname) == Darwin ]]; then
+    log=$HOME/Library/Logs/fft.log
+    test "$(stat -f %Lp "$log")" = 600
+    grep listening "$log"
+fi
 echo 'invalid = true' >> "$FFT_CONFIG_DIR/config.toml"
 "$fft" service remove
 test ! -e "$definition"

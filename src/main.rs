@@ -111,7 +111,9 @@ fn run(cli: Cli) -> Result<(), CliError> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if let Command::Service(action) = cli.command {
         if matches!(action, service::Action::Install { .. }) {
-            Config::load(&paths.config_file())?;
+            for listener in Config::load(&paths.config_file())?.listeners {
+                listener.check_password(&paths.data_dir)?;
+            }
         }
         return service::manage(action, &paths)
             .map_err(|e| CliError::Message(format!("service: {e}")));
