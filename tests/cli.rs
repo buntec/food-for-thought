@@ -62,7 +62,13 @@ fn help_and_version_skip_configuration() {
     assert!(help.contains("config") && help.contains("--data-dir"));
     assert_eq!(
         success(fft(tmp.path()).arg("--version")).trim(),
-        concat!("fft ", env!("CARGO_PKG_VERSION"))
+        concat!(
+            "fft ",
+            env!("CARGO_PKG_VERSION"),
+            " (",
+            env!("FFT_COMMIT"),
+            ")"
+        )
     );
 }
 

@@ -6,6 +6,7 @@ Every food-for-thought epic holds a copy of this file. Epic E26 commits it to th
 - food-for-thought is a feed reader; its CLI and only binary is `fft`.
 - Single user, running locally or self-hosted. No accounts and no per-user tables.
 - Rust backend; React/Vite frontend in TypeScript, fully embedded in the binary.
+- [Release archives](releases.md) contain one native executable and notices. Test the extracted binary on each supported platform before preparing a draft. Publishing is manual.
 
 ## Frontend
 - [Astryx](https://github.com/meta/astryx) for components, layout and theming, with a theme of our own that extends its neutral one. No other component library, Tailwind or hand-written stylesheets. `frontend/AGENTS.md` has the working rules.
