@@ -847,3 +847,60 @@ async fn tag_edits_counts_and_scoped_reads() {
     .await;
     assert_eq!(read(&app, "tags").await, json!([]));
 }
+
+#[tokio::test]
+async fn merging_tags_preserves_manual_choices_in_both_directions() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Storage::open(dir.path()).await.unwrap();
+    let app = app(&db);
+    let feed = db
+        .add_feed(FeedConfig::builtin("https://a/".into()), None)
+        .await
+        .unwrap();
+    for title in ["one", "two", "three", "four"] {
+        ingest(&db, feed, title).await
+    }
+    // Both tags came from a transform. On each side of the merge, a manual
+    // addition should override a removal, but a transform alone should not.
+    db.write(|db| {
+        db.execute_batch(
+            "INSERT INTO tags(name) VALUES ('source'),('destination');
+             INSERT INTO entry_tags SELECT e.id,t.id,'transform:news' FROM entries e CROSS JOIN tags t;",
+        )
+    })
+    .await
+    .unwrap();
+    for change in [
+        json!({"action":"remove","name":"source","ids":[1,2]}),
+        json!({"action":"remove","name":"destination","ids":[3,4]}),
+        json!({"action":"add","name":"destination","ids":[2]}),
+        json!({"action":"add","name":"source","ids":[4]}),
+        json!({"action":"merge","id":1,"into":2}),
+    ] {
+        request(&app, "PATCH", "tags", change, 204).await;
+    }
+    assert_eq!(
+        read(&app, "tags").await,
+        json!([{"id":2,"name":"destination","count":2}])
+    );
+    let choices = db
+        .read(|db| {
+            db.prepare(
+                "SELECT entry_id,origin FROM entry_tags WHERE tag_id=2 AND origin='manual'
+                 UNION ALL SELECT entry_id,'removed' FROM removed_tags WHERE tag_id=2 ORDER BY entry_id",
+            )?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<(i64, String)>>>()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        choices,
+        [
+            (1, "removed".into()),
+            (2, "manual".into()),
+            (3, "removed".into()),
+            (4, "manual".into())
+        ]
+    );
+}
