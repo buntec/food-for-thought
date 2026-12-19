@@ -35,7 +35,6 @@ pub(super) fn routes() -> Router {
         .route("/feeds/{id}/url", put(change_url))
         .route("/feeds/{id}/refresh", post(refresh))
         .route("/feeds/refresh", post(refresh_all))
-        .route("/feeds/move", post(move_feeds))
         .route(
             "/opml",
             get(export)
@@ -44,6 +43,7 @@ pub(super) fn routes() -> Router {
         )
         .route("/folders", get(folders).post(create))
         .route("/folders/{id}", put(rename).delete(delete_folder))
+        .route("/folders/{id}/feeds", post(change_folder))
         .route("/folders/{id}/refresh", post(refresh_folder))
         .route("/entries", get(entries::list))
         .route("/entries/{id}", get(article::detail))
@@ -548,14 +548,16 @@ async fn delete_folder(Extension(db): Db, Path(id): Path<i64>) -> Result<Status,
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
-struct MoveFeeds {
-    feed_ids: Vec<i64>,
-    #[serde(deserialize_with = "Deserialize::deserialize")]
-    folder_id: Option<i64>,
+struct FolderFeeds {
+    add: Vec<i64>,
+    remove: Vec<i64>,
 }
-async fn move_feeds(Extension(db): Db, Json(input): Json<MoveFeeds>) -> Result<Status, Code> {
-    let unknown = db.move_feeds(input.feed_ids, input.folder_id).await?;
-    changed(unknown.is_empty())
+async fn change_folder(
+    Extension(db): Db,
+    Path(id): Path<i64>,
+    Json(input): Json<FolderFeeds>,
+) -> Result<Status, Code> {
+    changed(db.change_folder_feeds(id, input.add, input.remove).await?)
 }
 
 // The browser saves this itself, which also works in an app on the home screen.

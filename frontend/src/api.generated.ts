@@ -11,7 +11,7 @@ export type FeedUrl = { url: string, };
 export type FeedSettings = { custom_title: string | null, folder_id: number | null, fetch_interval_seconds: number | null, };
 export type FolderName = { name: string, };
 export type FolderId = { id: number, };
-export type MoveFeeds = { feed_ids: Array<number>, folder_id: number | null, };
+export type FolderFeeds = { add: Array<number>, remove: Array<number>, };
 export type ImportReport = { added: Array<string>, skipped: Array<string>, invalid: Array<InvalidFeed>, };
 export type InvalidFeed = { 
 /**

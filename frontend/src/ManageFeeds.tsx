@@ -390,7 +390,10 @@ export function Welcome({ folders, manage, onAdded }: { folders: Folder[], manag
         Enter its address and fft looks for the feed.</Text>
       <AddFeedForm folders={folders} onAdded={onAdded} />
       <Text color="secondary">Coming from another reader? Export your feeds there as OPML, then import the file here.</Text>
-      <Button label="Import feeds" variant="secondary" onClick={() => manage({ action: 'transfer' })} />
+      <HStack gap={2} wrap="wrap">
+        <Button label="Import feeds" variant="secondary" onClick={() => manage({ action: 'transfer' })} />
+        <Button label="New folder" variant="secondary" onClick={() => manage({ action: 'folder' })} />
+      </HStack>
     </VStack>
   </Center>
 }

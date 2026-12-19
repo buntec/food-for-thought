@@ -13,7 +13,7 @@ import { List, ListItem } from '@astryxdesign/core/List'
 import { MultiSelector } from '@astryxdesign/core/MultiSelector'
 import { Heading, Text } from '@astryxdesign/core/Text'
 import { TextInput } from '@astryxdesign/core/TextInput'
-import type { Feed, Folder, FolderId, FolderName, ImportReport, InvalidFeed, MoveFeeds } from './api.generated'
+import type { Feed, Folder, FolderFeeds, FolderId, FolderName, ImportReport, InvalidFeed } from './api.generated'
 import { Failure, useFirstField, type Manage } from './ManageFeeds'
 import { name, plural, reload } from './management'
 import { api, RequestError, send } from './reading'
@@ -24,33 +24,34 @@ export function FolderForm({ folder, folders, feeds, onClose }: {
 }) {
   const client = useQueryClient()
   const field = useFirstField()
-  // A new folder exists as soon as it has been created, even if moving feeds into it then fails.
-  const [id, setId] = useState(folder?.id)
   const [title, setTitle] = useState(folder?.name ?? '')
-  const [initial] = useState(() => feeds.filter(feed => folder && feed.folder_id === folder.id).map(feed => String(feed.id)))
-  const [members, setMembers] = useState(initial)
+  // What this form started with or has saved since. Only differences from it are the user's. The
+  // current library may also have changes from elsewhere, and a retry follows a partial save.
+  const [saved, setSaved] = useState(() => ({
+    id: folder?.id, name: folder?.name,
+    members: feeds.filter(feed => folder && feed.folder_id === folder.id).map(feed => String(feed.id)),
+  }))
+  const [members, setMembers] = useState(saved.members)
+  const { id } = saved
   const wanted = title.trim()
   const save = useMutation({
     mutationFn: async () => {
       const body: FolderName = { name: wanted }
       const target = id ?? (await send<FolderId>('POST', 'folders', body)).id
-      if (id === undefined) setId(target)
-      else if (folders.find(item => item.id === id)?.name !== wanted) await send('PUT', 'folders/' + id, body)
-      // Feeds that were moved or removed elsewhere in the meantime stay as they are.
-      const move = async (from: string[], to: string[], folder_id: number | null) => {
-        const feed_ids = feeds.filter(feed => from.includes(String(feed.id)) && !to.includes(String(feed.id))).map(feed => feed.id)
-        if (feed_ids.length) await send('POST', 'feeds/move', { feed_ids, folder_id } satisfies MoveFeeds)
-        return feed_ids.length > 0
-      }
-      const added = await move(members, initial, target)
-      return await move(initial, members, null) || added
+      if (id !== undefined && wanted !== saved.name) await send('PUT', 'folders/' + id, body)
+      setSaved(current => ({ ...current, id: target, name: wanted }))
+      const add = members.filter(feed => !saved.members.includes(feed)).map(Number)
+      const remove = saved.members.filter(feed => !members.includes(feed)).map(Number)
+      if (!add.length && !remove.length) return false
+      await send('POST', `folders/${target}/feeds`, { add, remove } satisfies FolderFeeds)
+      return true
     },
     onSuccess: moved => reload(client, moved),
-    // Part of it may have been saved.
-    onError: () => { void reload(client, true) },
+    // The name may have been saved.
+    onError: () => { void reload(client, false) },
   })
-  const isTaken = folders.some(item => item.name === wanted && item.id !== id)
-    || (save.error instanceof RequestError && save.error.detail?.code === 'conflict')
+  const isTaken = wanted !== saved.name && (folders.some(item => item.name === wanted && item.id !== id)
+    || (save.error instanceof RequestError && save.error.detail?.code === 'conflict'))
   const isReady = !!wanted && !isTaken
   const names = new Map(folders.map(item => [item.id, item.name]))
   return <form onSubmit={event => {

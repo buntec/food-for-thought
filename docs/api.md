@@ -17,7 +17,6 @@ The Rust test suite checks the file byte for byte.
 | POST /folders | FolderName | FolderId, reusing an existing trimmed name |
 | PUT /folders/{id} | FolderName | 204 after rename, `conflict` for another folder's name |
 | DELETE /folders/{id} | | 204, moves feeds out of the folder |
-| POST /feeds/move | MoveFeeds | 204, all feeds or none. Null folder_id takes them out of their folders. 404 for an unknown feed or folder |
 | GET /opml | | The library as an OPML file, as from [`fft export`](cli.md#export-opml) |
 | POST /opml | The file's bytes, up to 16 MiB | ImportReport, as from [`fft import`](cli.md#import-opml) |
 | POST /feeds | AddFeed | Subscription |
@@ -25,6 +24,7 @@ The Rust test suite checks the file byte for byte.
 | PUT /feeds/{id}/url | FeedUrl | Subscription, after finding a working feed there |
 | DELETE /feeds/{id} | | 204, also deletes articles and their state |
 | POST /feeds/{id}/refresh | | RefreshResult. Takes RefreshQuery parameters |
+| POST /folders/{id}/feeds | FolderFeeds | 204, adds and removes feeds in one transaction. Leaves unknown feeds alone, and feeds to remove that are no longer in this folder |
 | POST /folders/{id}/refresh | | RefreshResult[] |
 | POST /feeds/refresh | | RefreshResult[] |
 

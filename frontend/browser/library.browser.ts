@@ -12,11 +12,11 @@ const feedsOf = (dialog: Locator) => dialog.getByRole('button', { name: /^Feeds/
 
 /** A library that folders can be changed in, like the server's. */
 async function open(page: Page, feeds: Feed[], folders: Folder[], path = '/') {
-  const library = { feeds, folders, requests: [] as [string, unknown][], failing: '', report: null as ImportReport | null }
+  const library = { feeds, folders, requests: [] as [string, unknown][], failing: '', retry: 600000, report: null as ImportReport | null }
   await page.route('**/api/**', route => {
     const request = route.request()
     const key = request.method() + ' ' + new URL(request.url()).pathname.slice(5)
-    if (key === 'GET events') return route.fulfill({ contentType: 'text/event-stream', body: 'retry: 600000\ndata: {"type":"reload"}\n\n' })
+    if (key === 'GET events') return route.fulfill({ contentType: 'text/event-stream', body: `retry: ${library.retry}\ndata: {"type":"reload"}\n\n` })
     if (key === 'GET feeds') return route.fulfill({ json: library.feeds })
     if (key === 'GET folders') return route.fulfill({ json: library.folders })
     if (key === 'GET entries') return route.fulfill({ json: { entries: [], snapshot: 0, next_before: null } })
@@ -40,8 +40,9 @@ async function open(page: Page, feeds: Feed[], folders: Folder[], path = '/') {
       library.folders = [...library.folders, { id: 9, name: body.name, unread: 0 }]
       return route.fulfill({ json: { id: 9 } })
     }
-    if (key === 'POST feeds/move') {
-      library.feeds = library.feeds.map(feed => body.feed_ids.includes(feed.id) ? { ...feed, folder_id: body.folder_id } : feed)
+    if (/^POST folders\/\d+\/feeds$/.test(key)) {
+      library.feeds = library.feeds.map(feed => body.add.includes(feed.id) ? { ...feed, folder_id: id }
+        : body.remove.includes(feed.id) && feed.folder_id === id ? { ...feed, folder_id: null } : feed)
     } else if (key.startsWith('PUT folders/')) {
       library.folders = library.folders.map(folder => folder.id === id ? { ...folder, name: body.name } : folder)
     } else if (key.startsWith('DELETE folders/')) {
@@ -76,16 +77,89 @@ test('creates a folder with feeds, and continues after a failure', async ({ page
   await page.getByRole('option', { name: 'News (in Science)' }).click()
   await page.keyboard.press('Escape')
   await expect(dialog.getByText('2 feeds')).toBeVisible()
-  library.failing = 'POST feeds/move'
+  library.failing = 'POST folders/9/feeds'
   await button(page, 'Create folder').click()
   await expect(dialog.getByRole('alert').filter({ hasText: 'fft couldn’t do that' })).toBeVisible()
   library.failing = ''
+  // The folder exists by now. Changing the selection before the retry counts too.
+  await feedsOf(dialog).click()
+  await page.getByRole('option', { name: 'Journal' }).click()
+  await page.getByRole('option', { name: 'Other' }).click()
+  await page.keyboard.press('Escape')
   await button(page, 'Create folder').click()
   await expect(dialog).toHaveCount(0)
-  await expect(page.getByRole('link', { name: /^Daily 3 unread/ })).toBeVisible()
+  await expect(page.getByRole('link', { name: /^Daily 5 unread/ })).toBeVisible()
   await expect(button(page, 'More actions')).toBeFocused()
-  const move = ['POST feeds/move', { feed_ids: [1, 2], folder_id: 9 }]
-  expect(library.requests).toEqual([['POST folders', { name: 'Daily' }], move, move])
+  expect(library.requests).toEqual([
+    ['POST folders', { name: 'Daily' }],
+    ['POST folders/9/feeds', { add: [1, 2], remove: [] }],
+    ['POST folders/9/feeds', { add: [2, 3], remove: [] }],
+  ])
+})
+
+test('a failed change of feeds leaves them as they were for the retry', async ({ page }) => {
+  const library = await open(page, [feed(1, 'Journal', 5), feed(2, 'News')], [{ id: 5, name: 'Science', unread: 0 }])
+  await openFeeds(page)
+  await button(page, 'Actions for folder Science').click()
+  await page.getByRole('menuitem', { name: 'Edit…' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Edit folder' })
+  const toggle = async (...names: string[]) => {
+    await feedsOf(dialog).click()
+    for (const name of names) await page.getByRole('option', { name }).click()
+    await page.keyboard.press('Escape')
+  }
+  await toggle('Journal', 'News')
+  library.failing = 'POST folders/5/feeds'
+  await button(page, 'Save').click()
+  await expect(dialog.getByRole('alert').filter({ hasText: 'fft couldn’t do that' })).toBeVisible()
+  library.failing = ''
+  await toggle('News')
+  await button(page, 'Save').click()
+  await expect(dialog).toHaveCount(0)
+  expect(library.feeds.map(feed => feed.folder_id)).toEqual([null, null])
+  expect(library.requests).toEqual([
+    ['POST folders/5/feeds', { add: [2], remove: [1] }],
+    ['POST folders/5/feeds', { add: [], remove: [1] }],
+  ])
+})
+
+test('editing a folder keeps changes made elsewhere in the meantime', async ({ page }) => {
+  const library = await open(page, [feed(1, 'Journal', 5), feed(2, 'News'), feed(3, 'Other')],
+    [{ id: 5, name: 'Science', unread: 0 }, { id: 6, name: 'Daily', unread: 0 }])
+  library.retry = 100
+  await page.reload()
+  await openFeeds(page)
+  await button(page, 'Actions for folder Science').click()
+  await page.getByRole('menuitem', { name: 'Edit…' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Edit folder' })
+  await expect(dialog.getByRole('textbox', { name: 'Name' })).toHaveValue('Science')
+  // The folder gets another name, its old one goes to another folder, and its feeds change.
+  library.folders = [{ id: 5, name: 'Research', unread: 0 }, { id: 6, name: 'Science', unread: 0 }]
+  library.feeds = [feed(1, 'Journal', 6), feed(2, 'News'), feed(3, 'Other', 5)]
+  await feedsOf(dialog).click()
+  await expect(page.getByRole('option', { name: 'Journal (in Science)' })).toBeVisible()
+  await page.getByRole('option', { name: 'Journal' }).click()
+  await page.getByRole('option', { name: 'News' }).click()
+  await page.keyboard.press('Escape')
+  await button(page, 'Save').click()
+  await expect(dialog).toHaveCount(0)
+  expect(library.requests).toEqual([['POST folders/5/feeds', { add: [2], remove: [1] }]])
+  expect(library.feeds.map(feed => feed.folder_id)).toEqual([6, 5, 5])
+})
+
+test('the first run can start with an empty folder', async ({ page }) => {
+  const library = await open(page, [], [])
+  await button(page, 'New folder').click()
+  const dialog = page.getByRole('dialog', { name: 'New folder' })
+  await dialog.getByRole('textbox', { name: 'Name' }).fill('Daily')
+  await expect(feedsOf(dialog)).toHaveCount(0)
+  await button(page, 'Create folder').click()
+  await expect(dialog).toHaveCount(0)
+  await expect(button(page, 'New folder')).toBeFocused()
+  expect(library.requests).toEqual([['POST folders', { name: 'Daily' }]])
+  await openFeeds(page)
+  await expect(page.getByRole('link', { name: /^Daily/ })).toBeVisible()
+  await expect(button(page, 'Actions for folder Daily')).toBeVisible()
 })
 
 test('renames a folder and changes its feeds by keyboard', async ({ page }) => {
@@ -117,8 +191,7 @@ test('renames a folder and changes its feeds by keyboard', async ({ page }) => {
   await expect(button(page, 'Actions for folder Research')).toBeFocused()
   expect(library.requests).toEqual([
     ['PUT folders/5', { name: 'Research' }],
-    ['POST feeds/move', { feed_ids: [3], folder_id: 5 }],
-    ['POST feeds/move', { feed_ids: [1], folder_id: null }],
+    ['POST folders/5/feeds', { add: [3], remove: [1] }],
   ])
 })
 

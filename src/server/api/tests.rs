@@ -19,7 +19,7 @@ fn bindings() -> String {
         FeedSettings,
         FolderName,
         FolderId,
-        MoveFeeds,
+        FolderFeeds,
         crate::feeds::opml::Report,
         crate::feeds::opml::Invalid,
         RefreshResult,
@@ -789,7 +789,7 @@ async fn article_detail_sanitizes_only_on_read() {
 }
 
 #[tokio::test]
-async fn moves_feeds_and_exchanges_opml() {
+async fn changes_folders_and_exchanges_opml() {
     let dir = tempfile::tempdir().unwrap();
     let db = Storage::open(dir.path()).await.unwrap();
     let app = app(&db);
@@ -825,16 +825,26 @@ async fn moves_feeds_and_exchanges_opml() {
     assert_eq!(parts.status, 413);
 
     let id = request(&app, "POST", "folders", json!({"name":"Tech"}), 200).await["id"].clone();
-    for (ids, folder, status) in [
-        (json!([1]), id.clone(), 204),
-        (json!([1, 9]), Value::Null, 404),
-        (json!([1]), json!(99), 404),
+    let news = db.ensure_folder("News".into()).await.unwrap();
+    // Feeds that are unknown or in another folder don't get in the way.
+    for (folder, add, remove, status, expected) in [
+        (json!(99), json!([1]), json!([]), 404, json!(news)),
+        (id.clone(), json!([]), json!([1, 9]), 204, json!(news)),
+        (id.clone(), json!([1, 9]), json!([]), 204, id.clone()),
+        (id.clone(), json!([]), json!([1]), 204, Value::Null),
+        (id.clone(), json!([1]), json!([]), 204, id.clone()),
     ] {
-        let input = json!({"feed_ids":ids,"folder_id":folder});
-        request(&app, "POST", "feeds/move", input, status).await;
-        assert_eq!(read(&app, "feeds").await[0]["folder_id"], id);
+        let path = format!("folders/{folder}/feeds");
+        request(
+            &app,
+            "POST",
+            &path,
+            json!({"add":add,"remove":remove}),
+            status,
+        )
+        .await;
+        assert_eq!(read(&app, "feeds").await[0]["folder_id"], expected);
     }
-    request(&app, "POST", "feeds/move", json!({"feed_ids":[1]}), 422).await;
 
     let (parts, body) = send("GET", vec![]).await;
     assert!(

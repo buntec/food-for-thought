@@ -131,4 +131,37 @@ impl Storage {
         })
         .await
     }
+
+    /// Change which feeds are in a folder. Feeds that have since been removed, or moved
+    /// out of this folder by someone else, stay as they are. Returns false for an unknown folder.
+    pub async fn change_folder_feeds(
+        &self,
+        id: i64,
+        add: Vec<i64>,
+        remove: Vec<i64>,
+    ) -> Result<bool, StorageError> {
+        self.write(move |db| {
+            let tx = db.transaction()?;
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM folders WHERE id=?)",
+                [id],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                return Ok(false);
+            }
+            for feed in remove {
+                tx.execute(
+                    "UPDATE feeds SET folder_id=NULL WHERE id=? AND folder_id=?",
+                    [feed, id],
+                )?;
+            }
+            for feed in add {
+                tx.execute("UPDATE feeds SET folder_id=? WHERE id=?", [id, feed])?;
+            }
+            tx.commit()?;
+            Ok(true)
+        })
+        .await
+    }
 }
