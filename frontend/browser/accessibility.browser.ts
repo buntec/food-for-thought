@@ -168,6 +168,8 @@ for (const [name, { hash = 'library/unread', library, ignored, open }] of Object
   test(name + ' is accessible in both color schemes', async ({ page }) => {
     await serve(page, library)
     await page.goto('/#' + hash)
+    // A heading shows before the feeds have loaded, which can replace it and enable buttons.
+    await page.waitForLoadState('networkidle')
     // A phone has one pane, so a missing article's message is its main heading.
     await expect(title(page).first()).toBeVisible()
     await open?.(page)
@@ -190,6 +192,8 @@ for (const [name, { hash = 'library/unread', library, ignored, open }] of Object
     await page.setViewportSize({ width: 320, height: 256 })
     await serve(page, library)
     await page.goto('/#' + hash)
+    // A heading shows before the feeds have loaded, which can replace it and enable buttons.
+    await page.waitForLoadState('networkidle')
     await expect(title(page).first()).toBeVisible()
     await open?.(page)
     await settle(page)

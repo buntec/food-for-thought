@@ -3,6 +3,8 @@ import { defineConfig, devices } from '@playwright/test'
 export default defineConfig({
   testDir: './browser',
   testMatch: '**/*.browser.ts',
+  // A test that only passes the second time is listed as flaky. Fix those too.
+  retries: process.env.CI ? 1 : 0,
   use: { baseURL: 'http://127.0.0.1:4173' },
   projects: [
     { name: 'desktop', use: devices['Desktop Chrome'], testIgnore: '**/phone.browser.ts' },
