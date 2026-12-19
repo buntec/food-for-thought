@@ -31,6 +31,9 @@ pub struct HttpClient {
     per_host: usize,
     timeout: Duration,
     max_bytes: usize,
+    /// How long choosing a client takes, in place of a slow name server.
+    #[cfg(test)]
+    lookup: Duration,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -157,6 +160,8 @@ impl HttpClient {
             per_host: PER_HOST,
             timeout: TIMEOUT,
             max_bytes: crate::scrape::PAGE_LIMIT,
+            #[cfg(test)]
+            lookup: Duration::ZERO,
         })
     }
 
@@ -194,6 +199,8 @@ impl HttpClient {
 
     /// The client that may send this request, if any.
     async fn client(&self, url: &Url) -> Result<&Client, HttpError> {
+        #[cfg(test)]
+        tokio::time::sleep(self.lookup).await;
         let host = url.host_str().ok_or(HttpError::InvalidUrl)?;
         if self.trust.allows(host) {
             return Ok(&self.open);
@@ -282,7 +289,8 @@ impl HttpClient {
                 Ok(client) => client?,
                 Err(_) => return Err(HttpError::Timeout),
             };
-            let mut request = client.get(url.clone()).timeout(remaining);
+            let left = remaining.saturating_sub(started.elapsed());
+            let mut request = client.get(url.clone()).timeout(left);
             if let Some((target, headers)) = &scoped
                 && *target == &url
             {
@@ -482,6 +490,20 @@ mod tests {
         // Trust for one request doesn't replace that from the configuration.
         let both = configured.trusting(["example.org"]);
         both.get(&redirect, None).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn name_lookups_count_against_the_time_limit() {
+        let slow = get(|| async { tokio::time::sleep(Duration::from_millis(600)).await });
+        let url = serve(Router::new().route("/", slow)).await;
+        let mut client = client();
+        client.timeout = Duration::from_secs(1);
+        client.get(&url, None).await.unwrap();
+        client.lookup = Duration::from_millis(600);
+        assert!(matches!(
+            client.get(&url, None).await,
+            Err(HttpError::Timeout)
+        ));
     }
 
     #[tokio::test]
