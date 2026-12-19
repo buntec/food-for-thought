@@ -15,9 +15,13 @@ pub enum Action {
     },
     /// Stop the service and remove its definition, keeping all data
     Remove,
-    /// Check what the service needs, for tools with their own definition such as Home Manager
+    /// Check the config and password, for tools with their own definition such as Home Manager
     #[command(hide = true)]
-    Prepare,
+    Check,
+    /// Create the private log, or fail if it isn't safe to write to. Run before loading an agent
+    #[cfg(target_os = "macos")]
+    #[command(hide = true)]
+    PrepareLog,
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -247,10 +251,12 @@ fn managed_service(path: &Path) -> io::Result<bool> {
 }
 
 pub fn manage(action: Action, paths: &fft_core::Paths) -> io::Result<()> {
-    if matches!(action, Action::Prepare) {
+    match action {
+        // The caller has checked the config and password.
+        Action::Check => return Ok(()),
         #[cfg(target_os = "macos")]
-        prepare_log()?;
-        return Ok(());
+        Action::PrepareLog => return prepare_log().map(drop),
+        Action::Install { .. } | Action::Remove => (),
     }
     let path = location()?;
     let exists = managed_service(&path)?;

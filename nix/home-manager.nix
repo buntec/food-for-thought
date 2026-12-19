@@ -15,19 +15,41 @@ let
   toml = pkgs.formats.toml { };
   home = config.home.homeDirectory;
 
-  # Leave out what isn't set, so that fft's own defaults apply.
-  clean =
-    value:
-    if lib.isAttrs value then
-      lib.filterAttrs (_: v: v != null && v != [ ] && v != { }) (lib.mapAttrs (_: clean) value)
-    else if lib.isList value then
-      map clean value
-    else
-      value;
-  settings = clean cfg.settings;
+  # Leave out options that aren't set, so that fft's own defaults apply. Keep
+  # everything else, even if empty, so that fft can reject unknown names.
+  omitUnset =
+    names:
+    lib.filterAttrs (
+      name: value: !(lib.elem name names && (value == null || value == [ ] || value == { }))
+    );
+  settings = omitUnset [ "port" "log_level" "listeners" "tailscale" "network" ] (
+    cfg.settings
+    // {
+      listeners = map (omitUnset [
+        "origin"
+        "identity"
+      ]) cfg.settings.listeners;
+      tailscale = omitUnset [ "allow" ] cfg.settings.tailscale;
+      network = omitUnset [ "local_hosts" ] cfg.settings.network;
+    }
+  );
   configFile = toml.generate "fft-config.toml" settings;
+
+  # A plain string with an absolute path names a file that the build can't see.
+  isHostPath = plugin: lib.isString plugin && lib.hasPrefix "/" plugin && !builtins.hasContext plugin;
+  pluginFile = types.addCheck types.path (plugin: !isHostPath plugin);
   pluginFiles = lib.mapAttrs (
-    name: plugin: if types.path.check plugin then plugin else pkgs.writeText "${name}.lua" plugin
+    name: plugin:
+    if lib.isPath plugin then
+      # Also allows file names that the store doesn't.
+      builtins.path {
+        path = plugin;
+        name = "${name}.lua";
+      }
+    else if pluginFile.check plugin then
+      "${plugin}"
+    else
+      pkgs.writeText "${name}.lua" plugin
   ) cfg.plugins;
 
   # The files to link. Building them fails if fft doesn't accept them.
@@ -43,7 +65,7 @@ let
         ${lib.optionalString (settings != { }) "cp ${configFile} $out/config.toml"}
         ${lib.concatStrings (
           lib.mapAttrsToList (name: file: ''
-            cp ${file} $out/plugins/${lib.escapeShellArg name}.lua
+            cp ${lib.escapeShellArg "${file}"} $out/plugins/${lib.escapeShellArg name}.lua
           '') pluginFiles
         )}
         if [[ -n $check ]]; then
@@ -225,7 +247,7 @@ in
     };
 
     plugins = mkOption {
-      type = types.attrsOf (types.either types.path types.lines);
+      type = types.attrsOf (types.either pluginFile types.lines);
       default = { };
       example = lib.literalExpression ''
         {
@@ -233,7 +255,8 @@ in
         }
       '';
       description = ''
-        Luau plugins by name, as files or text. fft checks when building that they load. You can
+        Luau plugins by name, as files or text. Write a file as a path without quotes, such as
+        `./my-site.lua`, so that Nix copies it. fft checks when building that they load. You can
         still add others to the plugins directory yourself. These end up in the Nix store, which
         every user of the machine can read, so pass secrets as options of the feed instead.
       '';
@@ -258,6 +281,12 @@ in
               lib.attrNames cfg.plugins
             );
             message = "programs.fft.plugins: use names of 1 to 64 ASCII letters, digits, - or _, starting with a letter or digit, without .lua";
+          }
+          {
+            assertion = !lib.any isHostPath (lib.attrValues cfg.plugins);
+            message = "programs.fft.plugins: ${
+              lib.concatStringsSep ", " (lib.attrNames (lib.filterAttrs (_: isHostPath) cfg.plugins))
+            } is a string with a path. Use a path without quotes, such as ./my-site.lua, so that Nix copies the file";
           }
           {
             assertion = lib.hasPrefix "/" cfg.configDir && lib.hasPrefix "/" cfg.dataDir;
@@ -296,13 +325,26 @@ in
           fi
         '';
 
+        # launchd would write to whatever the log links to. Stop before anything changes.
+        home.activation.fftServiceLog = lib.mkIf isDarwin (
+          lib.hm.dag.entryBetween
+            [ "linkGeneration" "installPackages" "setupLaunchAgents" ]
+            [ "writeBoundary" ]
+            ''
+              if [[ ! -v DRY_RUN ]] && ! ${lib.getExe cfg.package} service prepare-log; then
+                errorEcho "The fft service can't use its log. Move that file away, then activate again."
+                exit 1
+              fi
+            ''
+        );
+
         # Only a warning, as the command to set the password may come with this very generation.
-        home.activation.fftServicePrepare =
+        home.activation.fftServiceCheck =
           lib.hm.dag.entryBetween [ "reloadSystemd" "setupLaunchAgents" ] [ "linkGeneration" ]
             ''
               if [[ ! -v DRY_RUN ]] && ! ${
                 lib.escapeShellArgs ([ (lib.getExe cfg.package) ] ++ directories)
-              } service prepare; then
+              } service check; then
                 warnEcho "The fft service can't start until this is fixed. It then starts by itself."
               fi
             '';
