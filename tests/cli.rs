@@ -974,14 +974,14 @@ mod subscriptions {
         let entries = db.entries(1).await.unwrap();
         assert_eq!(entries.len(), 3);
         assert_eq!(
-            entries[0].url.as_deref(),
+            entries[2].url.as_deref(),
             Some("https://user@example.org/x")
         );
         assert_eq!(
             entries[1].url.as_deref(),
             Some(r"https://example.org/?q=a\b")
         );
-        let bare = &entries[2];
+        let bare = &entries[0];
         assert!(bare.url.is_none() && bare.title.is_none() && bare.content.is_none());
         assert_eq!(
             db.read(|db| db.query_row(
@@ -1059,8 +1059,8 @@ mod subscriptions {
         assert_eq!(feed.next_fetch_at, feed.retry_after_until);
         let entries = db.entries(1).await.unwrap();
         assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].title.as_deref(), Some("New"));
-        assert_eq!(entries[1].title.as_deref(), Some("Old"));
+        assert_eq!(entries[0].title.as_deref(), Some("Old"));
+        assert_eq!(entries[1].title.as_deref(), Some("New"));
         assert_eq!(
             db.read(
                 |db| db.query_row("SELECT count(*) FROM entry_tags", [], |r| r
@@ -2195,7 +2195,7 @@ mod subscriptions {
         fs::write(
             dir.join("news.lua"),
             r#"return {name="news",api_version=1,hosts={},fetch=function(ctx)
-            return {entries={{id="x",title="First"},{title=string.rep("x",5000)}}}
+            return {entries={{title=string.rep("x",5000)},{id="x",title="First"}}}
         end}"#,
         )
         .unwrap();

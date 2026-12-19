@@ -160,7 +160,7 @@ async fn collisions_survive_reordering_partial_responses_and_exact_duplicates() 
     assert_eq!(fetch(&db, id, vec![b, item("same", "three")]).await, 1);
     assert_eq!(fetch(&db, id, vec![item("same", "four")]).await, 1);
     assert_eq!(
-        db.entries(id).await.unwrap()[1].content.as_deref(),
+        db.entries(id).await.unwrap()[2].content.as_deref(),
         Some("edited")
     );
     assert_eq!(db.entries(id).await.unwrap().len(), 6);
@@ -192,7 +192,7 @@ async fn linkless_title_and_date_or_content() {
     a.source_id = Some("now has id".into());
     assert_eq!(fetch(&db, id, vec![a, c]).await, 0);
     assert_eq!(
-        db.entries(id).await.unwrap()[0].content.as_deref(),
+        db.entries(id).await.unwrap()[3].content.as_deref(),
         Some("changed")
     );
 }
@@ -495,13 +495,13 @@ async fn edited_body_keeps_state_when_the_other_shared_item_is_unchanged() {
             ..first.clone()
         };
         assert_eq!(fetch(&db, id, vec![first.clone(), second.clone()]).await, 2);
-        let key = db.entries(id).await.unwrap()[0].id;
+        let key = db.entries(id).await.unwrap()[1].id;
         db.set_entry_state(key, Some(true), Some(true))
             .await
             .unwrap();
         let mut expected = db.entries(id).await.unwrap();
         first.content = Some("revised".into());
-        expected[0].content = first.content.clone();
+        expected[1].content = first.content.clone();
         assert_eq!(fetch(&db, id, vec![second, first]).await, 0);
         assert_eq!(db.entries(id).await.unwrap(), expected);
     }
@@ -512,7 +512,7 @@ async fn retry_cannot_displace_another_publishers_match() {
     let (_dir, db, id) = setup().await;
     fetch(&db, id, vec![item("a", "shared"), item("z", "elsewhere")]).await;
     fetch(&db, id, vec![item("b", "shared"), item("z", "shared")]).await;
-    let key = db.entries(id).await.unwrap()[1].id;
+    let key = db.entries(id).await.unwrap()[0].id;
     db.set_entry_state(key, Some(true), None).await.unwrap();
     assert_eq!(
         fetch(
@@ -524,8 +524,8 @@ async fn retry_cannot_displace_another_publishers_match() {
         1
     );
     let rows = db.entries(id).await.unwrap();
-    assert_eq!(rows[1].url.as_deref(), Some("moved"));
-    assert!(rows[1].read_at.is_some());
+    assert_eq!(rows[0].url.as_deref(), Some("moved"));
+    assert!(rows[0].read_at.is_some());
 }
 
 #[tokio::test]
@@ -700,6 +700,48 @@ async fn retention_protects_state_and_expires_search_and_tombstones() {
 }
 
 #[tokio::test]
+async fn the_newest_of_several_new_articles_arrives_last() {
+    let dated = |name: &str, published_at, updated_at| Entry {
+        published_at,
+        updated_at,
+        ..item(name, name)
+    };
+    for (batch, expected) in [
+        // In whatever order the publisher lists them.
+        (
+            vec![
+                dated("b", Some(20), None),
+                dated("c", None, Some(30)),
+                dated("a", Some(10), Some(90)),
+            ],
+            ["a", "b", "c"],
+        ),
+        // Without a date for each, the first in the response counts as the newest.
+        (
+            vec![
+                dated("c", None, None),
+                dated("b", Some(90), None),
+                dated("a", None, None),
+            ],
+            ["a", "b", "c"],
+        ),
+    ] {
+        let (_dir, db, id) = setup().await;
+        // One that is already known and has no date doesn't matter.
+        fetch(&db, id, vec![dated("known", None, None)]).await;
+        let batch = [vec![dated("known", None, None)], batch].concat();
+        assert_eq!(fetch(&db, id, batch).await, 3);
+        let stored = db.entries(id).await.unwrap();
+        let urls: Vec<_> = stored
+            .iter()
+            .skip(1)
+            .filter_map(|e| e.url.as_deref())
+            .collect();
+        assert_eq!(urls, expected);
+    }
+}
+
+#[tokio::test]
 async fn thousands_of_entries_can_share_a_link() {
     for guid in ["", "same"] {
         let (_dir, db, id) = setup().await;
@@ -715,7 +757,7 @@ async fn thousands_of_entries_can_share_a_link() {
             .unwrap();
         let before = db.entries(id).await.unwrap();
         // Alone, the oldest one must not take the place of the newest.
-        let oldest = batch[0].clone();
+        let oldest = batch[1_499].clone();
         assert_eq!(fetch(&db, id, vec![oldest]).await, 0);
         assert!(db.entries(id).await.unwrap() == before);
         batch.reverse();
@@ -737,7 +779,7 @@ async fn thousands_of_entries_can_share_a_link() {
     entries[3].title = Some("Edited".into());
     assert_eq!(fetch(&db, id, entries).await, 0);
     let stored = db.entries(id).await.unwrap();
-    assert_eq!(stored[3].title.as_deref(), Some("Edited"));
+    assert_eq!(stored[1_499 - 3].title.as_deref(), Some("Edited"));
 }
 
 #[tokio::test]

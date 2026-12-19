@@ -130,7 +130,10 @@ fn transforms_filter_and_tag() {
             r#"return {{api_version=1, name="seed", hosts={{}}, fetch=function()
                 return {{entries={{{{title={}}}, {{title={}}}, {{title={}}}}}}}
             end}}"#,
-            titles[0], titles[1], titles[2]
+            // The stored order, as the last of undated entries arrives first.
+            titles[2],
+            titles[1],
+            titles[0]
         ),
     )
     .unwrap();
