@@ -62,9 +62,14 @@ password:
 fft serve --tailscale
 ```
 
-This prints the address, such as `https://laptop.tail1234.ts.net`. The first visit can take a few seconds while
-Tailscale gets a certificate. fft runs `tailscale serve` for as long as it runs itself, and keeps listening only on
-localhost. The server works as usual on this machine, even if Tailscale isn't ready yet. It then says what to do and
+This prints the address, such as `https://laptop.tail1234.ts.net`, and in a terminal also a QR code of it to scan with
+your phone. The phone must be connected to the same tailnet. The code holds only the address and is made by fft itself.
+
+You can also turn this on in the reader, with **Settings** or the phone button next to it, **Open on phone**, which shows
+the same code. Settings also show who is allowed, and what to do if something is wrong.
+
+The first visit can take a few seconds while Tailscale gets a certificate. fft runs `tailscale serve` for as long as it
+runs itself, and keeps listening only on localhost. The server works as usual on this machine, even if Tailscale isn't ready yet. It then says what to do and
 tries again by itself.
 
 Only the Tailscale user who owns this machine can open the reader. To let others in, add their logins as
@@ -94,7 +99,7 @@ after a crash.
 Any program on this machine could pretend to be a Tailscale user, as with the passwordless local address. Use it only on
 a machine whose users you trust.
 
-The [API](api.md#tailscale) can also turn this on and off. fft remembers that choice in `tailscale.json` in the data
+The reader and the [API](api.md#tailscale) can turn this on and off while fft runs. fft remembers that choice in `tailscale.json` in the data
 directory. `--tailscale` turns it on regardless. If several servers use the same data directory, each has
 its own address, and turning it off applies to the others when they restart.
 
@@ -108,6 +113,7 @@ to network observers. HTTPS origins enable the Secure cookie flag.
 
 ## Phone
 
-With [Tailscale](#tailscale) or other [remote access](#remote-access) set up, open the reader in your phone's browser. To give it an icon and its own
+With [Tailscale](#tailscale) set up, choose **Open on phone** in the sidebar and scan the code. With other
+[remote access](#remote-access), open the address in your phone's browser. To give it an icon and its own
 window, choose Add to Home Screen in Safari's share menu, or Install app in Chrome's menu. Chrome only offers this over
 HTTPS.

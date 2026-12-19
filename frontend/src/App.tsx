@@ -26,7 +26,7 @@ import type { Entry, EntryDetail, Feed, Folder, Tag } from './api.generated'
 import { Article, date, originalUrl } from './Article'
 import {
   Add, AppearanceDark, AppearanceLight, AppearanceSystem, Article as ArticleIcon, Folder as FolderIcon,
-  FolderPlus, Inbox, Keyboard, Refresh, Retention, Star, StarFilled, Tag as TagIcon, Tags as TagsIcon, Transfer,
+  FolderPlus, Inbox, Keyboard, Phone, Refresh, Settings, Star, StarFilled, Tag as TagIcon, Tags as TagsIcon, Transfer,
 } from './icons'
 import { SiteIcon } from './SiteIcon'
 import { useLive } from './live'
@@ -662,9 +662,11 @@ export function App({ mode, cycle, onExpired }: { mode: Mode, cycle: () => void,
           <Button variant="secondary" label="Reload" icon={<Icon icon={Refresh} />} onClick={() => location.reload()} />
         </>}
         <HStack gap={1} vAlign="center">
-          <Button size="sm" variant="ghost" label="Entry retention" icon={<Icon icon={Retention} />}
-            onClick={() => setManaging({ action: 'retention' })} />
+          <Button size="sm" variant="ghost" label="Settings" icon={<Icon icon={Settings} />}
+            onClick={() => setManaging({ action: 'settings' })} />
           <StackItem size="fill" />
+          <IconButton size="sm" variant="ghost" label="Open on phone" tooltip="Open on phone"
+            icon={<Icon icon={Phone} />} onClick={() => setManaging({ action: 'phone' })} />
           <IconButton size="sm" variant="ghost" label="Keyboard shortcuts" tooltip={hint('Keyboard shortcuts', 'help', hasShortcuts)}
             icon={<Icon icon={Keyboard} />} onClick={openHelp} />
           <IconButton size="sm" variant="ghost" label={'Appearance · ' + mode} tooltip={'Appearance · ' + mode}

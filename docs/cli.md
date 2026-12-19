@@ -323,7 +323,7 @@ The sidebar lists tags with total counts and a **Manage tags** button.
 
 Use `fft retention` to inspect the library default or `fft retention --feed 7`
 to inspect one subscription. New and upgraded libraries keep everything.
-In the reader use **Entry retention** in the sidebar or **Retention…** in
+In the reader use **Settings** in the sidebar or **Retention…** in
 a feed’s menu.
 
 ```sh

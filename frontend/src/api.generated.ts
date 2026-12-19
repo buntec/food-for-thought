@@ -70,6 +70,11 @@ export type TailscaleStatus = { state: TailscaleState,
  */
 url: string | null,
 /**
+ * A QR code that holds only `url`: its rows from top to bottom, with `1` for
+ * dark and `0` for light. Show it dark on light, with a light margin of 4.
+ */
+qr: Array<string> | null,
+/**
  * Tailscale logins that may use the reader, while `state` is `on`.
  */
 logins: Array<string>,

@@ -1,6 +1,6 @@
 import { AxeBuilder } from '@axe-core/playwright'
 import { expect, test, type Page } from '@playwright/test'
-import { longTitle, serve } from './fixture'
+import { longTitle, serve, tailscale } from './fixture'
 import { closeFeeds, isPhone, openFeeds, settle, title } from './layout'
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
@@ -41,9 +41,16 @@ const screens: Record<string, { hash?: string, library?: Parameters<typeof serve
       current: 'days:90', default_policy: 'days:90', count: 0, examples: [], token: '', saved: false,
     } }))
     await openFeeds(page)
-    await button(page, 'Entry retention').click()
+    await button(page, 'Settings').click()
     await expect(page.getByLabel('Days', { exact: true })).toBeVisible()
   } },
+  ...Object.fromEntries(Object.entries(tailscale).flatMap(([state, access]) => ['Settings', 'Open on phone'].map(name =>
+    [`${name} with Tailscale access ${state}`, { library: { access }, async open(page: Page) {
+      await openFeeds(page)
+      await button(page, name).click()
+      await expect(page.getByRole('dialog', { name }).getByRole('status', { name: 'Tailscale status' })).not.toContainText('Loading')
+      await expect(page.getByRole('dialog', { name }).getByText('Loading…')).toHaveCount(0)
+    } }]))),
   'managing tags': { async open(page) {
     await page.route('**/api/tags', route => route.fulfill({ json: [{ id: 1, name: 'Local', count: 2 }] }))
     await page.reload()
@@ -248,7 +255,7 @@ test('buttons with only an icon have tooltips, with their shortcuts', async ({ p
   expect(found).toMatchObject({
     'Mark unread': 'Mark unread (M)', Star: 'Star (S)', 'Open original': 'Open original (V)', Search: 'Search', Clear: 'Clear',
     'More actions': 'More actions', 'Collapse Science': 'Collapse Science', 'Actions for folder Science': 'Actions for folder Science',
-    'Actions for Feed 1': 'Actions for Feed 1', 'Keyboard shortcuts': 'Keyboard shortcuts (?)', 'Appearance · system': 'Appearance · system',
+    'Actions for Feed 1': 'Actions for Feed 1', 'Keyboard shortcuts': 'Keyboard shortcuts (?)', 'Open on phone': 'Open on phone', 'Appearance · system': 'Appearance · system',
     ...isNarrow && { 'Open feeds': 'Open feeds', 'Close navigation': 'Close navigation' },
     ...isPhone(page) && {
       'Back to list': 'Back to list', 'Previous article': 'Previous article (K)', 'Next article': 'Next article (J)',

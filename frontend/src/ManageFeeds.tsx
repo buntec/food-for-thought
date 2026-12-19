@@ -6,6 +6,7 @@ import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
 import { Center } from '@astryxdesign/core/Center'
 import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog'
+import { Divider } from '@astryxdesign/core/Divider'
 import { DropdownMenu } from '@astryxdesign/core/DropdownMenu'
 import { FormLayout } from '@astryxdesign/core/FormLayout'
 import { Icon } from '@astryxdesign/core/Icon'
@@ -23,9 +24,10 @@ import { Address, Edit, FolderPlus, Refresh as RefreshIcon, Remove, Retention } 
 import { advice, explain, name, reload, trouble, type useRefresh } from './management'
 import { RequestError, send } from './reading'
 import { RetentionForm } from './Retention'
+import { OpenOnPhone, TailscaleSettings } from './Tailscale'
 
 export type Managing = { action: 'add' } | { action: 'css', url: string, folder: FolderChoice } | { action: 'edit' | 'url' | 'problem', feed: Feed } | { action: 'remove', feed: Feed }
-  | { action: 'retention', feed?: Feed }
+  | { action: 'retention', feed: Feed } | { action: 'settings' } | { action: 'phone' }
   | { action: 'folder', folder?: Folder } | { action: 'delete', folder: Folder } | { action: 'transfer' }
 export type Manage = (managing: Managing) => void
 type Refresh = ReturnType<typeof useRefresh>
@@ -250,6 +252,8 @@ function EditFeed({ feed, folders, onClose }: { feed: Feed, folders: Folder[], o
 function formTitle(form: Managing, explained?: Feed) {
   switch (form.action) {
     case 'retention': return 'Entry retention'
+    case 'settings': return 'Settings'
+    case 'phone': return 'Open on phone'
     case 'add': return 'Add a feed'
     case 'css': return 'Follow a page'
     case 'edit': return 'Edit feed'
@@ -304,14 +308,23 @@ export function ManageDialogs({ managing, manage, feeds, refresh, folders, onClo
   const explained = form?.action === 'problem' ? feeds.find(feed => feed.id === form.feed.id) : undefined
   return <>
     <Dialog isOpen={!!form} onOpenChange={open => { if (!open) close() }}
-      purpose={form?.action === 'problem' ? 'info' : 'form'} width={480}>
+      purpose={form?.action === 'problem' || form?.action === 'phone' ? 'info' : 'form'} width={480}>
       {form && <Layout header={<DialogHeader onOpenChange={close}
         title={formTitle(form, explained)}
-        subtitle={'feed' in form && form.feed ? name(form.feed) : form.action === 'retention' ? 'Library default' : undefined} />}
+        subtitle={'feed' in form && form.feed ? name(form.feed) : undefined} />}
         content={<LayoutContent>
           {form.action === 'add' ? <AddFeedForm folders={folders} manage={manage} onAdded={onAdded} onClose={close} />
             : form.action === 'css' ? <FollowPage url={form.url} folder={form.folder} folders={folders} onAdded={onAdded} onClose={close} />
-            : form.action === 'retention' ? <RetentionForm feed={form.feed?.id ?? null} close={close} />
+            : form.action === 'retention' ? <RetentionForm feed={form.feed.id} close={close} />
+            : form.action === 'phone' ? <OpenOnPhone />
+            : form.action === 'settings' ? <VStack gap={6} hAlign="stretch">
+              <TailscaleSettings openPhone={() => manage({ action: 'phone' })} />
+              <Divider />
+              <VStack gap={4} hAlign="stretch">
+                <Heading level={3}>Entry retention</Heading>
+                <RetentionForm feed={null} close={close} />
+              </VStack>
+            </VStack>
             : form.action === 'edit' ? <EditFeed feed={form.feed} folders={folders} onClose={close} />
               : form.action === 'url' ? <ChangeAddress feed={form.feed} onClose={close} onFixed={onFixed} />
                 : form.action === 'folder' ? <FolderForm folder={form.folder} folders={folders} feeds={feeds} onClose={close} />
