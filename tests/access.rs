@@ -167,6 +167,8 @@ identity="reader@example.org"
     let mut server = Server(
         fft(&dir)
             .arg("serve")
+            // Some of the requests could change the setup of the real one.
+            .env("FFT_TAILSCALE", dir.path().join("missing"))
             .stderr(Stdio::piped())
             .spawn()
             .unwrap(),
@@ -186,10 +188,12 @@ identity="reader@example.org"
                 let mut request = client
                     .request(method.clone(), format!("http://{address}/api{path}"))
                     .header(header::HOST, host)
-                    .header(header::ORIGIN, origin)
                     .header(header::ACCEPT, "text/event-stream")
                     .header(header::CONTENT_TYPE, "application/json")
                     .body("{}");
+                if !origin.is_empty() {
+                    request = request.header(header::ORIGIN, origin);
+                }
                 for (name, value) in more {
                     request = request.header(*name, *value);
                 }
@@ -197,19 +201,43 @@ identity="reader@example.org"
             };
             let own = |address: &str| format!("http://{address}");
             let user = ("tailscale-user-login", "reader@example.org");
-            for (address, host, origin) in [
-                (local, local.as_str(), own(local)),
-                (protected, protected, own(protected)),
-                (proxy, "proxy.example", "https://proxy.example".into()),
+            // The passwordless listener refuses the identity by itself. Leave it out
+            // there, so that only the part in question is wrong.
+            for (address, host, origin, login) in [
+                (local, local.as_str(), own(local), None),
+                (protected, protected, own(protected), None),
+                (
+                    proxy,
+                    "proxy.example",
+                    "https://proxy.example".into(),
+                    Some(user),
+                ),
             ] {
                 // Another site, also one whose name now leads here.
                 for (host, origin, more) in [
-                    (host, "https://evil.example", &[user][..]),
-                    ("evil.example", "http://evil.example", &[user]),
-                    (host, &origin, &[user, ("sec-fetch-site", "cross-site")]),
+                    (host, "https://evil.example", None),
+                    (host, "null", None),
+                    ("evil.example", "http://evil.example", None),
+                    ("evil.example", &origin, None),
+                    (host, &origin, Some(("sec-fetch-site", "cross-site"))),
+                    (host, &origin, Some(("sec-fetch-site", "same-site"))),
                 ] {
-                    let status = send(address, host, origin, more).await;
+                    let more: Vec<_> = login.into_iter().chain(more).collect();
+                    let status = send(address, host, origin, &more).await;
                     assert_eq!(status, 403, "{method} {path} {host} {origin}");
+                }
+                let login: Vec<_> = login.into_iter().collect();
+                if !matches!(method.as_str(), "GET" | "HEAD") {
+                    let status = send(address, host, "", &login).await;
+                    assert_eq!(status, 403, "{method} {path} without Origin");
+                }
+                // The same request gets through if nothing is wrong.
+                if address != protected {
+                    let status = send(address, host, &origin, &login).await;
+                    assert!(
+                        ![401, 403].contains(&status.as_u16()),
+                        "{method} {path}: {status}"
+                    );
                 }
             }
             // Through a proxy that must not be there.
@@ -313,6 +341,10 @@ auth="password"
                 .contains("script-src 'self';")
         );
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(
+            response.headers()["cross-origin-opener-policy"],
+            "same-origin"
+        );
         for request in [
             client
                 .get(url(i, "health"))
@@ -337,6 +369,10 @@ auth="password"
             .send()
             .await
             .unwrap();
+        assert_eq!(
+            denied.headers()["cross-origin-opener-policy"],
+            "same-origin"
+        );
         assert!(denied.text().await.unwrap().contains("config.toml"));
         let forged = get(i).header(identity, user).send().await.unwrap();
         // The passwordless listener refuses everything that a proxy passed on.
