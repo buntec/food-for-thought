@@ -659,3 +659,30 @@ async fn search_cursor_survives_new_arrivals() {
     .await
     .unwrap();
 }
+#[tokio::test]
+async fn search_highlights_long_phrases() {
+    use crate::search::Search;
+    let dir = tempdir().unwrap();
+    let db = Storage::open(dir.path()).await.unwrap();
+    db.write(|db| {
+        db.execute_batch(
+            "INSERT INTO feeds(id,url,source,config) VALUES(1,'https://a','feed','null');
+            INSERT INTO entry_identities(id,feed_id) VALUES(1,1);",
+        )?;
+        let query = "東京".repeat(40);
+        db.execute(
+            "INSERT INTO entries(id,feed_id,content) VALUES(1,1,?)",
+            [&query],
+        )?;
+        db.execute_batch("INSERT INTO entry_state VALUES(1,1,NULL,NULL);")?;
+        let search = Search {
+            query,
+            ..Default::default()
+        };
+        let hit = search.page(db, 1, None, 1)?.pop().unwrap();
+        assert_eq!(hit.excerpt[1], search.query);
+        Ok(())
+    })
+    .await
+    .unwrap();
+}

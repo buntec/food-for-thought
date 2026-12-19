@@ -134,6 +134,35 @@ pub struct Hit {
     pub score: f64,
 }
 
+// For phrases longer than the snippet window, FTS5 can return a slice
+// from inside the match with neither highlight marker. In that case use
+// the first highlighted passage and cap it before sending it to clients.
+fn excerpt(db: &Connection, query: &str, id: i64, snippet: String) -> Result<Vec<String>> {
+    if snippet.contains('\x01') {
+        return Ok(snippet
+            .replace('\u{200b}', "")
+            .split('\x01')
+            .map(str::to_owned)
+            .collect());
+    }
+    let mut stmt = db.prepare_cached(
+        "SELECT highlight(entries_fts,0,char(1),char(1)),
+                highlight(entries_fts,1,char(1),char(1)),
+                highlight(entries_fts,2,char(1),char(1))
+         FROM entries_fts WHERE rowid=? AND entries_fts MATCH ?",
+    )?;
+    stmt.query_row((id, query), |row| {
+        for col in 0..3 {
+            let text = row.get::<_, String>(col)?;
+            if let Some(hit) = text.split('\x01').nth(1) {
+                let matched = hit.chars().filter(|c| *c != '\u{200b}').take(128).collect();
+                return Ok(vec!["…".into(), matched, "…".into()]);
+            }
+        }
+        Ok(vec![snippet.replace('\u{200b}', "")])
+    })
+}
+
 impl Search {
     pub fn page(
         &self,
@@ -165,7 +194,8 @@ impl Search {
             sql.push_str(" CROSS JOIN entries e ON e.id=s.entry_id ")
         }
         sql.push_str(" WHERE entries_fts MATCH ? AND entries_fts.rowid<=?");
-        let mut args = vec![Value::Text(terms.join(" ")), snapshot.into()];
+        let query = terms.join(" ");
+        let mut args = vec![Value::Text(query.clone()), snapshot.into()];
         if let Some(id) = self.after {
             sql.push_str(" AND entries_fts.rowid>?");
             args.push(id.into());
@@ -224,12 +254,7 @@ impl Search {
                     id: r.get(0)?,
                     title: r.get(1)?,
                     url: r.get(2)?,
-                    excerpt: r
-                        .get::<_, String>(3)?
-                        .replace('\u{200b}', "")
-                        .split('\x01')
-                        .map(str::to_owned)
-                        .collect(),
+                    excerpt: excerpt(db, &query, r.get(0)?, r.get(3)?)?,
                     score: r.get(4)?,
                 })
             })?
