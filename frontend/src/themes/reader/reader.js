@@ -531,7 +531,7 @@ export const readerTheme = {
     },
     "side-nav": {
       "base": {
-        "width": "288px"
+        "width": "calc(260px + var(--size-element-sm))"
       }
     },
     "tab": {

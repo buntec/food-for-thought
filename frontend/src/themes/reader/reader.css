@@ -640,7 +640,7 @@
   }
 
   .astryx-side-nav {
-    width: 288px;
+    width: calc(260px + var(--size-element-sm));
   }
 
   .astryx-tab {

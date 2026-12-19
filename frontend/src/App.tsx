@@ -587,7 +587,8 @@ export function App({ mode, cycle, onExpired }: { mode: Mode, cycle: () => void,
     : pages.isFetching || pages.isPending ? <EmptyState headingLevel={2} isCompact title="Loading entries…" /> : null
   const hasBanner = !!(reading.error || notice)
   const problem = current && trouble(current)
-  const navToggle = isNarrow && <Tooltip content="Open feeds"><MobileNavToggle label="Open feeds" /></Tooltip>
+  // Its type leaves out the tooltip, but it passes it on to its Button.
+  const navToggle = <MobileNavToggle label="Open feeds" {...{ tooltip: 'Open feeds' }} />
   const isRefreshing = listed.length > 0 && listed.every(refresh.has)
   const refreshButton = <Button size="sm" variant="secondary" label="Refresh" isIconOnly={isAlone}
     tooltip={isAlone ? hint('Refresh', 'refresh', hasShortcuts) : undefined}
