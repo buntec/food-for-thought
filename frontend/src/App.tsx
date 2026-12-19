@@ -3,8 +3,9 @@ import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useSta
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { defaultRangeExtractor, useVirtualizer, type Range, type VirtualItem } from '@tanstack/react-virtual'
 import { AppShell } from '@astryxdesign/core/AppShell'
-import { SideNav, SideNavItem } from '@astryxdesign/core/SideNav'
+import { SideNav, SideNavItem, type SideNavItemProps } from '@astryxdesign/core/SideNav'
 import { MobileNavToggle } from '@astryxdesign/core/MobileNav'
+import { Tooltip } from '@astryxdesign/core/Tooltip'
 import { useAnnounce, useMediaQuery } from '@astryxdesign/core/hooks'
 import { HStack, Layout, LayoutContent, LayoutHeader, LayoutPanel, StackItem, VStack } from '@astryxdesign/core/Layout'
 import { TextInput } from '@astryxdesign/core/TextInput'
@@ -15,6 +16,7 @@ import { Banner } from '@astryxdesign/core/Banner'
 import { DropdownMenu } from '@astryxdesign/core/DropdownMenu'
 import { EmptyState } from '@astryxdesign/core/EmptyState'
 import { Icon } from '@astryxdesign/core/Icon'
+import { IconButton } from '@astryxdesign/core/IconButton'
 import { List, ListItem } from '@astryxdesign/core/List'
 import { TabList, Tab } from '@astryxdesign/core/TabList'
 import { Heading, Text } from '@astryxdesign/core/Text'
@@ -22,15 +24,19 @@ import { VisuallyHidden } from '@astryxdesign/core/VisuallyHidden'
 import { Tags, type Editing } from './Tags'
 import type { Entry, EntryDetail, Feed, Folder, Tag } from './api.generated'
 import { Article, date, originalUrl } from './Article'
-import { Refresh, StarFilled } from './icons'
+import {
+  Add, AppearanceDark, AppearanceLight, AppearanceSystem, Article as ArticleIcon, Feed as FeedIcon, Folder as FolderIcon,
+  FolderPlus, Inbox, Keyboard, Refresh, Retention, Star, StarFilled, Tag as TagIcon, Tags as TagsIcon, Transfer,
+} from './icons'
 import { useLive } from './live'
 import { FeedMenu, ManageDialogs, RefreshStatus, Trouble, Welcome, type Managing } from './ManageFeeds'
 import { FolderMenu } from './ManageLibrary'
 import { name, trouble, useRefresh } from './management'
 import { closeArticle, go, isList, parse, replace, subscribe } from './navigation'
 import { api, queueKey, RequestError, useArrivals, useEntries, useReading } from './reading'
+import type { Mode } from './Reader'
 import { ShortcutHelp } from './ShortcutHelp'
-import { useShortcuts, useShortcutSetting } from './shortcuts'
+import { hint, useShortcuts, useShortcutSetting } from './shortcuts'
 
 // What each region does as the width changes:
 //   from 1024  sidebar | list | article
@@ -38,6 +44,8 @@ import { useShortcuts, useShortcutSetting } from './shortcuts'
 //   below      list or article, as on a phone held sideways
 const narrow = '(width < 1024px)'
 const onePane = '(width < 768px), (width < 1024px) and (height < 480px)'
+
+const appearance = { system: AppearanceSystem, light: AppearanceLight, dark: AppearanceDark }
 
 // Draw behind rounded corners and cutouts, but keep content clear of them.
 // AppShell does so only at the bottom and around banners.
@@ -171,13 +179,27 @@ function SearchBar({ query, submit }: { query: string, submit: (value: string) =
         <TextInput type="search" label="Search entries" isLabelHidden placeholder="Search entries"
           value={value} onChange={setValue} size="sm" />
       </StackItem>
-      <Button type="submit" label="Search" size="sm" variant="secondary" />
-      {query && <Button label="Clear" size="sm" variant="secondary" onClick={() => submit('')} />}
+      <IconButton type="submit" label="Search" tooltip="Search" size="sm" variant="secondary" icon={<Icon icon="search" />} />
+      {query && <IconButton label="Clear" tooltip="Clear" size="sm" variant="secondary" icon={<Icon icon="close" />} onClick={() => submit('')} />}
     </HStack>
   </form>
 }
 
-export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => void, onExpired: () => void }) {
+/** A folder with its feeds. Astryx's button to collapse it takes no tooltip, so this adds one. */
+function FolderItem({ children, ...props }: Omit<SideNavItemProps, 'collapsible' | 'ref'>) {
+  const [isCollapsed, setCollapsed] = useState(false)
+  const toggle = useRef<HTMLElement>(null)
+  return <>
+    <SideNavItem {...props} collapsible={{ isCollapsed, onCollapsedChange: setCollapsed }}
+      // The link's only sibling that says whether it's expanded. The menu also does, but in an element of its own.
+      ref={link => { toggle.current = link?.parentElement?.querySelector<HTMLElement>(':scope > [aria-expanded]') ?? null }}>
+      {children}
+    </SideNavItem>
+    <Tooltip anchorRef={toggle} content={(isCollapsed ? 'Expand ' : 'Collapse ') + props.label} />
+  </>
+}
+
+export function App({ mode, cycle, onExpired }: { mode: Mode, cycle: () => void, onExpired: () => void }) {
   const [positions] = useState<Positions>(() => new Map())
   const hash = useSyncExternalStore(subscribe, () => location.hash)
   const { scope, filter, id, url, suffix, q, byDate } = parse(hash)
@@ -214,6 +236,7 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
   const [notice, setNotice] = useState<string>()
   const announce = useAnnounce()
   const refreshAll = useRef<HTMLButtonElement>(null)
+  const closeNav = useRef<HTMLButtonElement>(null)
   // Scroll positions belong to one snapshot of the lists.
   const [generation, setGeneration] = useState(0)
   const place = generation + url
@@ -246,7 +269,8 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
   const title = constraints.tag_id ? tags.data?.find(t => t.id === scopeId)?.name : constraints.feed_id ? names.get(scopeId) : constraints.folder_id
     ? folders.data?.find(folder => folder.id === scopeId)?.name : 'All feeds'
   function nav(key: string, label: string, count: number, children?: React.ReactNode, feed?: Feed, folder?: Folder) {
-    return <SideNavItem key={key} label={label} href={'#' + key + '/' + filter + suffix}
+    const Item = folder ? FolderItem : SideNavItem
+    return <Item key={key} label={label} icon={folder ? FolderIcon : feed ? FeedIcon : Inbox} href={'#' + key + '/' + filter + suffix}
       isSelected={!problems && scope === key}
       endContent={<HStack gap={1} vAlign="center">
         {feed && live.fetching.has(feed.id) && !refresh.has(feed) && <Spinner size="sm" aria-label="Refreshing" />}
@@ -255,7 +279,7 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
       </HStack>}
       actions={feed && <FeedMenu feed={feed} manage={setManaging} refresh={refresh.one}
         isBusy={refresh.isPending} isRefreshing={refresh.has(feed)} />
-        || folder && <FolderMenu folder={folder} manage={setManaging} />}>{children}</SideNavItem>
+        || folder && <FolderMenu folder={folder} manage={setManaging} />}>{children}</Item>
   }
   const lists = ['library', ...(folders.data ?? []).flatMap(folder => ['folder-' + folder.id,
     ...feeds.filter(feed => feed.folder_id === folder.id).map(feed => 'feed-' + feed.id)]),
@@ -439,6 +463,17 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
     if (wasManaging.current && !isManaging) leaveDialog()
     wasManaging.current = isManaging
   }, [isManaging])
+  // Removing the current feed closes its dialog and the drawer together. If the drawer is gone first,
+  // the dialog still returns the focus to a button in it, where it would be lost.
+  const leaveClosed = useEffectEvent(() => {
+    if (document.activeElement?.closest('dialog:not([open])')) focusTab()
+  })
+  useEffect(() => {
+    // Astryx may try several elements in a row. Wait for the last one.
+    const check = () => queueMicrotask(() => leaveClosed())
+    document.addEventListener('focusin', check)
+    return () => document.removeEventListener('focusin', check)
+  }, [])
   function open() {
     const target = cursor ?? entries[0]?.id
     if (target !== undefined) select(target, true)
@@ -557,15 +592,17 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
   }, [pageTitle, id])
 
   const status = pages.isError
-    ? <EmptyState headingLevel={2} role="alert" title="Couldn’t load entries" actions={
-      <Button label="Retry" onClick={() => pages.isFetchNextPageError ? pages.fetchNextPage() : pages.refetch()} />
+    ? <EmptyState headingLevel={2} role="alert" title="Couldn’t load entries" icon={<Icon icon="warning" size="lg" />} actions={
+      <Button label="Retry" icon={<Icon icon={Refresh} />} onClick={() => pages.isFetchNextPageError ? pages.fetchNextPage() : pages.refetch()} />
     } />
     : pages.isFetching || pages.isPending ? <EmptyState headingLevel={2} isCompact title="Loading entries…" /> : null
   const hasBanner = !!(reading.error || notice)
   const problem = current && trouble(current)
-  const navToggle = <MobileNavToggle label="Open feeds" />
+  // Its type leaves out the tooltip, but it passes it on to its Button.
+  const navToggle = <MobileNavToggle label="Open feeds" {...{ tooltip: 'Open feeds' }} />
   const isRefreshing = listed.length > 0 && listed.every(refresh.has)
   const refreshButton = <Button size="sm" variant="secondary" label="Refresh" isIconOnly={isAlone}
+    tooltip={isAlone ? hint('Refresh', 'refresh', hasShortcuts) : undefined}
     icon={<Icon icon={Refresh} />} style={{ flexShrink: 0 }} onClick={refreshList}
     isLoading={isRefreshing} isDisabled={!listed.length || (refresh.isPending && !isRefreshing)} />
   // On smaller screens its usual place is in the drawer.
@@ -596,28 +633,38 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
     sideNav={<SideNav
       topContent={!isEmpty && <VStack gap={2}>
         <HStack gap={2} wrap="wrap">
-          <Button size="sm" variant="primary" label="Add feed" onClick={() => setManaging({ action: 'add' })} />
-          <Button size="sm" variant="secondary" label="Refresh all" ref={refreshAll} isDisabled={!subscriptions.data || refresh.isPending}
+          <Button size="sm" variant="primary" label="Add feed" icon={<Icon icon={Add} />} onClick={() => setManaging({ action: 'add' })} />
+          <Button size="sm" variant="secondary" label="Refresh all" icon={<Icon icon={Refresh} />} ref={refreshAll} isDisabled={!subscriptions.data || refresh.isPending}
             onClick={() => refresh.all(feeds)} />
           <DropdownMenu alignment="end" hasChevron={false}
-            button={{ label: 'More actions', isIconOnly: true, variant: 'secondary', size: 'sm', icon: <Icon icon="moreHorizontal" /> }}
+            button={{ label: 'More actions', tooltip: 'More actions', isIconOnly: true, variant: 'secondary', size: 'sm', icon: <Icon icon="moreHorizontal" /> }}
             items={[
-              { label: 'New folder…', onClick: () => setManaging({ action: 'folder' }) },
-              { label: 'Import and export…', onClick: () => setManaging({ action: 'transfer' }) },
+              { label: 'New folder…', icon: FolderPlus, onClick: () => setManaging({ action: 'folder' }) },
+              { label: 'Import and export…', icon: Transfer, onClick: () => setManaging({ action: 'transfer' }) },
             ]} />
         </HStack>
         <RefreshStatus refresh={refresh} onShow={isElsewhere ? showUpdated : undefined} onDismiss={dismissRefresh} />
       </VStack>}
-      footer={<VStack gap={2}>
+      footer={<VStack gap={2} ref={footer => {
+        closeNav.current = footer?.closest('dialog')?.querySelector('button') ?? null
+      }}>
+        {/* Astryx's button to close the drawer, the first one there, takes no tooltip itself. */}
+        {isNarrow && <Tooltip anchorRef={closeNav} content="Close navigation" placement="start" />}
         {live.connection === 'lost' && <Text color="secondary">Reconnecting…</Text>}
         {live.connection === 'refused' && <>
           <Text color="secondary">Live updates stopped.</Text>
           {/* An app on the home screen has no other way to reload. */}
-          <Button variant="secondary" label="Reload" onClick={() => location.reload()} />
+          <Button variant="secondary" label="Reload" icon={<Icon icon={Refresh} />} onClick={() => location.reload()} />
         </>}
-        <Button variant="secondary" label="Entry retention" onClick={() => setManaging({ action: 'retention' })} />
-        <Button variant="secondary" label="Keyboard shortcuts" onClick={openHelp} />
-        <Button variant="secondary" label={'Appearance · ' + mode} onClick={cycle} />
+        <HStack gap={1} vAlign="center">
+          <Button size="sm" variant="ghost" label="Entry retention" icon={<Icon icon={Retention} />}
+            onClick={() => setManaging({ action: 'retention' })} />
+          <StackItem size="fill" />
+          <IconButton size="sm" variant="ghost" label="Keyboard shortcuts" tooltip={hint('Keyboard shortcuts', 'help', hasShortcuts)}
+            icon={<Icon icon={Keyboard} />} onClick={openHelp} />
+          <IconButton size="sm" variant="ghost" label={'Appearance · ' + mode} tooltip={'Appearance · ' + mode}
+            icon={<Icon icon={appearance[mode]} />} onClick={cycle} />
+        </HStack>
       </VStack>}>
       {nav('library', 'All feeds', total(feeds))}
       {failing.length > 0 && <SideNavItem label="Feeds with problems" href="#problems" isSelected={problems}
@@ -631,13 +678,13 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
           {feeds.filter(feed => feed.folder_id === null).map(feedItem)}
         </>
         : subscriptions.isError || folders.isError
-          ? <Button label="Retry loading feeds" onClick={() => { void subscriptions.refetch(); void folders.refetch() }} />
+          ? <Button label="Retry loading feeds" icon={<Icon icon={Refresh} />} onClick={() => { void subscriptions.refetch(); void folders.refetch() }} />
           : <Text>Loading feeds…</Text>}
-      {tags.data?.map(tag => <SideNavItem key={'tag-' + tag.id} label={'#' + tag.name}
+      {tags.data?.map(tag => <SideNavItem key={'tag-' + tag.id} label={'#' + tag.name} icon={TagIcon}
         href={'#tag-' + tag.id + '/' + filter + suffix} isSelected={constraints.tag_id === tag.id}
         endContent={<Badge label={<>{tag.count}<VisuallyHidden> entries</VisuallyHidden></>} />} />)}
-      {!!tags.data?.length && <Button label="Manage tags" variant="secondary" onClick={() => edit({ manage: true })} />}
-      {tags.isError && <Button label="Retry loading tags" onClick={() => void tags.refetch()} />}
+      {!!tags.data?.length && <Button label="Manage tags" icon={<Icon icon={TagsIcon} />} variant="secondary" onClick={() => edit({ manage: true })} />}
+      {tags.isError && <Button label="Retry loading tags" icon={<Icon icon={Refresh} />} onClick={() => void tags.refetch()} />}
     </SideNav>}>
     {editing && <Tags editing={editing} tags={tags.data ?? []} inform={inform} close={() => edit(undefined)} />}
     <ManageDialogs managing={managing} manage={setManaging} feeds={feeds} refresh={refresh} folders={folders.data ?? []} onClose={() => setManaging(null)} onAdded={inform}
@@ -661,7 +708,8 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
         content={<LayoutContent padding={4} isScrollable>
           {failing.length ? <VStack gap={4}>
             {failing.map(feed => <Trouble key={feed.id} feed={feed} manage={setManaging} refresh={refresh} />)}
-          </VStack> : <EmptyState headingLevel={2} title={subscriptions.data ? 'All feeds are working' : 'Loading feeds…'} />}
+          </VStack> : <EmptyState headingLevel={2} icon={subscriptions.data && <Icon icon="success" size="lg" />}
+            title={subscriptions.data ? 'All feeds are working' : 'Loading feeds…'} />}
         </LayoutContent>} />
     // The article has the same place at all sizes, as resizing must not open it again.
     : <Layout height="fill" header={!isCovered && <LayoutHeader padding={0} hasDivider>
@@ -673,13 +721,20 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
             <Heading level={2} accessibilityLevel={1} maxLines={1}>{title ?? 'Entries'}</Heading>
           </StackItem>
           {problem && <Button size="sm" variant="secondary" label={problem.title} isIconOnly={isAlone}
+            tooltip={isAlone ? problem.title : undefined}
             icon={<Icon icon="warning" color="warning" />}
             style={{ flexShrink: 0 }} onClick={() => setManaging({ action: 'problem', feed: current })} />}
           {constraints.folder_id && refreshButton}
-          <Button size="sm" variant="secondary" label="Tags" style={{ flexShrink: 0 }} isDisabled={!entries.length}
+          <Button size="sm" variant="secondary" label="Tags" isIconOnly={isAlone} tooltip={isAlone ? 'Tags' : undefined}
+            icon={<Icon icon={TagIcon} />} style={{ flexShrink: 0 }} isDisabled={!entries.length}
             onClick={() => edit({ entries })} />
           {q ? <Button size="sm" variant="secondary" label={byDate ? 'Sort by relevance' : 'Sort by date'}
-            onClick={() => leave(searchUrl(q, !byDate))} /> : <Button size="sm" variant="secondary" label="Mark all read" isDisabled={!canMarkAll} onClick={markAll}
+            icon={isAlone ? undefined : <Icon icon="arrowsUpDown" />}
+            onClick={() => leave(searchUrl(q, !byDate))}>
+            {/* Shorter on phones, and may end in an ellipsis, as the heading needs some space too. */}
+            {isAlone ? byDate ? 'By relevance' : 'By date' : undefined}
+          </Button> : <Button size="sm" variant="secondary" label="Mark all read"
+            icon={isAlone ? undefined : <Icon icon="checkDouble" />} isDisabled={!canMarkAll} onClick={markAll}
             style={{ flexShrink: 0 }} />}
         </HStack>
         <SearchBar key={q} query={q} submit={value => { leave(searchUrl(value, byDate)); focusTab() }} />
@@ -702,17 +757,19 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
           onFocus={entry => { if (entry !== cursor) setMoved({ at: hash, id: entry, takesFocus: false }) }}
           end={gap < 0 ? entries.length : gap} snapshot={first.snapshot} shown={queueKey(list, first.snapshot) === shown}
           isComplete={!pages.hasNextPage} more={pages.hasNextPage && !pages.isFetching && !pages.isError} load={loadMore} loads={loads} />
-        : <LayoutContent padding={6}>{status ?? <EmptyState headingLevel={2} title={
+        : <LayoutContent padding={6}>{status ?? <EmptyState headingLevel={2} icon={<Icon size="lg" icon={
+          q ? 'search' : filter === 'unread' ? 'checkDouble' : filter === 'starred' ? Star : Inbox
+        } />} title={
           q ? 'No matching entries' : filter === 'unread' ? 'All caught up' : filter === 'starred' ? 'No starred entries' : 'No entries'
         } />}</LayoutContent>}
       end={(id || !isAlone) && <LayoutPanel ref={pane} width={isAlone ? '100%' : '58%'} padding={0} hasDivider={!isAlone}
         isScrollable={false} role="region" label="Reading pane" tabIndex={-1}>
-        {id ? <Article key={id} tags={tags.data ?? []} edit={entry => edit({ entry })} id={Number(id)} reading={reading} scroller={scroller} alone={isAlone ? {
+        {id ? <Article key={id} hasShortcuts={hasShortcuts && cursor === Number(id)} tags={tags.data ?? []} edit={entry => edit({ entry })} id={Number(id)} reading={reading} scroller={scroller} alone={isAlone ? {
           close: closeArticle, step: direction => step(direction, true), waiting: waiting?.direction,
           isFirst: !neighbor(-1), isLast: !neighbor(1),
           failed: failed && neighbor(failed.direction) === 'unknown' ? failed.direction : undefined,
         } : undefined} />
-          : <VStack padding={6}><EmptyState headingLevel={2} title="Select an entry" description="Choose an article from the list to read it here." /></VStack>}
+          : <VStack padding={6}><EmptyState headingLevel={2} title="Select an entry" icon={<Icon icon={ArticleIcon} size="lg" />} description="Choose an article from the list to read it here." /></VStack>}
       </LayoutPanel>} />}
   </AppShell>
   {isHelpOpen !== undefined && <ShortcutHelp isOpen={isHelpOpen} onOpenChange={setHelpOpen}

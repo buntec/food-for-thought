@@ -351,3 +351,18 @@ test('a folder and the failing feeds can be refreshed by touch', async ({ page }
   await button(page, 'Refresh').tap()
   await expect.poll(() => sent.sort()).toEqual(['2', '8'])
 })
+
+test('a touch screen as wide as a desktop keeps the sidebar’s buttons in one line, and narrowing it offers the drawer', async ({ page }) => {
+  await serve(page)
+  await page.setViewportSize({ width: 1024, height: 768 })
+  await page.goto('/')
+  const boxes = await Promise.all(['Add feed', 'Refresh all', 'More actions'].map(async name => {
+    await expect(button(page, name)).toBeVisible()
+    return (await button(page, name).boundingBox())!
+  }))
+  expect(new Set(boxes.map(box => box.y)).size).toBe(1)
+  expect(boxes.map(box => box.height)).toEqual([44, 44, 44])
+  await page.setViewportSize({ width: 900, height: 768 })
+  await button(page, 'Open feeds').hover()
+  await expect(page.getByRole('tooltip').filter({ visible: true })).toHaveText('Open feeds')
+})

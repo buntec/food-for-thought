@@ -111,6 +111,26 @@ test('n and p select with a visible focus ring, and Enter or o opens', async ({ 
   await expect(page).toHaveURL(/\/80$/)
 })
 
+test('the article only offers shortcuts that act on it', async ({ page }) => {
+  async function tooltip(name: string) {
+    await page.mouse.move(0, 0)
+    await page.getByRole('region', { name: 'Reading pane' }).getByLabel(name, { exact: true }).hover()
+    return page.getByRole('tooltip').filter({ visible: true, hasText: name }).innerText()
+  }
+  await page.keyboard.press('j')
+  await expect(button(page, 'Mark unread')).toBeVisible()
+  expect(await tooltip('Star')).toBe('Star (S)')
+  // The shortcuts now act on the next row, while the article stays open.
+  await page.keyboard.press('n')
+  await expect(row(page, 79)).toBeFocused()
+  for (const name of ['Mark unread', 'Star', 'Open original']) expect(await tooltip(name)).toBe(name)
+  await page.keyboard.press('p')
+  await expect(row(page, 80)).toBeFocused()
+  expect(await tooltip('Mark unread')).toBe('Mark unread (M)')
+  expect(await tooltip('Star')).toBe('Star (S)')
+  expect(await tooltip('Open original')).toBe('Open original (V)')
+})
+
 test('m, s and v act on the open entry', async ({ page }) => {
   await page.keyboard.press('j')
   await expect(button(page, 'Mark unread')).toBeVisible()

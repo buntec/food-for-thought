@@ -529,6 +529,11 @@ export const readerTheme = {
         "padding": "var(--spacing-3)"
       }
     },
+    "side-nav": {
+      "base": {
+        "width": "calc(260px + var(--size-element-sm))"
+      }
+    },
     "tab": {
       "base": {
         "minWidth": "var(--size-element-md)",

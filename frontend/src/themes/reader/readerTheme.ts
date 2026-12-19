@@ -6,6 +6,8 @@ export const readerTheme = defineTheme({
   name: 'reader',
   extends: neutralTheme,
   components: {
+    // The buttons at its top fit in one line, also at touch size, and feeds have room for their icons.
+    'side-nav': { base: { width: 'calc(260px + var(--size-element-sm))' } },
     tab: { base: { minWidth: 'var(--size-element-md)', justifyContent: 'center' } },
     'dropdown-menu-item': { base: { minHeight: 'var(--size-element-md)' } },
     'selector-option-row': { base: { minHeight: 'var(--size-element-md)' } },

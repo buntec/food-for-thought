@@ -639,6 +639,10 @@
     --astryx-section-padding: var(--spacing-3);
   }
 
+  .astryx-side-nav {
+    width: calc(260px + var(--size-element-sm));
+  }
+
   .astryx-tab {
     min-width: var(--size-element-md);
     justify-content: center;

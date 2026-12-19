@@ -1,6 +1,6 @@
 import { AxeBuilder } from '@axe-core/playwright'
 import { expect, test, type Page } from '@playwright/test'
-import { serve } from './fixture'
+import { longTitle, serve } from './fixture'
 import { closeFeeds, isPhone, openFeeds, settle, title } from './layout'
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
@@ -46,7 +46,12 @@ const screens: Record<string, { hash?: string, library?: Parameters<typeof serve
     await button(page, 'Tags').click()
     await expect(page.getByRole('dialog')).toBeVisible()
   } },
-  'search results': { hash: 'library/all/best/Story' },
+  // The buttons fade in once the results have loaded.
+  'search results': { hash: 'library/all/best/Story', open: page => expect(button(page, 'Tags')).toBeEnabled() },
+  'search results of a folder by date': { hash: 'folder-1/all/date/Story', async open(page) {
+    await expect(button(page, 'Sort by relevance')).toBeVisible()
+    await expect(button(page, 'Tags')).toBeEnabled()
+  } },
   'an article': { hash: 'library/unread/119', open: page => expect(page.getByText('The end')).toBeAttached() },
   'a missing article': { hash: 'library/unread/999', async open(page) {
     await page.route('**/entries/999', route => route.fulfill({ status: 404 }))
@@ -163,8 +168,74 @@ for (const [name, { hash = 'library/unread', library, ignored, open }] of Object
     await open?.(page)
     await settle(page)
     expect(await overflow(page)).toEqual([])
+    // The heading's row fits, and the buttons beside it leave it some space.
+    const { width } = page.viewportSize()!
+    expect(await title(page).first().evaluate(node => node.getBoundingClientRect().width)).toBeGreaterThanOrEqual(20)
+    for (const control of await page.getByRole('main').getByRole('button').all()) {
+      const box = await control.boundingBox()
+      if (box && await control.isVisible()) expect(box.x + box.width, await control.innerText()).toBeLessThanOrEqual(width)
+    }
   })
 }
+
+test('buttons with only an icon have tooltips, with their shortcuts', async ({ page }) => {
+  test.slow()
+  const found: Record<string, string> = {}
+  async function point(name: string, control = button(page, name)) {
+    // A click hides the tooltip until the pointer returns.
+    await page.mouse.move(0, 0)
+    await control.hover()
+    const tooltip = page.getByRole('tooltip').filter({ visible: true, hasText: name })
+    await expect(tooltip, name || await control.innerHTML()).toHaveCount(1)
+    return (await tooltip.innerText()).trim()
+  }
+  /** Points at each one not seen before, in the open dialog if there is one. */
+  async function collect() {
+    await settle(page)
+    const scope = await page.locator('dialog[open]').count() ? page.locator('dialog[open]') : page.locator('body')
+    for (const control of await scope.locator(':is(button, a):visible:has(svg):not([inert] *)').all()) {
+      // Text for screen readers only is a pixel wide.
+      const hasText = await control.evaluate(node => [...node.querySelectorAll('*')].some(item =>
+        item.clientWidth !== 1 && [...item.childNodes].some(child => child.nodeType === 3 && child.textContent!.trim())))
+      const name = await control.getAttribute('aria-label') ?? ''
+      if (!hasText && !(name in found) && await control.isEnabled()) found[name] = await point(name, control)
+    }
+  }
+
+  await serve(page, { feeds: 5 })
+  await page.goto('/#library/unread/119')
+  await expect(page.getByText('The end')).toBeAttached()
+  await collect()
+  await page.goto('/#folder-1/all/best/Story')
+  await expect(button(page, 'Clear')).toBeVisible()
+  await collect()
+  await page.goto('/#feed-2/all')
+  await expect(title(page)).toHaveText(longTitle)
+  await collect()
+  await openFeeds(page)
+  await collect()
+  const isNarrow = page.viewportSize()!.width < 1024
+  expect(found).toMatchObject({
+    'Mark unread': 'Mark unread (M)', Star: 'Star (S)', 'Open original': 'Open original (V)', Search: 'Search', Clear: 'Clear',
+    'More actions': 'More actions', 'Collapse Science': 'Collapse Science', 'Actions for folder Science': 'Actions for folder Science',
+    'Actions for Feed 1': 'Actions for Feed 1', 'Keyboard shortcuts': 'Keyboard shortcuts (?)', 'Appearance · system': 'Appearance · system',
+    ...isNarrow && { 'Open feeds': 'Open feeds', 'Close navigation': 'Close navigation' },
+    ...isPhone(page) && {
+      'Back to list': 'Back to list', 'Previous article': 'Previous article (K)', 'Next article': 'Next article (J)',
+      Refresh: 'Refresh (R)', Tags: 'Tags',
+    },
+  })
+
+  await button(page, 'Collapse Science').click()
+  expect(await point('Expand Science')).toBe('Expand Science')
+  await button(page, 'Appearance · system').click()
+  expect(await point('Appearance · light')).toBe('Appearance · light')
+  // A shortcut that is off isn't offered.
+  await button(page, 'Keyboard shortcuts').click()
+  await page.getByRole('switch', { name: 'Use keyboard shortcuts' }).click()
+  await page.keyboard.press('Escape')
+  expect(await point('Keyboard shortcuts')).toBe('Keyboard shortcuts')
+})
 
 test('the layout fits the size', async ({ page }) => {
   await serve(page)

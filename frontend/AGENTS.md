@@ -12,6 +12,9 @@ Project-specific guidance for AI coding agents.
   `browser/accessibility.browser.ts`, and run `just test-browser`.
 - All `@astryxdesign/*` packages have the same exact version, as each theme works with one Core release.
   Upgrade them together, then run `npx astryx upgrade --from <old version> --apply`.
+- For icons, use Astryx's built-in names where they exist (`npx astryx docs icons`), and otherwise Lucide through
+  `src/icons.tsx`. A button with only an icon needs a `label` and a `tooltip`, using `hint()` from `src/shortcuts.ts` if
+  it has a shortcut. Keep text where an icon alone would be unclear.
 - The app's own files, fonts and icons included, never load from other servers, so that fft works offline.
   Only feed content may, such as images in articles.
 - `.claude/CLAUDE.md` only imports this file. After `astryx init` or `astryx upgrade`, check that it still does.

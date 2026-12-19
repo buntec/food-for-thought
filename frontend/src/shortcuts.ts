@@ -35,6 +35,14 @@ export const shortcuts = [
 ] as const satisfies readonly Shortcut[]
 
 type Action = typeof shortcuts[number]['action']
+
+/** Text for a button's tooltip, which names the button and its shortcut. */
+export function hint(label: string, action: Action, hasShortcuts: boolean) {
+  if (!hasShortcuts) return label
+  const { keys: [key] } = shortcuts.find(item => item.action === action)!
+  return `${label} (${key.split('+').map(part => part[0].toUpperCase() + part.slice(1)).join('+')})`
+}
+
 // Leave out actions that aren't available. Their keys then do what they normally do.
 export type Handlers = Partial<Record<Action, (event: KeyboardEvent) => void>>
 

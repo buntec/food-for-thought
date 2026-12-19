@@ -15,6 +15,7 @@ import { Heading, Text } from '@astryxdesign/core/Text'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import type { Feed, Folder, FolderFeeds, FolderId, FolderName, ImportReport, InvalidFeed } from './api.generated'
 import { Failure, useFirstField, type Manage } from './ManageFeeds'
+import { Download, Edit, Remove } from './icons'
 import { name, plural, reload } from './management'
 import { api, RequestError, send } from './reading'
 
@@ -87,11 +88,11 @@ export const FolderMenu = memo(function FolderMenu({ folder, manage }: { folder:
   return <DropdownMenu alignment="end" hasChevron={false}
     button={{
       label: 'Actions for folder ' + folder.name, isIconOnly: true, variant: 'ghost', size: 'sm',
-      icon: <Icon icon="moreHorizontal" />,
+      tooltip: 'Actions for folder ' + folder.name, icon: <Icon icon="moreHorizontal" />,
     }}
     items={[
-      { label: 'Edit…', onClick: () => manage({ action: 'folder', folder }) },
-      { label: 'Delete…', variant: 'destructive', onClick: () => manage({ action: 'delete', folder }) },
+      { label: 'Edit…', icon: Edit, onClick: () => manage({ action: 'folder', folder }) },
+      { label: 'Delete…', icon: Remove, variant: 'destructive', onClick: () => manage({ action: 'delete', folder }) },
     ]} />
 })
 
@@ -123,7 +124,7 @@ export function Transfer({ feeds, folders, onClose }: { feeds: Feed[], folders: 
           description="Export it from your other reader. Feeds you already follow stay as they are."
           onChange={value => { setFile(value as File | null); load.reset() }} />
         <HStack hAlign="end">
-          <Button type="submit" variant="primary" label="Import" isLoading={load.isPending} isDisabled={!file} />
+          <Button type="submit" variant="primary" label="Import" icon={<Icon icon="upload" />} isLoading={load.isPending} isDisabled={!file} />
         </HStack>
       </VStack>
     </form>
@@ -135,7 +136,7 @@ export function Transfer({ feeds, folders, onClose }: { feeds: Feed[], folders: 
         Their plugin options are in the file too, so check it for private keys before sharing it.</Text>}
       <HStack hAlign="end">
         {/* A plain download, as apps on the home screen can't save files made by scripts. */}
-        <Button label="Export" variant="secondary" href="/api/opml" {...{ download: 'food-for-thought.opml' }} />
+        <Button label="Export" icon={<Icon icon={Download} />} variant="secondary" href="/api/opml" {...{ download: 'food-for-thought.opml' }} />
       </HStack>
     </VStack>}
   </VStack>
