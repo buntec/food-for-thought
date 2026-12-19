@@ -7,7 +7,8 @@ cache. The first build takes a while.
 Intel Macs need Nix 2.35 or older, as later versions have no installer for them. The flake builds fft with Nixpkgs 26.05
 there, the last release for them. It gets no more updates after 2026, so the package may stop building at some point.
 For Home Manager, use the 26.05 branches of Nixpkgs (`nixpkgs-26.05-darwin`) and Home Manager (`release-26.05`) in your own
-flake too. The [release binaries](releases.md) don't depend on any of this.
+flake too. With these on macOS 15 or older, activation can print `Failed to stop agent … Unrecognized target specifier`. For fft that
+is harmless, as its module stops the service itself. The [release binaries](releases.md) don't depend on any of this.
 
 ## Try or install it
 
@@ -216,5 +217,5 @@ To keep the earlier version, pin the input to its tag or commit. Otherwise the n
 
 ## Remove it
 
-Turn off `service.enable` or `enable` and activate. The data directory stays, as do files that you added to the
+Turn off `service.enable` or `enable` and activate, which stops the service. Do this before you remove the module itself. The data directory stays, as do files that you added to the
 config directory. Delete them yourself if you don't need your library any more.

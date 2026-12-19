@@ -107,8 +107,17 @@ echo 'a test password' | clean "$fft" set-password
 reader "$port"
 test "$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/api/folders")" = 401
 
-echo '== goes back'
+echo '== goes back, while a slow request keeps the server from stopping at once'
+python3 - "$port" <<'PYTHON' &
+import socket, sys
+with socket.create_connection(("127.0.0.1", int(sys.argv[1]))) as client:
+    client.sendall(b"GET / HTTP/1.1\r\nHost: 127.")
+    client.settimeout(60)
+    client.recv(1)
+PYTHON
+sleep 1
 activate first
+wait $!
 reader "$port"
 curl -fsS "http://127.0.0.1:$port/api/folders"
 
