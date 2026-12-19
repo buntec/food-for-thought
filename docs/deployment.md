@@ -15,27 +15,33 @@ fft service install
 This starts `fft serve` now and at login. Open http://localhost:3000.
 Use `fft service install --tailscale` for [native Tailscale access](configuration.md#tailscale).
 It needs a Tailscale installation visible to the service.
-The manager gets the resolved executable and absolute config and data paths.
+The manager gets absolute executable, config and data paths. Linux keeps the
+invoked executable path when it can verify the link points to the running binary.
 It supplies its own environment, so shell variables such as proxy settings may differ.
 For custom directories, pass the same flags each time, for example
 `fft --data-dir "$HOME/Reader" service install`.
 
-Installation asks the manager to start fft. Check the URL or inspect the job
+For password listeners, run `fft set-password` first. Installation checks the
+hash before changing any service. Check the URL or inspect the job
 if startup fails (for example if the port is taken).
 
 | System | Service definition | Status |
 |---|---|---|
-| macOS | `~/Library/LaunchAgents/com.github.buntec.fft.plist` | `launchctl print gui/$(id -u)/com.github.buntec.fft` |
+| macOS | `~/Library/LaunchAgents/com.github.buntec.fft.plist` | `launchctl print gui/$(id -u)/com.github.buntec.fft` and `~/Library/Logs/fft.log` |
 | Linux | `$XDG_CONFIG_HOME/systemd/user/fft.service` (default `~/.config/systemd/user/fft.service`) | `systemctl --user status fft` and `journalctl --user -u fft` |
 
 On Linux, `loginctl enable-linger "$USER"` also runs user services before login
 and after logout, if allowed by the administrator. This affects all your services.
-On macOS the agent runs during your GUI session.
+On macOS the agent runs during your GUI session. The private log (mode 600)
+can contain feed errors. It remains after removal. Clear it while stopped
+if you no longer need it.
 
 To stop and uninstall, run `fft service remove`. This keeps config, plugins,
 password and library. To upgrade, remove the service, back up the directories,
 replace the binary, then install the service again with the same options.
-Reinstalling also restarts the service after config changes.
+After `brew upgrade`, run `fft service install` again with the same options
+to start the new version and update any versioned paths. Reinstalling
+also restarts the service after config changes.
 
 ## Docker Compose
 
@@ -63,6 +69,9 @@ The same password command rotates it. Only the hash is stored. The server
 refuses to start without it. Check `docker compose logs fft` for errors.
 Run CLI commands with `docker compose exec fft /opt/fft/fft list`, for example.
 
+Compose runs an init process to forward signals, including during startup.
+Use `--init` with plain `docker run` for the same behavior.
+
 The image runs as UID and GID 65532. Keep these IDs and local volumes with
 Unix permissions. The data volume holds the whole SQLite directory, backups
 and password hash. Docker initializes the config volume with
@@ -86,7 +95,8 @@ Docker host. Keep the published port on 127.0.0.1. The container needs no
 tailnet credentials or daemon socket. This path uses the fft password.
 Anyone allowed by your tailnet policy to reach the host's HTTPS port can
 try to sign in. The native owner and allow list and Open on phone setup
-do not apply. Proxied clients share a sign-in rate limit.
+do not apply. Proxied clients share a sign-in rate limit and can share a connection
+limit when Docker presents the same source address for all of them.
 
 1. Check `tailscale serve status` and use a free HTTPS port. For port 443,
    change only the listener's `origin` to the host's full HTTPS origin,

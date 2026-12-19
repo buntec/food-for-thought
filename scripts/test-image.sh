@@ -40,9 +40,10 @@ helper 'rm -f /data/fft.sqlite3-wal /data/fft.sqlite3-shm
     cat > /data/fft.sqlite3
     echo "-- retained" > /config/plugins/test.lua
     sed -i "s|http://localhost:3000|https://reader.example.ts.net|" /config/config.toml' < "$work/fft.sqlite3"
-for attempt in 1 2; do
+for _ in 1 2; do
     start
     bash scripts/check-login.sh "$port"
     stop
 done
+# shellcheck disable=SC2016 # Evaluate ls inside the helper container.
 helper 'test -s /config/plugins/test.lua && test -n "$(ls /data/backups)"'

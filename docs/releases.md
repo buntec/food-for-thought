@@ -52,6 +52,9 @@ grep '  fft[.]rb$' SHA256SUMS | shasum -a 256 -c - &&
 
 For an upgrade, download and check the new formula, repeat the copy and run
 `brew upgrade local/fft/fft`. This local tap has no upstream to update automatically.
+If you use the [background service](deployment.md#native-service), run
+`fft service install` again with the same options after `brew upgrade` to
+restart fft and refresh any path into the previous Cellar version.
 
 ## Compatibility
 
@@ -108,7 +111,9 @@ set `FFT_COMMIT` to the full source commit or the binary reports `unknown`.
 ## Docker artifacts
 
 Each Linux runner uses `bash scripts/image.sh target/packages/fft-vVERSION-linux-ARCH.tar.gz`
-with its verified native archive, then `bash scripts/test-image.sh fft:VERSION`.
+with its verified native archive. It saves and reloads the compressed image
+before running `bash scripts/test-image.sh fft:VERSION` and
+`bash scripts/test-compose.sh VERSION`. The latter needs port 3000 free.
 Docker save archives include notices under /opt/fft. The workflow never logs
 into a registry or pushes images. Only publishing the draft makes the downloads
 public. Test launchd with `bash scripts/test-service.sh` after a release build

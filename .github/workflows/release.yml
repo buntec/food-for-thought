@@ -81,14 +81,19 @@ jobs:
           done
           bash scripts/test-service.sh
       - name: Build and test native Docker image
+        shell: bash
         if: runner.os == 'Linux'
         run: |
           version=$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)
           platform=${{ matrix.platform }}
           FFT_VERSION="$version" docker compose -f docker/compose.yaml config --quiet
           bash scripts/image.sh "target/packages/fft-v$version-$platform.tar.gz"
+          archive="target/packages/docker-fft-v$version-$platform.tar.gz"
+          docker save "fft:$version" | gzip > "$archive"
+          docker image rm "fft:$version"
+          docker load -i "$archive"
           bash scripts/test-image.sh "fft:$version"
-          docker save "fft:$version" | gzip > "target/packages/docker-fft-v$version-$platform.tar.gz"
+          bash scripts/test-compose.sh "$version"
       - uses: actions/upload-artifact@v7
         if: runner.os == 'Linux'
         with:
