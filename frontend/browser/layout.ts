@@ -24,7 +24,7 @@ export async function openFeeds(page: Page) {
     await expect(drawer(page)).toHaveCount(0)
     await toggle.click()
   }
-  await expect(drawer(page).getByRole('heading', { name: 'food-for-thought' })).toBeInViewport({ ratio: 1 })
+  await expect(drawer(page).getByRole('link', { name: /^All feeds/ })).toBeInViewport({ ratio: 1 })
   await settle(page)
 }
 

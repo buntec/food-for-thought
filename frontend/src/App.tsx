@@ -578,7 +578,7 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
           setNotice(undefined)
         }} />}
     </>}
-    sideNav={<SideNav header={<Heading level={3} accessibilityLevel={2}>food-for-thought</Heading>}
+    sideNav={<SideNav
       topContent={!isEmpty && <VStack gap={2}>
         <HStack gap={2} wrap="wrap">
           <Button size="sm" variant="primary" label="Add feed" onClick={() => setManaging({ action: 'add' })} />

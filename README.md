@@ -1,4 +1,4 @@
-# food-for-thought
+# Food for Thought 🍕
 
 [![CI](https://github.com/buntec/food-for-thought/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/buntec/food-for-thought/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -6,7 +6,7 @@
 A modern and extensible self-hosted feed reader.
 
 > [!NOTE]
-> food-for-thought is in early development. There are no releases yet, and anything may still change.
+> Food for Thought is in early development. There are no releases yet, and anything may still change.
 
 ## What works today
 
