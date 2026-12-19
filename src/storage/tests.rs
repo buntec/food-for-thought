@@ -724,3 +724,77 @@ async fn tag_upgrade_keeps_search_and_existing_transform_assignments() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn retention_upgrade_keeps_old_read_articles_and_enables_incremental_vacuum() {
+    let dir = tempdir().unwrap();
+    let old = Storage::initialize(dir.path(), &MIGRATIONS[..12]).unwrap();
+    old.write(|db| {
+        db.execute_batch(
+            "PRAGMA auto_vacuum=NONE; VACUUM;
+         INSERT INTO feeds(id,url,source,config) VALUES(1,'https://a','feed','null');
+         INSERT INTO entry_identities(id,feed_id) VALUES(1,1);
+         INSERT INTO entries(id,feed_id,title,fetched_at) VALUES(1,1,'Ancient',0);
+         INSERT INTO entry_state VALUES(1,1,1,NULL);",
+        )
+    })
+    .await
+    .unwrap();
+    drop(old);
+    let db = Storage::open(dir.path()).await.unwrap();
+    // Simulate a failed VACUUM by denying its temporary ATTACH. Ordinary
+    // reads and writes must remain available on the upgraded connection.
+    db.write(|db| {
+        db.authorizer(Some(|ctx: AuthContext<'_>| {
+            if matches!(ctx.action, AuthAction::Attach { .. }) {
+                Authorization::Deny
+            } else {
+                Authorization::Allow
+            }
+        }))
+    })
+    .await
+    .unwrap();
+    db.prepare_reclamation().await.unwrap();
+    db.write(|db| {
+        db.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)?;
+        assert_eq!(
+            db.query_row("PRAGMA auto_vacuum", [], |r| r.get::<_, i64>(0))?,
+            0
+        );
+        db.execute("UPDATE feeds SET title='Still usable'", [])?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(db.entries(1).await.unwrap().len(), 1);
+    drop(db);
+    let db = Storage::open(dir.path()).await.unwrap();
+    assert_eq!(
+        db.read(|db| db.query_row("PRAGMA auto_vacuum", [], |r| r.get::<_, i64>(0)))
+            .await
+            .unwrap(),
+        0
+    );
+    db.prepare_reclamation().await.unwrap();
+    let wal = dir.path().join(format!("{DATABASE}-wal"));
+    assert_eq!(fs::metadata(wal).unwrap().len(), 0);
+    assert_eq!(db.cleanup_batch(1).await.unwrap(), 0);
+    assert_eq!(db.entries(1).await.unwrap().len(), 1);
+    // A pooled reader that inspected the old header can cache NONE until
+    // its next table read. Check the writer used by cleanup and a fresh open.
+    assert_eq!(
+        db.write(|db| db.query_row("PRAGMA auto_vacuum", [], |r| r.get::<_, i64>(0)))
+            .await
+            .unwrap(),
+        2
+    );
+    drop(db);
+    let db = Storage::open(dir.path()).await.unwrap();
+    assert_eq!(
+        db.read(|db| db.query_row("PRAGMA auto_vacuum", [], |r| r.get::<_, i64>(0)))
+            .await
+            .unwrap(),
+        2
+    );
+}

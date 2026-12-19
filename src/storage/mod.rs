@@ -27,6 +27,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/010_transforms.sql"),
     include_str!("../../migrations/011_search.sql"),
     include_str!("../../migrations/012_tags.sql"),
+    include_str!("../../migrations/013_retention.sql"),
+    include_str!("../../migrations/014_retention_safety.sql"),
 ];
 const TEMP_PREFIX: &str = ".fft-backup-";
 const KEEP_BACKUPS: usize = 3;
@@ -108,6 +110,9 @@ impl Storage {
         configure(&writer, false)?;
         // Changing journal mode persists even if we reject the file later.
         let current = schema_version(&writer, migrations.len())?;
+        if current == 0 {
+            writer.execute_batch("PRAGMA auto_vacuum=INCREMENTAL")?;
+        }
         let mode: String = writer.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
         if mode != "wal" {
             return Err(StorageError::JournalMode(mode));
@@ -122,12 +127,39 @@ impl Storage {
             migrate(&mut writer, &first, dir, migrations)?;
             writer.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)?;
         }
+        // Limit the retained WAL after SQLite can reset it.
+        writer.query_row("PRAGMA journal_size_limit=16777216", [], |_| Ok(()))?;
         writer.pragma_update(None, "foreign_keys", true)?;
         Ok(Self {
             data_dir: dir.canonicalize()?,
             writer: Arc::new(Mutex::new(writer)),
             readers: [Arc::new(Mutex::new(first)), Arc::new(Mutex::new(reader()?))],
         })
+    }
+
+    /// Only the server attempts a rebuild. CLI opens stay cheap even when
+    /// the volume cannot accommodate SQLite's temporary database and WAL.
+    pub(crate) async fn prepare_reclamation(&self) -> Result<()> {
+        self.write(|db| {
+            if db.query_row("PRAGMA auto_vacuum", [], |r| r.get::<_, i32>(0))? != 0 {
+                return Ok(());
+            }
+            let bytes: i64 = db.query_row(
+                "SELECT page_count*page_size FROM pragma_page_count, pragma_page_size",
+                [], |r| r.get(0),
+            )?;
+            if let Err(error) = db.execute_batch("PRAGMA auto_vacuum=INCREMENTAL; VACUUM") {
+                let mib = (2 * bytes + 1_048_575) / 1_048_576;
+                tracing::warn!(%error, "Cannot enable incremental vacuum. Allow about {mib} MiB of free space and restart fft serve. Deleted space can be reused but will not return to disk until the rebuild succeeds.");
+            }
+            // A failed rebuild may also have grown the WAL.
+            match db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get::<_, i32>(0)) {
+                Ok(0) => (),
+                Ok(_) => tracing::warn!("Database busy, WAL truncation deferred"),
+                Err(error) => tracing::warn!(%error, "Could not truncate the WAL after vacuum"),
+            }
+            Ok(())
+        }).await
     }
 
     /// Run a synchronous query on the first available read-only connection.
@@ -179,9 +211,19 @@ async fn run<T: Send + 'static>(
     .await?
 }
 
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Attempt a truncating checkpoint without waiting for active readers.
+pub(crate) fn checkpoint_busy(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.busy_timeout(Duration::ZERO)?;
+    let busy = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0));
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    busy
+}
+
 fn configure(conn: &Connection, foreign_keys: bool) -> Result<()> {
     crate::search::register(conn)?;
-    conn.busy_timeout(Duration::from_secs(5))?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
     conn.pragma_update(None, "foreign_keys", foreign_keys)?;
     Ok(())
 }

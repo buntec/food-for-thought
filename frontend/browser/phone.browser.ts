@@ -38,7 +38,7 @@ test('Back leads from the article to its row and from the list to the previous o
   // The row was in view or just below, so the list has hardly moved.
   expect(Math.abs(await scrollTop(page) - position)).toBeLessThan(400)
   await page.goBack()
-  await expect(page).toHaveURL(/:\d+\/$/)
+  await expect(page).toHaveURL('/')
   await page.goForward()
   await page.goForward()
   await expect(page).toHaveURL(/\/92$/)

@@ -615,6 +615,7 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
           {/* An app on the home screen has no other way to reload. */}
           <Button variant="secondary" label="Reload" onClick={() => location.reload()} />
         </>}
+        <Button variant="secondary" label="Entry retention" onClick={() => setManaging({ action: 'retention' })} />
         <Button variant="secondary" label="Keyboard shortcuts" onClick={openHelp} />
         <Button variant="secondary" label={'Appearance · ' + mode} onClick={cycle} />
       </VStack>}>

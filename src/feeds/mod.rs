@@ -311,10 +311,26 @@ fn store_success(
     }
     if let Some(details) = &result.details {
         tx.execute(
-            "UPDATE feeds SET title=?,site_url=? WHERE id=?",
-            params![details.title, details.site_url, id],
+            "UPDATE feeds SET title=?,site_url=?,generation=generation+? WHERE id=?",
+            params![
+                details.title,
+                details.site_url,
+                !result.entries.is_empty(),
+                id
+            ],
         )?;
     }
     batch.record(tx, id)?;
-    identity::store(tx, id, &result.entries, batch.plan)
+    let added = identity::store(tx, id, &result.entries, batch.plan)?;
+    // Keep this under the refresh lock so a prune cannot invalidate an
+    // in-flight transform plan. A 304 can drain a backlog but never ages it.
+    tx.execute(
+        "DELETE FROM entry_identities WHERE id IN (
+            SELECT id FROM entry_identities WHERE feed_id=?1
+            AND last_seen_at <= unixepoch()-30*86400
+            AND last_seen <= (SELECT generation-2 FROM feeds WHERE id=?1)
+            LIMIT 64)",
+        [id],
+    )?;
+    Ok(added)
 }

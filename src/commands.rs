@@ -75,6 +75,8 @@ pub enum Command {
     Folder(FolderCommand),
     /// Show subscriptions, unread counts and last errors
     List,
+    /// Inspect or preview automatic cleanup of read, unstarred, untagged entries
+    Retention(fft_core::retention::Retention),
     /// List tag IDs and entry counts
     Tags,
     /// Edit entry tags
@@ -350,6 +352,52 @@ impl Command {
                         hit.url.as_deref().unwrap_or("")
                     )
                 })
+            }
+            Self::Retention(request) => {
+                let policy = request.policy.clone();
+                let result = db
+                    .retention(request)
+                    .await
+                    .map_err(|e| CliError::Message(e.to_string()))?;
+                let keep_all = match policy.as_deref() {
+                    Some("inherit") => result.default_policy == "forever",
+                    Some("forever") => true,
+                    _ => false,
+                };
+                if json {
+                    println!("{}", json!(result));
+                } else if result.saved {
+                    if keep_all {
+                        println!("Saved. Keep everything under this rule.");
+                    } else {
+                        println!("Saved. Cleanup runs during fft serve.");
+                    }
+                } else {
+                    println!(
+                        "Current {} (default {})",
+                        result.current, result.default_policy
+                    );
+                    if !result.token.is_empty() {
+                        if keep_all {
+                            println!("Keep everything. No entries will expire under this rule.");
+                        } else {
+                            let noun = if result.count == 1 {
+                                "entry"
+                            } else {
+                                "entries"
+                            };
+                            println!(
+                                "Would delete {} {noun}. Unread, starred and tagged entries stay. Cleanup waits 24 hours after marking read.",
+                                result.count
+                            );
+                        }
+                        for example in result.examples {
+                            println!("{}", plain(&example));
+                        }
+                        println!("Repeat with --confirm {} to save this rule.", result.token);
+                    }
+                }
+                Ok(())
             }
             Self::Tags => print_rows(json, &db.tags().await?, |t| {
                 format!("{}  {}  {}", t.id, t.count, t.name)

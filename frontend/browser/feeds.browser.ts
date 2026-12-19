@@ -540,3 +540,33 @@ test('Show reaches new articles outside the current search', async ({ page }) =>
   await expect(page).toHaveURL(/#feed-1\/unread$/)
   await expect(page.getByText('Journal story 11')).toBeVisible()
 })
+
+test('feed retention previews before saving and invalidates on edit', async ({ page }) => {
+  const { library } = await open(page, [journal], {
+    'POST retention': ({ confirm }: { confirm: string | null }) => ({
+      current: 'count:50', default_policy: 'forever', count: 1, examples: ['1 · Old story'], token: 'preview', saved: !!confirm,
+    }),
+  })
+  await act(page, 'Journal', 'Retention…')
+  await button(page, 'Preview cleanup').click()
+  await expect(page.getByRole('dialog', { name: 'Entry retention' }).getByText('Would delete 1 entry now.').first()).toBeVisible()
+  await expect(page.getByText('1 · Old story')).toBeVisible()
+  await page.getByLabel('Entries per feed', { exact: true }).fill('10')
+  await expect(button(page, 'Save retention')).toHaveCount(0)
+  await button(page, 'Preview cleanup').click()
+  await button(page, 'Save retention').click()
+  await expect(page.getByRole('dialog', { name: 'Entry retention' })).toHaveCount(0)
+  expect(library.requests.at(-1)).toEqual(['POST retention', { feed: 1, policy: 'count:10', confirm: 'preview' }])
+})
+
+test('inheriting an unlimited default previews keeping everything', async ({ page }) => {
+  await open(page, [journal], {
+    'POST retention': () => ({
+      current: 'inherit', default_policy: 'forever', count: 0, examples: [], token: 'preview', saved: false,
+    }),
+  })
+  await act(page, 'Journal', 'Retention…')
+  await expect(page.getByText(/Cleanup waits 24 hours/)).toBeVisible()
+  await button(page, 'Preview cleanup').click()
+  await expect(page.getByRole('dialog', { name: 'Entry retention' }).getByText(/No entries will expire/).first()).toBeVisible()
+})

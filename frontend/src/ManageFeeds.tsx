@@ -20,8 +20,10 @@ import type { AddFeed, Choice, Feed, FeedSettings, FeedUrl, Folder, FolderId, Fo
 import { FolderForm, Transfer } from './ManageLibrary'
 import { advice, explain, name, reload, trouble, type useRefresh } from './management'
 import { RequestError, send } from './reading'
+import { RetentionForm } from './Retention'
 
 export type Managing = { action: 'add' } | { action: 'edit' | 'url' | 'problem', feed: Feed } | { action: 'remove', feed: Feed }
+  | { action: 'retention', feed?: Feed }
   | { action: 'folder', folder?: Folder } | { action: 'delete', folder: Folder } | { action: 'transfer' }
 export type Manage = (managing: Managing) => void
 type Refresh = ReturnType<typeof useRefresh>
@@ -229,6 +231,7 @@ function EditFeed({ feed, folders, onClose }: { feed: Feed, folders: Folder[], o
 
 function formTitle(form: Managing, explained?: Feed) {
   switch (form.action) {
+    case 'retention': return 'Entry retention'
     case 'add': return 'Add a feed'
     case 'edit': return 'Edit feed'
     case 'url': return 'Change feed address'
@@ -284,9 +287,11 @@ export function ManageDialogs({ managing, manage, feeds, refresh, folders, onClo
     <Dialog isOpen={!!form} onOpenChange={open => { if (!open) close() }}
       purpose={form?.action === 'problem' ? 'info' : 'form'} width={480}>
       {form && <Layout header={<DialogHeader onOpenChange={close}
-        title={formTitle(form, explained)} subtitle={'feed' in form ? name(form.feed) : undefined} />}
+        title={formTitle(form, explained)}
+        subtitle={'feed' in form && form.feed ? name(form.feed) : form.action === 'retention' ? 'Library default' : undefined} />}
         content={<LayoutContent>
           {form.action === 'add' ? <AddFeedForm folders={folders} onAdded={onAdded} onClose={close} />
+            : form.action === 'retention' ? <RetentionForm feed={form.feed?.id ?? null} close={close} />
             : form.action === 'edit' ? <EditFeed feed={form.feed} folders={folders} onClose={close} />
               : form.action === 'url' ? <ChangeAddress feed={form.feed} onClose={close} onFixed={onFixed} />
                 : form.action === 'folder' ? <FolderForm folder={form.folder} folders={folders} feeds={feeds} onClose={close} />
@@ -324,6 +329,7 @@ export const FeedMenu = memo(function FeedMenu({ feed, manage, refresh, isBusy, 
     items={[
       { label: 'Refresh', isDisabled: isBusy, onClick: () => refresh(feed) },
       { label: 'Edit…', onClick: () => manage({ action: 'edit', feed }) },
+      { label: 'Retention…', onClick: () => manage({ action: 'retention', feed }) },
       // A plugin's address is part of its options.
       ...(feed.source === 'feed' ? [{ label: 'Change address…', onClick: () => manage({ action: 'url', feed }) }] : []),
       { label: 'Remove…', variant: 'destructive' as const, onClick: () => manage({ action: 'remove', feed }) },

@@ -3017,6 +3017,57 @@ fn import_keeps_bad_attribute_data_local_and_does_not_repair_damaged_urls() {
 }
 
 #[test]
+fn retention_requires_a_matching_preview() {
+    let tmp = tempdir().unwrap();
+    let run = |args: &[&str]| -> serde_json::Value {
+        serde_json::from_str(&success(
+            fft(tmp.path()).args(["retention", "--json"]).args(args),
+        ))
+        .unwrap()
+    };
+    let preview = run(&["days:90"]);
+    assert_eq!(run(&[])["current"], "forever");
+    assert_eq!(
+        run(&["days:90", "--confirm", preview["token"].as_str().unwrap()])["saved"],
+        true
+    );
+    assert_eq!(run(&[])["current"], "days:90");
+}
+
+#[tokio::test]
+async fn retention_wording_reflects_inheritance_and_singular_counts() {
+    let tmp = tempdir().unwrap();
+    let db = fft_core::storage::Storage::open(tmp.path().join("data"))
+        .await
+        .unwrap();
+    db.write(|db| {
+        db.execute_batch(
+            "INSERT INTO feeds(id,url,source,config) VALUES(1,'https://a','feed','null');
+         INSERT INTO entry_identities(id,feed_id) VALUES(1,1);
+         INSERT INTO entries(id,feed_id,fetched_at) VALUES(1,1,0);
+         INSERT INTO entry_state VALUES(1,1,1,NULL);",
+        )
+    })
+    .await
+    .unwrap();
+    let run = |args: &[&str]| success(fft(tmp.path()).arg("retention").args(args));
+    assert!(run(&["days:7"]).contains("Would delete 1 entry."));
+    for policy in ["forever", "inherit"] {
+        let text = run(&[policy, "--feed", "1"]);
+        assert!(text.contains("No entries will expire"));
+        let token = text
+            .split_once("--confirm ")
+            .unwrap()
+            .1
+            .split_whitespace()
+            .next()
+            .unwrap();
+        let saved = run(&[policy, "--feed", "1", "--confirm", token]);
+        assert!(saved.contains("Keep everything"));
+    }
+}
+
+#[test]
 fn folders_are_managed_by_id_and_survive_export_and_import() {
     let tmp = tempdir().unwrap();
     let root = tmp.path();

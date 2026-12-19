@@ -23,6 +23,20 @@ use std::num::NonZeroU32;
 
 use crate::tags::{Tag, TagChange, TagError};
 
+use crate::retention::{Preview, Retention};
+async fn retention(Extension(db): Db, Json(request): Json<Retention>) -> Reply<Preview> {
+    use crate::retention::Error;
+    db.retention(request)
+        .await
+        .map(Json)
+        .map_err(|error| match error {
+            Error::Invalid => Code::InvalidRequest,
+            Error::Missing => Code::NotFound,
+            Error::Changed => Code::Conflict,
+            Error::Storage(e) => Code::from(e),
+        })
+}
+
 async fn tags(Extension(db): Db) -> Reply<Vec<Tag>> {
     Ok(Json(db.tags().await?))
 }
@@ -62,6 +76,7 @@ pub(super) fn routes() -> Router {
         .route("/folders/{id}", put(rename).delete(delete_folder))
         .route("/folders/{id}/feeds", post(change_folder))
         .route("/folders/{id}/refresh", post(refresh_folder))
+        .route("/retention", post(retention))
         .route("/tags", get(tags).patch(change_tags))
         .route("/entries", get(entries::list))
         .route("/entries/{id}", get(article::detail))

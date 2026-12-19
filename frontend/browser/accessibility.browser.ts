@@ -27,6 +27,14 @@ async function transfer(page: Page) {
 
 const screens: Record<string, { hash?: string, library?: Parameters<typeof serve>[1], ignored?: string, open?: (page: Page) => Promise<void> }> = {
   'the list': {},
+  'entry retention': { async open(page) {
+    await page.route('**/api/retention', route => route.fulfill({ json: {
+      current: 'days:90', default_policy: 'days:90', count: 0, examples: [], token: '', saved: false,
+    } }))
+    await openFeeds(page)
+    await button(page, 'Entry retention').click()
+    await expect(page.getByLabel('Days', { exact: true })).toBeVisible()
+  } },
   'managing tags': { async open(page) {
     await page.route('**/api/tags', route => route.fulfill({ json: [{ id: 1, name: 'Local', count: 2 }] }))
     await page.reload()

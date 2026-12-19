@@ -90,6 +90,7 @@ pub async fn serve(
         bound.push((address, listener, app));
     }
     let mut signal = shutdown_signals().map_err(ServerError::Signal)?;
+    storage.prepare_reclamation().await?;
     let initial = events::Counters::read(&storage).await?;
     let mut servers = JoinSet::new();
     for (address, listener, app) in bound {
@@ -110,6 +111,15 @@ pub async fn serve(
     if servers.is_empty() {
         return Err(ServerError::Invalid("no listeners configured"));
     }
+    let cleanup = storage.clone();
+    let mut stop_cleanup = stopped.clone();
+    servers.spawn(async move {
+        tokio::select! {
+            _ = cleanup.run_retention() => (),
+            _ = stop_cleanup.changed() => (),
+        }
+        Ok(())
+    });
     let mut shutdown = stopped.clone();
     servers.spawn(async move {
         scheduler

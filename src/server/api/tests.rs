@@ -26,6 +26,8 @@ fn bindings() -> String {
         RefreshQuery,
         Tag,
         TagChange,
+        Retention,
+        Preview,
         EntryQuery,
         Entry,
         EntryPage,
@@ -1026,4 +1028,28 @@ async fn ranked_and_dated_search_pages() {
     .await;
     assert_eq!(filtered["entries"].as_array().unwrap().len(), 1);
     assert_eq!(filtered["entries"][0]["id"], 2);
+}
+
+#[tokio::test]
+async fn retention_api_previews_overrides_and_rejects_stale_confirmation() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Storage::open(dir.path()).await.unwrap();
+    let app = app(&db);
+    let id = db
+        .add_feed(FeedConfig::builtin("https://a/".into()), None)
+        .await
+        .unwrap();
+    let post = |body, status| request(&app, "POST", "retention", body, status);
+    post(json!({"policy":"inherit"}), 400).await;
+    post(json!({"policy":"days:0"}), 400).await;
+    post(json!({"feed":id+1}), 404).await;
+    let mut body = json!({"feed":id,"policy":"count:1"});
+    let preview = post(body.clone(), 200).await;
+    assert_eq!(preview["current"], "inherit");
+    assert_eq!(preview["default_policy"], "forever");
+    assert_eq!(preview["saved"], false);
+    body["confirm"] = preview["token"].clone();
+    assert_eq!(post(body.clone(), 200).await["saved"], true);
+    post(body, 409).await;
+    assert_eq!(post(json!({"feed":id}), 200).await["current"], "count:1");
 }
