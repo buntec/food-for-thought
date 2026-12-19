@@ -97,6 +97,11 @@ check-release: build-frontend
     cargo clippy --locked --release --all-targets -- -D warnings
     cargo test --locked --release --lib
 
+# Check the dependencies for known problems (install once with `cargo install --locked cargo-deny`)
+audit:
+    cargo deny --locked check advisories sources
+    npm --prefix frontend audit
+
 # Everything CI checks
 ci: lint test check-release
 
