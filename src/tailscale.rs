@@ -394,6 +394,8 @@ impl Tailscale {
             "/usr/local/bin/tailscale",
             "/opt/homebrew/bin/tailscale",
             "/usr/bin/tailscale",
+            // NixOS and nix-darwin
+            "/run/current-system/sw/bin/tailscale",
             "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
             r"C:\Program Files\Tailscale\tailscale.exe",
         ];
