@@ -127,8 +127,11 @@ test('the browser’s Back closes the drawer', async ({ page }) => {
 
 test('shortcuts step through feeds whose drawer was never opened', async ({ page }) => {
   await serve(page)
+  // The lists to step through come from these, and may load after the entries.
+  const loaded = Promise.all(['feeds', 'folders'].map(async name => (await page.waitForResponse('**/api/' + name)).finished()))
   await page.goto('/')
-  await row(page, 120).waitFor()
+  await loaded
+  await expect(row(page, 120)).toContainText('Feed 1')
   for (const list of ['folder-1', 'feed-1']) {
     await page.keyboard.press('Shift+N')
     await expect(page).toHaveURL(new RegExp(list + '/unread$'))

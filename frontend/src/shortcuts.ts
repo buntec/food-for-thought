@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 
 type Shortcut = {
@@ -68,7 +68,8 @@ function isTaken(event: KeyboardEvent, key: string) {
 export function useShortcuts(handlers: Handlers, isEnabled: boolean) {
   const latest = useRef(handlers)
   useLayoutEffect(() => { latest.current = handlers })
-  useEffect(() => {
+  // Before the first paint, so that a key pressed as soon as the reader shows isn't lost.
+  useLayoutEffect(() => {
     if (!isEnabled) return
     let prefix = { keys: '', expires: 0 }
     function onKeyDown(event: KeyboardEvent) {
