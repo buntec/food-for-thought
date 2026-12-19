@@ -243,7 +243,12 @@ fn restrict_database(path: &Path) -> io::Result<()> {
         let mut file = path.as_os_str().to_owned();
         file.push(suffix);
         let file = Path::new(&file);
-        restrict(file).map_err(|error| {
+        // Another process can remove the last two at any time.
+        let result = restrict(file).or_else(|error| match error.kind() {
+            io::ErrorKind::NotFound => Ok(()),
+            _ => Err(error),
+        });
+        result.map_err(|error| {
             let hint = "Other users could read your library. Make sure that it's a regular file \
                         that you own";
             let message = format!(
@@ -265,13 +270,9 @@ fn restrict(file: &Path) -> io::Result<()> {
         }
         Ok(found.permissions().mode())
     };
-    let found = match fs::symlink_metadata(file) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        found => found?,
-    };
     // Closing a database file drops all locks that this process has on it. So only
     // open those that older versions left readable.
-    if check(&found)? & 0o077 == 0 {
+    if check(&fs::symlink_metadata(file)?)? & 0o077 == 0 {
         return Ok(());
     }
     let file = File::options()
