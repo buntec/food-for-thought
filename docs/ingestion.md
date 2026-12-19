@@ -181,7 +181,7 @@ failures go only to `feed_icons`, never to `feeds`.
 
 **When.** A feed is due once it has been fetched successfully. Claiming it moves its next check to a day later, so
 other processes skip it and a crash doesn't repeat at once. The next check is 30 days after an answer, with or without
-an icon, and 7 days after the site was out of reach. A changed feed URL, site URL or `icon_url` brings it forward, but
+an icon, and 7 days after the site was out of reach. A changed feed URL, site URL or `icon_urls` brings it forward, but
 to no less than a day after the last check, as a feed can change them on every fetch. Correcting a feed's address by
 hand drops its icon and checks right away.
 
@@ -191,20 +191,28 @@ declares no icon, read the front page of the host. Candidates in order, at most 
 1. SVG icons the page declares
 2. Declared icons of at least 48 pixels, smallest first. That is sharp for 16 pixels on a phone
 3. Declared icons without a size
-4. The feed's own (`FeedDetails.icon_url`): Atom `icon` or `logo`, RSS `image`, JSON Feed `favicon` or `icon`
+4. The feed's own (`FeedDetails.icon_urls`, up to two): Atom `icon`, then `logo`, RSS `image`, JSON Feed `favicon`, then `icon`
 5. `apple-touch-icon`
 6. Declared smaller icons
 7. `/favicon.ico`
 8. Icons only for dark mode, if nothing else was found
 
-The first one that is actually sharp wins, otherwise the largest. Declared icons may be `data:` URLs.
+The first one that is actually sharp wins, otherwise the largest. Declared icons may be `data:` URLs. Addresses
+and bases over 8 KiB and everything after the first 1024 icon links of a page are ignored, and the same address counts once.
 
-**Checks.** `src/icons/image.rs` goes by content, not by the declared type. Files are limited to 1 MiB. PNG, ICO, GIF,
-JPEG, WebP and BMP images of 8 to 2048 pixels are decoded with a memory limit and stored as a new PNG of at most
-64 pixels. Empty and very wide images don't count. An SVG is stored as it is if it's well-formed UTF-8 of up to
-128 KiB without entities, deep nesting or many copying elements such as `use`. Its scripts and links stay in the
-file. **The headers of `GET /icons/{hash}` make it inert**, also when opened directly: a content security policy with
-`sandbox` that allows only inline styles and `data:` images. Never serve or inline these files any other way.
+A plugin chooses its feed's `site_url`, so for its feeds the pages, icons and all redirects are limited to the `hosts`
+it declares. Other requests are skipped without an error. A plugin whose site keeps its icon on another host needs to
+declare that host too.
+
+**Checks.** `src/icons/image.rs` goes by content, not by the declared type. Files are limited to 1 MiB, embedded ones
+included. PNG, ICO, GIF, JPEG, WebP and BMP images of 8 to 2048 pixels are decoded with a memory limit and stored as a
+new PNG of at most 64 pixels. Empty and very wide images don't count. An SVG is stored as it is if it's well-formed
+UTF-8 of up to 128 KiB without entities, deep nesting or many copying elements such as `use`, and has something to
+see: a shape, text or embedded image outside of `defs` and the like, or a copy of one. This reads its structure and
+doesn't render it, so an SVG that is invisible for another reason, such as its colors, still counts. Its scripts and
+links stay in the file. **The headers of `GET /icons/{hash}` make it inert**, also when opened directly: a content
+security policy with `sandbox` that allows only inline styles and `data:` images. Never serve or inline these files
+any other way.
 
 **Replacing.** A final answer replaces the stored icon, or removes it if the site has none any more. Timeouts, server
 errors and refused requests are not final and keep it. Triggers delete an icon that no feed uses and count a changed

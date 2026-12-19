@@ -215,6 +215,9 @@ Install only plugins you trust. The sandbox limits what a mistake or a bad plugi
 run programs, see your library beyond the entries it transforms, or reach undeclared hosts. It can still send
 what it sees to the hosts it declares, so check `hosts` in `fft plugin list`.
 
+fft looks for a feed's icon on its `site_url`, also only on the declared hosts. Declare the site's host, and that of its
+icon if it differs, to get one.
+
 Every run starts from scratch in its own process. Globals don't survive. Use `ctx.kv` for that.
 
 | Available | |

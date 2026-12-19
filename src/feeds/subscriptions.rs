@@ -283,7 +283,7 @@ impl Storage {
             let details = result.details.clone().unwrap_or_default();
             let state = &result.state;
             let id = tx.query_row(
-                "INSERT INTO feeds(url,source,config,title,site_url,icon_url,etag,last_modified,
+                "INSERT INTO feeds(url,source,config,title,site_url,icon_urls,etag,last_modified,
                     source_state,folder_id,last_success_at,next_fetch_at)
                  VALUES(?,?,?,?,?,?,?,?,?,?,unixepoch(),unixepoch()+?) RETURNING id",
                 params![
@@ -292,7 +292,7 @@ impl Storage {
                     config.config.to_string(),
                     details.title,
                     details.site_url,
-                    details.icon_url,
+                    serde_json::Value::from(details.icon_urls).to_string(),
                     state.etag,
                     state.last_modified,
                     state.source_state.to_string(),

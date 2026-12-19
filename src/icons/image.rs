@@ -2,10 +2,10 @@
 use image::{ImageFormat, ImageReader, Limits, RgbaImage, imageops};
 use quick_xml::{
     NsReader,
-    events::Event,
+    events::{BytesStart, Event},
     name::{Namespace, ResolveResult},
 };
-use std::io::Cursor;
+use std::{collections::HashSet, io::Cursor};
 
 /// Icons are shown at 16 pixels, which is 48 on a phone's screen.
 pub(super) const SHARP: u32 = 48;
@@ -13,6 +13,8 @@ const STORED: u32 = 64;
 const MIN_SIDE: u32 = 8;
 const MAX_SIDE: u32 = 2048;
 const MAX_ALLOC: u64 = 32 * 1024 * 1024;
+/// For all files, however they arrive.
+pub(super) const MAX_BYTES: usize = 1024 * 1024;
 const MAX_SVG: usize = 128 * 1024;
 
 #[derive(Debug, PartialEq)]
@@ -25,6 +27,9 @@ pub(super) struct Icon {
 
 /// The declared type plays no role, only what the file contains.
 pub(super) fn check(bytes: &[u8]) -> Option<Icon> {
+    if bytes.len() > MAX_BYTES {
+        return None;
+    }
     match image::guess_format(bytes) {
         Ok(ImageFormat::Ico) => raster(&best_in_ico(bytes)?, ImageFormat::Ico),
         Ok(format) => raster(bytes, format),
@@ -109,9 +114,79 @@ fn best_in_ico(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(file)
 }
 
+// Elements that draw nothing where they are, with all they contain.
+const UNSEEN: [&[u8]; 14] = [
+    b"defs",
+    b"symbol",
+    b"clipPath",
+    b"mask",
+    b"pattern",
+    b"marker",
+    b"filter",
+    b"linearGradient",
+    b"radialGradient",
+    b"title",
+    b"desc",
+    b"metadata",
+    b"script",
+    b"style",
+];
+
+#[derive(Default)]
+struct Attributes(Vec<(Vec<u8>, String)>);
+
+impl Attributes {
+    fn read(tag: &BytesStart<'_>) -> Option<Self> {
+        let mut found = Vec::new();
+        for attribute in tag.attributes() {
+            let attribute = attribute.ok()?;
+            let value = std::str::from_utf8(&attribute.value).ok()?.trim();
+            found.push((attribute.key.local_name().as_ref().to_vec(), value.into()));
+        }
+        Some(Self(found))
+    }
+
+    fn get(&self, name: &str) -> &str {
+        self.0
+            .iter()
+            .find(|(key, _)| key == name.as_bytes())
+            .map_or("", |(_, value)| value)
+    }
+
+    fn is_hidden(&self) -> bool {
+        let style: String = self.get("style").split_whitespace().collect();
+        let mut styles = style.split(';');
+        self.get("display") == "none"
+            || self.get("opacity") == "0"
+            || styles.any(|s| matches!(s, "display:none" | "opacity:0"))
+    }
+
+    /// Whether a shape or image with these attributes can show anything.
+    fn draws(&self, name: &[u8]) -> bool {
+        let zero = |name| self.get(name) == "0";
+        match name {
+            b"path" => !matches!(self.get("d"), "" | "none"),
+            b"polygon" | b"polyline" => !self.get("points").is_empty(),
+            b"rect" => !zero("width") && !zero("height"),
+            b"circle" => !zero("r"),
+            b"ellipse" => !zero("rx") && !zero("ry"),
+            b"line" => true,
+            // Others would have to be loaded.
+            b"image" => self
+                .get("href")
+                .get(..11)
+                .is_some_and(|start| start.eq_ignore_ascii_case("data:image/")),
+            _ => false,
+        }
+    }
+}
+
 // Kept as it is, so that it stays sharp and can adapt to dark mode. What makes
 // it harmless are the headers it is served with. Reject here what could still
-// keep a browser busy: entities, and copies of copies of copies.
+// keep a browser busy: entities, and copies of copies of copies. Also reject
+// documents without anything to see, as the browser would load them and show
+// nothing. This reads the structure only. A renderer would need fonts for the
+// many icons that are an emoji, and could not be stopped on a hostile file.
 fn svg(bytes: &[u8]) -> Option<Icon> {
     if bytes.len() > MAX_SVG {
         return None;
@@ -120,38 +195,70 @@ fn svg(bytes: &[u8]) -> Option<Icon> {
     let text = text.trim_start_matches('\u{feff}').trim();
     let mut reader = NsReader::from_str(text);
     let (mut depth, mut elements, mut copies) = (0_usize, 0_usize, 0_usize);
+    // The depths of the outermost unseen element and text element we are in.
+    let (mut unseen, mut writing) = (None, None);
+    let (mut is_visible, mut has_shapes) = (false, false);
+    let (mut ids, mut used) = (HashSet::new(), Vec::new());
     loop {
         let (namespace, event) = reader.read_resolved_event().ok()?;
         let is_empty = matches!(event, Event::Empty(_));
         match event {
             Event::Start(tag) | Event::Empty(tag) => {
                 let name = tag.local_name();
-                if elements == 0 {
-                    let svg = Namespace(b"http://www.w3.org/2000/svg");
-                    if name.as_ref() != b"svg" || namespace != ResolveResult::Bound(svg) {
-                        return None;
-                    }
-                } else if depth == 0 {
+                let name = name.as_ref();
+                let is_svg =
+                    namespace == ResolveResult::Bound(Namespace(b"http://www.w3.org/2000/svg"));
+                if depth == 0 && (elements > 0 || name != b"svg" || !is_svg) {
                     return None;
                 }
                 elements += 1;
                 copies += usize::from(matches!(
-                    name.as_ref(),
+                    name,
                     b"use" | b"pattern" | b"mask" | b"marker" | b"feImage"
                 ));
-                depth += usize::from(!is_empty);
-                if depth > 64 || copies > 16 {
+                if depth >= 64 || copies > 16 {
                     return None;
                 }
+                let attributes = Attributes::read(&tag)?;
+                let skips = !is_svg || UNSEEN.contains(&name) || attributes.is_hidden();
+                if unseen.is_none() && skips && !is_empty {
+                    unseen = Some(depth);
+                }
+                let is_seen = unseen.is_none() && !skips;
+                if is_svg && attributes.draws(name) {
+                    has_shapes = true;
+                    is_visible |= is_seen;
+                }
+                if is_seen && name == b"use" {
+                    used.extend(attributes.get("href").strip_prefix('#').map(String::from));
+                }
+                if is_svg && name == b"text" && writing.is_none() && !is_empty {
+                    writing = Some(depth);
+                }
+                ids.insert(attributes.get("id").to_owned());
+                depth += usize::from(!is_empty);
             }
-            Event::End(_) => depth -= 1,
+            Event::End(_) => {
+                depth -= 1;
+                unseen = unseen.filter(|&at| at < depth);
+                writing = writing.filter(|&at| at < depth);
+            }
+            Event::Text(text) if writing.is_some() && !text.trim_ascii().is_empty() => {
+                has_shapes = true;
+                is_visible |= unseen.is_none();
+            }
+            Event::CData(_) | Event::GeneralRef(_) if writing.is_some() => {
+                has_shapes = true;
+                is_visible |= unseen.is_none();
+            }
             Event::DocType(text) if text.contains(&b'[') => return None,
-            Event::Eof if depth == 0 && elements > 1 => break,
+            Event::Eof if depth == 0 && elements > 0 => break,
             Event::Eof => return None,
             _ => (),
         }
     }
-    Some(Icon {
+    let shows_copy = has_shapes && used.iter().any(|id| !id.is_empty() && ids.contains(id));
+    (is_visible || shows_copy).then(|| Icon {
         mime: "image/svg+xml; charset=utf-8",
         data: text.into(),
         size: u32::MAX,
@@ -264,11 +371,16 @@ mod tests {
         for good in [
             wrap(path),
             format!("\u{feff}<?xml version='1.0'?><!-- x -->{}", wrap(path)),
-            format!("<s:svg xmlns:s='http://www.w3.org/2000/svg'>{path}</s:svg>"),
+            "<s:svg xmlns:s='http://www.w3.org/2000/svg'><s:path d='M0 0h9'/></s:svg>".to_owned(),
             format!(
                 "<!DOCTYPE svg PUBLIC '-//W3C//DTD SVG 1.1//EN' 'http://x/svg11.dtd'>{}",
                 wrap(path)
             ),
+            wrap("<text y='.9em'>&#x1F3AF;</text>"),
+            wrap("<g><rect width='9' height='9'/></g>"),
+            wrap(&format!("<symbol id='a'>{path}</symbol><use href='#a'/>")),
+            wrap("<image href='data:image/png;base64,AAAA'/>"),
+            wrap(&format!("<g display='none'>{path}</g>{path}")),
         ] {
             let icon = check(good.as_bytes()).expect(&good);
             assert!(icon.mime.starts_with("image/svg+xml"));
@@ -277,6 +389,17 @@ mod tests {
         for bad in [
             wrap(""),
             wrap("<g>"),
+            // Nothing to see.
+            wrap("<title>Icon</title>"),
+            wrap("<g/>"),
+            wrap("<path/><path d=''/><circle r='0'/>"),
+            wrap("<text> </text><title>x</title>"),
+            wrap(&format!("<defs><g>{path}</g></defs>")),
+            wrap(&format!("<g style='fill: red; display: none'>{path}</g>")),
+            wrap(&format!("<defs>{path}</defs><use href='#missing'/>")),
+            wrap("<g id='a'/><use href='#a'/>"),
+            wrap("<image href='https://example.org/x.png'/>"),
+            wrap("<path xmlns='urn:other' d='M0 0h9v9z'/>"),
             format!("<svg>{path}</svg>"),
             format!("<html xmlns='http://www.w3.org/1999/xhtml'>{path}</html>"),
             wrap(path) + &wrap(path),

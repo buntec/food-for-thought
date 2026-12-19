@@ -72,12 +72,12 @@ impl Web {
             source: "feed".into(),
             url: format!("{}/feed.xml", self.base),
             site_url: Some(format!("{}/blog/", self.base)),
-            icon_url: None,
+            icon_urls: vec![],
         }
     }
 
     async fn find(&self, site: &Site) -> Found {
-        find(&HttpClient::new().unwrap().background(), site).await
+        find(HttpClient::new().unwrap().background(), None, site).await
     }
 }
 
@@ -130,7 +130,7 @@ async fn falls_back_to_the_feed_the_front_page_and_the_conventional_path() {
     assert_eq!(web.requests(), ["/blog/", "/", "/favicon.ico"]);
 
     // A sharp icon of the feed beats a blurred one of the site.
-    site.icon_url = Some(format!("{}/feed.png", web.base));
+    site.icon_urls = vec![format!("{}/feed.png", web.base)];
     web.set("/feed.png", png(64));
     web.set("/blog/", "<link rel=icon sizes=16x16 href=/16.png>");
     web.set("/16.png", png(16));
@@ -138,7 +138,7 @@ async fn falls_back_to_the_feed_the_front_page_and_the_conventional_path() {
     web.requests();
 
     // Blurred ones compete by size.
-    site.icon_url = None;
+    site.icon_urls.clear();
     assert_eq!(web.find(&site).await.icon.unwrap().size, 32);
     assert_eq!(web.requests(), ["/blog/", "/16.png", "/favicon.ico"]);
 
@@ -156,7 +156,7 @@ async fn pages_for_each_source() {
         source: "feed".into(),
         url: "https://example.org/feeds/all.xml".into(),
         site_url: None,
-        icon_url: None,
+        icon_urls: vec![],
     };
     let list = |site: &Site| pages(site).iter().map(Url::to_string).collect::<Vec<_>>();
     assert_eq!(list(&site), ["https://example.org/"]);
@@ -243,7 +243,7 @@ impl Library {
         let http = HttpClient::new().unwrap().background();
         let mut count = 0;
         while let Some(site) = self.db.claim_icon(now).await.unwrap() {
-            let found = find(&http, &site).await;
+            let found = find(http.clone(), None, &site).await;
             self.db.store_icon(site, found, now).await.unwrap();
             count += 1;
         }
@@ -364,7 +364,7 @@ async fn changed_sites_are_checked_at_most_daily() {
     for name in ["a", "b"] {
         let details = FeedDetails {
             site_url: Some(format!("{}/", web.base)),
-            icon_url: Some(format!("{}/{name}.png", web.base)),
+            icon_urls: vec![format!("{}/{name}.png", web.base)],
             ..Default::default()
         };
         library.fetch(id, details).await;
@@ -411,13 +411,14 @@ async fn the_loop_tells_the_reader() {
             .unwrap()
     };
     let before = changes().await;
+    let plugins = Plugins::new(std::path::Path::new("unused"), "unused".into());
     let found = async {
         while changes().await == before {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
     tokio::select! {
-        _ = run(library.db.clone(), HttpClient::new().unwrap()) => unreachable!(),
+        _ = run(library.db.clone(), HttpClient::new().unwrap(), plugins) => unreachable!(),
         result = tokio::time::timeout(Duration::from_secs(20), found) => result.unwrap(),
     }
     assert!(library.icon(id).await.is_some());
@@ -440,4 +441,106 @@ async fn a_corrected_address_drops_the_icon_at_once() {
     assert_eq!(library.stored().await, 0);
     let site = library.db.claim_icon(1).await.unwrap().unwrap();
     assert_eq!(site.url, "https://other.example/feed");
+}
+
+#[tokio::test]
+async fn the_second_image_of_a_feed_counts_too() {
+    let web = Web::start().await;
+    let mut site = web.site();
+    site.icon_urls = ["small", "large"]
+        .map(|n| format!("{}/{n}.png", web.base))
+        .into();
+    web.set("/large.png", png(512));
+    // Missing, then blurred.
+    assert_eq!(web.find(&site).await.icon.unwrap().size, 512);
+    web.set("/small.png", png(16));
+    assert_eq!(web.find(&site).await.icon.unwrap().size, 512);
+    web.set("/small.png", png(48));
+    assert_eq!(web.find(&site).await.icon.unwrap().size, 48);
+}
+
+#[tokio::test]
+async fn blank_svgs_are_no_icons() {
+    let web = Web::start().await;
+    web.set("/blog/", "<link rel=icon href=/blank.svg>");
+    web.set(
+        "/blank.svg",
+        "<svg xmlns='http://www.w3.org/2000/svg'><title>Icon</title><g/></svg>",
+    );
+    let found = web.find(&web.site()).await;
+    assert!(found.icon.is_none() && found.is_final);
+    web.set("/favicon.ico", png(16));
+    assert_eq!(web.find(&web.site()).await.icon.unwrap().size, 16);
+}
+
+#[tokio::test]
+async fn oversized_embedded_icons_lead_to_the_next_one() {
+    let web = Web::start().await;
+    let mut big = png(64);
+    assert!(image::check(&big).is_some());
+    big.resize(MAX_BYTES + 1, 0);
+    let encoded: String = big.iter().map(|byte| format!("%{byte:02x}")).collect();
+    web.set(
+        "/blog/",
+        format!("<link rel=icon href='data:image/png,{encoded}'>"),
+    );
+    web.set("/favicon.ico", png(32));
+    assert_eq!(web.find(&web.site()).await.icon.unwrap().size, 32);
+    // Short enough to be decoded.
+    assert_eq!(image::check(&big), None);
+    let zeros = "A".repeat((MAX_BYTES + 3) / 3 * 4);
+    web.set(
+        "/blog/",
+        format!("<link rel=icon href='data:image/png;base64,{zeros}'>"),
+    );
+    assert_eq!(web.find(&web.site()).await.icon.unwrap().size, 32);
+}
+
+#[test]
+fn declarations_are_bounded_and_distinct() {
+    let parse = |html: &str| {
+        let url = Url::parse("https://example.org/").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        declared(&Document::parse_partial(html, url, deadline).0)
+    };
+    let mut html = "<link rel=icon href=/same.png>".repeat(100);
+    html += "<link rel=icon href=/seventh.png>";
+    let found = parse(&html);
+    let addresses: Vec<_> = found.iter().map(|c| c.address.as_str()).collect();
+    assert_eq!(
+        addresses,
+        [
+            "https://example.org/same.png",
+            "https://example.org/seventh.png"
+        ]
+    );
+    // The better declaration of the same address decides.
+    let found = parse("<link rel=icon href=/a><link rel=icon sizes=64x64 href=/a>");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].rank, (LARGE, 64));
+
+    let many: String = (0..2000)
+        .map(|i| format!("<link rel=icon href={i}>"))
+        .collect();
+    let with_base = |length| format!("<base href='/{}/'>{many}", "x".repeat(length));
+    assert_eq!(parse(&with_base(65536)), []);
+    let found = parse(&with_base(MAX_ADDRESS / 2));
+    assert_eq!(found.len(), MAX_DECLARED);
+    // Just within the limit, until the link is added.
+    let prefix = "https://example.org//".len();
+    assert_eq!(parse(&with_base(MAX_ADDRESS - prefix)), []);
+}
+
+#[tokio::test]
+async fn plugin_hosts_limit_pages_icons_and_redirects() {
+    let web = Web::start().await;
+    let mut site = web.site();
+    site.source = "plugin:news".into();
+    web.set("/favicon.ico", png(64));
+    let http = HttpClient::new().unwrap().background();
+    let found = find(http.clone(), Some(vec![]), &site).await;
+    assert!(found.icon.is_none());
+    assert_eq!(web.requests(), [""; 0]);
+    let hosts = Some(vec!["127.0.0.1".into()]);
+    assert!(find(http, hosts, &site).await.icon.is_some());
 }

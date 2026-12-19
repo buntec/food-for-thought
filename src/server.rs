@@ -56,7 +56,7 @@ pub async fn serve(
     let scheduler =
         crate::feeds::Scheduler::new(storage.clone(), crate::feeds::FeedSource::new(http.clone()))
             .with_plugins(crate::feeds::PluginSource::new(
-                plugins,
+                plugins.clone(),
                 http.clone(),
                 storage.clone(),
             ))
@@ -120,7 +120,7 @@ pub async fn serve(
         }
         Ok(())
     });
-    let icons = crate::icons::run(storage.clone(), http.clone());
+    let icons = crate::icons::run(storage.clone(), http.clone(), plugins);
     let mut stop_icons = stopped.clone();
     servers.spawn(async move {
         tokio::select! {

@@ -53,6 +53,12 @@ pub(super) fn undeclared_host(host: &str) -> String {
     format!("undeclared host: {host}. Add it to hosts in the plugin")
 }
 
+/// Whether a plugin may reach this address. Check every redirect too.
+pub(crate) fn declares(hosts: &[String], url: &Url) -> bool {
+    url.host_str()
+        .is_some_and(|host| hosts.iter().any(|h| h == host))
+}
+
 impl Host {
     pub fn new(http: HttpClient, db: Storage) -> Self {
         Self {
@@ -88,9 +94,7 @@ impl Host {
             .http
             .get_until(&request, scoped, |url, _| {
                 let host = url.host_str().unwrap_or_default();
-                std::future::ready(
-                    (!hosts.iter().any(|h| h == host)).then(|| undeclared_host(host)),
-                )
+                std::future::ready((!declares(&hosts, url)).then(|| undeclared_host(host)))
             })
             .await
             .map_err(|e| e.to_string())?

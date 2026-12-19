@@ -1,6 +1,6 @@
--- The image a feed names for itself. Forget the validators of existing feeds
+-- The images a feed names for itself, as a JSON array, best first. Forget the validators of existing feeds
 -- once, as a 304 would never tell.
-ALTER TABLE feeds ADD COLUMN icon_url TEXT;
+ALTER TABLE feeds ADD COLUMN icon_urls TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(icon_urls));
 UPDATE feeds SET etag=NULL, last_modified=NULL
     WHERE source='feed' AND (etag IS NOT NULL OR last_modified IS NOT NULL);
 
@@ -34,8 +34,8 @@ BEGIN
 END;
 
 -- A feed can change these on every fetch. Check at most once a day.
-CREATE TRIGGER icon_source_changed AFTER UPDATE OF url, site_url, icon_url ON feeds
-WHEN OLD.url<>NEW.url OR OLD.site_url IS NOT NEW.site_url OR OLD.icon_url IS NOT NEW.icon_url
+CREATE TRIGGER icon_source_changed AFTER UPDATE OF url, site_url, icon_urls ON feeds
+WHEN OLD.url<>NEW.url OR OLD.site_url IS NOT NEW.site_url OR OLD.icon_urls<>NEW.icon_urls
 BEGIN
     UPDATE feed_icons SET next_check_at=min(next_check_at, checked_at+86400)
     WHERE feed_id=NEW.id;

@@ -3,19 +3,23 @@
 use crate::{
     feeds::FeedConfig,
     http::{HttpClient, HttpError, Response},
+    plugins::{Plugins, declares},
     scrape::{self, Document},
     storage::{Storage, StorageError},
 };
 use reqwest::{StatusCode, Url};
 use rusqlite::{OptionalExtension, params};
 use scraper::Selector;
-use std::time::{Duration, Instant, SystemTime};
+use std::{
+    ops::ControlFlow,
+    time::{Duration, Instant, SystemTime},
+};
 use tokio::task::{JoinSet, spawn_blocking};
 
 mod image;
 #[cfg(test)]
 mod tests;
-use image::{Icon, SHARP};
+use image::{Icon, MAX_BYTES, SHARP};
 
 const DAY: i64 = 86400;
 /// After an answer, with or without an icon.
@@ -24,20 +28,22 @@ const CHECK_AGAIN: i64 = 30 * DAY;
 const RETRY: i64 = 7 * DAY;
 const MAX_JOBS: usize = 4;
 const IDLE: Duration = Duration::from_secs(5);
-const MAX_BYTES: usize = 1024 * 1024;
 const MAX_DECLARED: usize = 6;
+/// How many declarations of a page to look at.
+const MAX_SCANNED: usize = 1024;
+const MAX_ADDRESS: usize = 8192;
 
 /// Look for missing and outdated icons until dropped.
-pub(crate) async fn run(db: Storage, http: HttpClient) {
+pub(crate) async fn run(db: Storage, http: HttpClient, plugins: Plugins) {
     let http = http.background();
     let mut jobs = JoinSet::new();
     loop {
         if jobs.len() < MAX_JOBS {
             match db.claim_icon(now()).await {
                 Ok(Some(site)) => {
-                    let (db, http) = (db.clone(), http.clone());
+                    let (db, http, plugins) = (db.clone(), http.clone(), plugins.clone());
                     jobs.spawn(async move {
-                        let found = find(&http, &site).await;
+                        let found = check(http, &plugins, &site).await;
                         db.store_icon(site, found, now()).await
                     });
                     continue;
@@ -72,7 +78,7 @@ struct Site {
     source: String,
     url: String,
     site_url: Option<String>,
-    icon_url: Option<String>,
+    icon_urls: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -101,9 +107,20 @@ const CONVENTIONAL: u8 = 6;
 // Likely invisible in light mode.
 const FOR_DARK: u8 = 7;
 
-/// The icons a page declares, best first.
+fn is_data(address: &str) -> bool {
+    address
+        .get(..5)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
+}
+
+/// The best distinct icons a page declares, best first.
 fn declared(page: &Document) -> Vec<Candidate> {
-    let mut found = Vec::new();
+    let mut found: Vec<Candidate> = Vec::new();
+    // Each relative link repeats the base.
+    if page.base().as_str().len() > MAX_ADDRESS {
+        return found;
+    }
+    let mut scanned = 0;
     for link in page.select(&Selector::parse("link[rel][href]").unwrap()) {
         let attr = |name| link.attr(name).unwrap_or_default().to_ascii_lowercase();
         let rel = attr("rel");
@@ -112,14 +129,27 @@ fn declared(page: &Document) -> Vec<Candidate> {
         if !is_touch && !has("icon") {
             continue;
         }
+        scanned += 1;
+        if scanned > MAX_SCANNED {
+            break;
+        }
         let href = link.attr("href").unwrap().trim();
-        let is_data = href
-            .get(..5)
-            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"));
-        let (address, path) = if is_data {
+        // Encoding takes space, so this leaves room for the largest icon.
+        let limit = if is_data(href) {
+            2 * MAX_BYTES
+        } else {
+            MAX_ADDRESS
+        };
+        if href.len() > limit {
+            continue;
+        }
+        let (address, path) = if is_data(href) {
             (href.to_owned(), String::new())
         } else {
             let Some(url) = page.link(href) else { continue };
+            if url.as_str().len() > MAX_ADDRESS {
+                continue;
+            }
             let path = url.path().to_ascii_lowercase();
             (url.into(), path)
         };
@@ -146,38 +176,85 @@ fn declared(page: &Document) -> Vec<Candidate> {
                 None => (UNKNOWN, 0),
             }
         };
-        found.push(Candidate { rank, address });
+        if let Some(same) = found.iter_mut().find(|other| other.address == address) {
+            same.rank = same.rank.min(rank);
+        } else {
+            found.push(Candidate { rank, address });
+        }
+        // Stable, so that the page's order decides between equals.
+        found.sort_by_key(|candidate| candidate.rank);
+        found.truncate(MAX_DECLARED);
     }
-    // Stable, so that the page's order decides between equals.
-    found.sort_by_key(|candidate| candidate.rank);
-    found.truncate(MAX_DECLARED);
     found
 }
 
-/// Whether the server's answer says that there is nothing, not just for now.
-fn is_final(result: &Result<Response, HttpError>) -> bool {
-    match result {
-        Ok(response) => {
-            response.status.is_success()
-                || matches!(response.status, StatusCode::NOT_FOUND | StatusCode::GONE)
+/// Requests for one feed. A plugin's own hosts limit those for its feeds, as it
+/// chose their site.
+struct Fetcher {
+    http: HttpClient,
+    hosts: Option<Vec<String>>,
+    /// False once a server may have a better answer later.
+    is_final: bool,
+}
+
+impl Fetcher {
+    async fn get(&mut self, address: &str, max_bytes: usize) -> Option<Response> {
+        let hosts = &self.hosts;
+        let result = self
+            .http
+            .with_limit(max_bytes)
+            .get_until(address, None, |url, _| {
+                let is_allowed = hosts.as_ref().is_none_or(|hosts| declares(hosts, url));
+                std::future::ready((!is_allowed).then_some(()))
+            })
+            .await;
+        match result {
+            Ok(ControlFlow::Continue(response)) if response.status.is_success() => Some(response),
+            Ok(ControlFlow::Continue(response)) => {
+                self.is_final &=
+                    matches!(response.status, StatusCode::NOT_FOUND | StatusCode::GONE);
+                None
+            }
+            Ok(ControlFlow::Break(())) => None,
+            Err(error) => {
+                self.is_final &= !matches!(error, HttpError::Timeout | HttpError::Request(_));
+                None
+            }
         }
-        Err(error) => !matches!(error, HttpError::Timeout | HttpError::Request(_)),
     }
 }
 
-async fn find(http: &HttpClient, site: &Site) -> Found {
-    let mut complete = true;
+async fn check(http: HttpClient, plugins: &Plugins, site: &Site) -> Found {
+    let hosts = match site.source.strip_prefix("plugin:") {
+        None => None,
+        Some(name) => match plugins.load(name).await {
+            Ok(manifest) => Some(manifest.hosts),
+            // Without its hosts, there is nothing it may reach. The feed itself
+            // reports a broken plugin.
+            Err(_) => {
+                return Found {
+                    icon: None,
+                    is_final: false,
+                };
+            }
+        },
+    };
+    find(http, hosts, site).await
+}
+
+async fn find(http: HttpClient, hosts: Option<Vec<String>>, site: &Site) -> Found {
+    let mut fetcher = Fetcher {
+        http,
+        hosts,
+        is_final: true,
+    };
     let mut candidates = Vec::new();
     let mut conventional = Vec::new();
     for page in pages(site) {
-        let result = http.get(page.as_str(), None).await;
-        complete &= is_final(&result);
-        let (base, body) = match result {
-            Ok(response) if response.status.is_success() => (response.url.clone(), Some(response)),
-            _ => (page, None),
-        };
+        let response = fetcher.get(page.as_str(), scrape::PAGE_LIMIT).await;
+        let base = response.as_ref().map_or(&page, |response| &response.url);
         conventional.extend(base.join("/favicon.ico").map(String::from).ok());
-        let Some(response) = body else { continue };
+        let Some(response) = response else { continue };
         let links = spawn_blocking(move || {
             let text = scrape::page_text(&response).ok()?;
             let deadline = Instant::now() + Duration::from_secs(1);
@@ -190,9 +267,9 @@ async fn find(http: &HttpClient, site: &Site) -> Found {
             break;
         }
     }
-    candidates.extend(site.icon_url.clone().map(|address| Candidate {
-        rank: (OF_FEED, 0),
-        address,
+    candidates.extend((0..).zip(&site.icon_urls).map(|(i, address)| Candidate {
+        rank: (OF_FEED, i),
+        address: address.clone(),
     }));
     candidates.extend(conventional.into_iter().map(|address| Candidate {
         rank: (CONVENTIONAL, 0),
@@ -200,7 +277,6 @@ async fn find(http: &HttpClient, site: &Site) -> Found {
     }));
     candidates.sort_by_key(|candidate| candidate.rank);
 
-    let http = http.with_limit(MAX_BYTES);
     let mut tried = Vec::new();
     let mut best: Option<Icon> = None;
     for Candidate { rank, address } in candidates {
@@ -210,20 +286,13 @@ async fn find(http: &HttpClient, site: &Site) -> Found {
         if rank.0 == FOR_DARK && best.is_some() {
             break;
         }
-        let bytes = if address
-            .get(..5)
-            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
-        {
+        let bytes = if is_data(&address) {
             data_url::DataUrl::process(&address)
                 .ok()
                 .and_then(|url| Some(url.decode_to_vec().ok()?.0))
         } else {
-            let result = http.get(&address, None).await;
-            complete &= is_final(&result);
-            result
-                .ok()
-                .filter(|response| response.status.is_success())
-                .map(|response| response.body)
+            let response = fetcher.get(&address, MAX_BYTES).await;
+            response.map(|response| response.body)
         };
         tried.push(address);
         let Some(bytes) = bytes else { continue };
@@ -242,7 +311,7 @@ async fn find(http: &HttpClient, site: &Site) -> Found {
     }
     Found {
         icon: best,
-        is_final: complete,
+        is_final: fetcher.is_final,
     }
 }
 
@@ -291,7 +360,7 @@ impl Storage {
                 return Ok(None);
             }
             let site = tx.query_row(
-                "SELECT source,url,site_url,icon_url FROM feeds WHERE id=?",
+                "SELECT source,url,site_url,icon_urls FROM feeds WHERE id=?",
                 [id],
                 |r| {
                     Ok(Site {
@@ -299,7 +368,7 @@ impl Storage {
                         source: r.get(0)?,
                         url: r.get(1)?,
                         site_url: r.get(2)?,
-                        icon_url: r.get(3)?,
+                        icon_urls: crate::feeds::strings(r, "icon_urls")?,
                     })
                 },
             )?;
@@ -317,8 +386,13 @@ impl Storage {
             let current: Option<Option<String>> = tx
                 .query_row(
                     "SELECT i.hash FROM feed_icons i JOIN feeds f ON f.id=i.feed_id
-                     WHERE f.id=? AND f.url=? AND f.site_url IS ? AND f.icon_url IS ?",
-                    params![site.feed_id, site.url, site.site_url, site.icon_url],
+                     WHERE f.id=? AND f.url=? AND f.site_url IS ? AND f.icon_urls=?",
+                    params![
+                        site.feed_id,
+                        site.url,
+                        site.site_url,
+                        serde_json::Value::from(site.icon_urls).to_string()
+                    ],
                     |r| r.get(0),
                 )
                 .optional()?;

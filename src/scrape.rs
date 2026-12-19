@@ -72,6 +72,9 @@ impl Document {
             .unwrap_or(base);
         Self { html, base }
     }
+    pub fn base(&self) -> &Url {
+        &self.base
+    }
     pub fn link(&self, value: &str) -> Option<Url> {
         self.base
             .join(value)
