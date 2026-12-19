@@ -647,7 +647,7 @@ mod serve {
         use fft_core::storage::Storage;
         use serde_json::json;
         let tmp = tempfile::tempdir().unwrap();
-        let (mut child, mut logs, addr) = start(tmp.path()).await;
+        let (mut child, mut logs, _) = start(tmp.path()).await;
         let dir = tmp.path().join("config/plugins");
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(
@@ -681,16 +681,24 @@ mod serve {
             )
             .await
             .unwrap();
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let refresh = format!("http://{addr}/api/feeds/{id}/refresh");
-        let origin = format!("http://{addr}");
-        let request = client.post(refresh).header("origin", origin);
-        request.send().await.unwrap();
+        // Leave the refresh to the scheduler. A second one would clear the error,
+        // as transforms skip unchanged entries.
         let line = timeout(LIMIT, logs.next_line())
             .await
             .unwrap()
             .unwrap()
             .unwrap();
+        // The error is saved after the line is logged.
+        let error = timeout(LIMIT, async {
+            loop {
+                if let Some(error) = db.feed(id).await.unwrap().last_error {
+                    break error;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
         child.kill().await.unwrap();
         assert!(!line.contains("SECRET"), "{line}");
         let fields = &serde_json::from_str::<serde_json::Value>(&line).unwrap()["fields"];
@@ -698,7 +706,6 @@ mod serve {
         assert_eq!((&fields["feed"], &fields["entry"]), (&json!(id), &json!(1)));
         assert_eq!(fields["line"], 3);
         // The owner still finds the reason in the library.
-        let error = db.feed(id).await.unwrap().last_error.unwrap();
         assert!(error.contains("TOKENSECRET"), "{error}");
     }
 
