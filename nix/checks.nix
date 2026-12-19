@@ -46,7 +46,9 @@ let
       network.local_hosts = [ "wiki.example.org" ];
     };
     plugins = {
-      stories = ../examples/stories.lua;
+      topics = ../examples/topics.lua;
+      # A file name that needs quotes.
+      stories = "${pkgs.writeTextDir "my plugin.lua" (builtins.readFile ../examples/stories.lua)}/my plugin.lua";
       mute = builtins.readFile ../examples/mute.lua;
     };
     service.tailscale = true;
@@ -69,6 +71,8 @@ in
 assert evaluates { };
 assert !evaluates { settings.log_level = "loud"; };
 assert !evaluates { plugins."my site" = ../examples/stories.lua; };
+# A file that the build can't see.
+assert !evaluates { plugins.stories = "/Users/alice/my plugin.lua"; };
 {
   package = self.packages.${system}.fft;
 
@@ -83,6 +87,7 @@ assert !evaluates { plugins."my site" = ../examples/stories.lua; };
       if isDarwin then "Library/Application Support/fft" else ".config/fft"
     }"
     diff ${../examples/stories.lua} "$config/plugins/stories.lua"
+    diff ${../examples/topics.lua} "$config/plugins/topics.lua"
     diff ${../examples/mute.lua} "$config/plugins/mute.lua"
     grep -F 'allow = ["partner@example.com"]' "$config/config.toml"
     # Not set above, so left to fft.
@@ -99,6 +104,10 @@ assert !evaluates { plugins."my site" = ../examples/stories.lua; };
   '';
 
   rejects-settings = rejected { settings.prot = 3210; } "unknown field `prot`";
+  rejects-empty-settings = rejected { settings.listners = [ ]; } "unknown field `listners`";
+  rejects-nested-settings = rejected {
+    settings.network.local_host = [ ];
+  } "unknown field `local_host`";
   rejects-listeners = rejected {
     settings.listeners = [
       {

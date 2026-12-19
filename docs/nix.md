@@ -108,6 +108,10 @@ All are in `programs.fft`.
 Home Manager runs fft on the settings and loads the plugins while building. A mistake stops the build, and nothing
 changes. This check is left out when you build for another kind of system.
 
+Write plugin files as paths without quotes, such as `./my-site.lua`, so that Nix copies them. In a flake they must be in
+its directory, and added to Git if it is a repository. A quoted path such as `"/home/alice/my-site.lua"` is refused, as
+the build couldn't read it.
+
 The `fft` command and the service always use the same directories. `--config-dir`, `--data-dir`, `FFT_CONFIG_DIR` and
 `FFT_DATA_DIR` still override them for a single command.
 
@@ -179,13 +183,32 @@ database alone and says `database schema 17 requires a newer fft`, for example. 
 back to the backup from before the upgrade. **The second loses everything since then**, such as new feeds, articles and what
 you read:
 
-1. Stop the service with `systemctl --user stop fft`, or `launchctl bootout gui/$(id -u)/com.github.buntec.fft` on macOS.
-   Stop any other fft too.
+1. Stop the service, and any other fft:
+
+   ```sh
+   systemctl --user stop fft                         # Linux
+
+   agent=gui/$(id -u)/com.github.buntec.fft          # macOS
+   launchctl bootout "$agent"
+   while launchctl print "$agent" >/dev/null 2>&1; do sleep 1; done
+   ```
+
+   The last line waits until fft has finished, as it must not run during the next steps.
 2. In the data directory, which `fft config` shows, move `fft.sqlite3`, `fft.sqlite3-wal` and `fft.sqlite3-shm` to another
    directory. The last two may not exist.
 3. Copy the backup from before the upgrade, usually the one with the highest number in `backups`, to `fft.sqlite3`.
 4. Activate the earlier generation if you haven't yet, and check with `fft list`.
-5. Start the service with `systemctl --user start fft` if it isn't running. On macOS activate the generation again.
+5. Start the service unless the activation did:
+
+   ```sh
+   systemctl --user start fft                        # Linux
+
+   launchctl print "$agent" >/dev/null 2>&1 ||       # macOS
+     launchctl bootstrap gui/$(id -u) "$HOME/Library/LaunchAgents/com.github.buntec.fft.plist"
+   ```
+
+   Activating again may not be enough on macOS, as Home Manager can skip an agent whose file hasn't changed.
+6. Open the reader and check that your feeds are there.
 
 To keep the earlier version, pin the input to its tag or commit. Otherwise the next `nix flake update` upgrades again.
 
