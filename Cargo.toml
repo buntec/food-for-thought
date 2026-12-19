@@ -23,7 +23,8 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.4"
 html5ever = "0.40"
 httpdate = "1"
-hyper-util = { version = "0.1", default-features = false, features = ["client-proxy-system"] }
+hyper = { version = "1", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1", default-features = false, features = ["client-proxy-system", "tokio"] }
 mime = "0.3"
 mime_guess = "2"
 mlua = { version = "0.11", features = ["luau"] }
@@ -41,6 +42,8 @@ tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["fs", "macros", "rt-multi-thread", "signal", "process", "io-util", "net", "sync", "time"] }
 toml = "1"
+tower = { version = "0.5", default-features = false, features = ["util"] }
+tower-http = { version = "0.6", default-features = false, features = ["timeout"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["json"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "ico", "gif", "jpeg", "webp", "bmp"] }
@@ -51,5 +54,4 @@ qrcodegen = "1.8"
 flate2 = "1"
 rqrr = { version = "0.11.0", default-features = false }
 tokio = { version = "1", features = ["test-util"] }
-tower = { version = "0.5", features = ["util"] }
 ts-rs = { version = "12", features = ["no-serde-warnings"] }

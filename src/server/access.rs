@@ -18,11 +18,16 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
-use tokio::{task::spawn_blocking, time::Instant};
+use tokio::{
+    task::spawn_blocking,
+    time::{Instant, timeout},
+};
 
 const FILE: &str = "password.phc";
 const SET_PASSWORD: &str = "password required or invalid, run `fft set-password` first";
 const LIFETIME: Duration = Duration::from_secs(12 * 3600);
+/// For the whole password, as nobody has signed in yet.
+const LOGIN_BODY: Duration = Duration::from_secs(10);
 
 // PHC parsing alone accepts parameters, versions and salts that Argon2 rejects.
 fn parse_hash(encoded: &str) -> Option<PasswordHash<'_>> {
@@ -405,8 +410,13 @@ impl Policy {
         let Some(&ConnectInfo(peer)) = req.extensions().get::<ConnectInfo<SocketAddr>>() else {
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         };
-        let Ok(password) = to_bytes(req.into_body(), 1024).await else {
-            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        let password = match timeout(LOGIN_BODY, to_bytes(req.into_body(), 1024)).await {
+            Ok(Ok(password)) => password,
+            Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+            Err(_) => {
+                let close = [(header::CONNECTION, "close")];
+                return (StatusCode::REQUEST_TIMEOUT, close).into_response();
+            }
         };
         let Some(slot) = self.attempts.reserve(peer.ip().to_canonical()) else {
             return (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, "60")]).into_response();
@@ -669,6 +679,40 @@ mod tests {
         assert_eq!(policy.login(login()).await.status(), 503);
         save_password(dir.path(), "example").unwrap();
         assert_eq!(policy.login(login()).await.status(), 204);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn login_gives_up_on_slow_bodies() {
+        use futures_util::stream;
+
+        let dir = tempfile::tempdir().unwrap();
+        save_password(dir.path(), "example").unwrap();
+        let config: Listener = toml::from_str("bind='127.0.0.1:3000'\nauth='password'").unwrap();
+        let policy = config
+            .policy(([127, 0, 0, 1], 3000).into(), dir.path())
+            .unwrap();
+        let login = |body| {
+            Request::builder()
+                .method("POST")
+                .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 4567))))
+                .body(body)
+                .unwrap()
+        };
+        // One byte at a time is progress, but doesn't extend the limit.
+        for _ in 0..20 {
+            let bytes = stream::unfold((), async |()| {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                Some((Ok::<_, io::Error>("a"), ()))
+            });
+            let started = Instant::now();
+            let response = policy.login(login(Body::from_stream(bytes))).await;
+            assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+            assert_eq!(response.headers()[header::CONNECTION], "close");
+            assert!(started.elapsed() < Duration::from_secs(11));
+        }
+        // They don't count as wrong passwords.
+        let response = policy.login(login(Body::from("example"))).await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
     }
 
     #[tokio::test(start_paused = true)]

@@ -13,7 +13,7 @@ The Rust test suite checks the file byte for byte.
 | Request | Body | Result |
 | --- | --- | --- |
 | GET /health | | Health. `password` says whether this listener uses one. Offer sign-out only then |
-| POST /login | The password as text, up to 1 KiB | 204 and the session cookie, 401 for a wrong password, or 429 after [too many attempts](configuration.md#listeners) |
+| POST /login | The password as text, up to 1 KiB | 204 and the session cookie, 401 for a wrong password, 408 if the password takes over 10 seconds to arrive, or 429 after [too many attempts](configuration.md#listeners) |
 | POST /logout | | 204. Ends the session on the server and removes the cookie |
 
 Without a valid session, all other requests to a `password` listener return 401, including GET /health. POST /logout
@@ -297,7 +297,8 @@ An idle stream carries a named `ping` event every 15 seconds. It does not reach
 `onmessage`. Replace the stream after about 40 seconds without any event, since
 a connection lost to sleep or a network change may never report an error.
 
-The usual listener rules apply. Password streams recheck the session before
+The usual listener rules and [connection limits](configuration.md#connection-limits) apply. The pings keep
+an idle stream open. Password streams recheck the session before
 sending updates and every second while idle. Disable response buffering on
 any reverse proxy.
 

@@ -7,6 +7,7 @@ use tokio::net::TcpListener;
 use crate::storage::Storage;
 mod access;
 mod api;
+mod connections;
 mod events;
 mod tailscale;
 pub(crate) use access::valid_identity;
@@ -43,8 +44,6 @@ pub enum ServerError {
     Address(#[source] io::Error),
     #[error("cannot install shutdown handler: {0}")]
     Signal(#[source] io::Error),
-    #[error("HTTP server failed: {0}")]
-    Serve(#[source] io::Error),
 }
 
 pub async fn serve(
@@ -111,17 +110,10 @@ pub async fn serve(
     let initial = events::Counters::read(&storage).await?;
     let mut servers = JoinSet::new();
     for (address, listener, app) in bound {
-        let mut stopped = stopped.clone();
+        let stopped = stopped.clone();
         servers.spawn(async move {
-            axum::serve(
-                listener,
-                app.into_make_service_with_connect_info::<SocketAddr>(),
-            )
-            .with_graceful_shutdown(async move {
-                let _ = stopped.changed().await;
-            })
-            .await
-            .map_err(ServerError::Serve)
+            connections::serve(listener, app, stopped, connections::LIMITS).await;
+            Ok(())
         });
         tracing::info!(%address, "listening");
     }
