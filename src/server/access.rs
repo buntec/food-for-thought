@@ -80,6 +80,18 @@ pub struct Listener {
     pub auth: Auth,
     origin: Option<String>,
     identity: Option<String>,
+    /// Set for the listener behind `tailscale serve`, never from the config.
+    #[serde(skip)]
+    logins: Option<Vec<String>>,
+}
+
+/// Whether a proxy can send this as one unambiguous header value.
+pub(crate) fn valid_identity(identity: &str) -> bool {
+    !identity.is_empty()
+        && !identity.contains(',')
+        && identity.trim() == identity
+        && identity.is_ascii()
+        && axum::http::HeaderValue::from_str(identity).is_ok()
 }
 
 #[derive(Debug, Deserialize, serde::Serialize, PartialEq)]
@@ -97,6 +109,18 @@ impl Listener {
             auth: Auth::Local,
             origin: None,
             identity: None,
+            logins: None,
+        }
+    }
+
+    /// Any of these Tailscale logins is allowed, and nobody else.
+    pub(super) fn tailscale(bind: SocketAddr, origin: String, logins: Vec<String>) -> Self {
+        Self {
+            bind,
+            auth: Auth::Proxy,
+            origin: Some(origin),
+            identity: None,
+            logins: Some(logins),
         }
     }
 
@@ -117,12 +141,7 @@ impl Listener {
             let (Some(identity), Some(_)) = (&self.identity, &self.origin) else {
                 return Err(self.invalid("proxy listener requires origin and identity"));
             };
-            if identity.is_empty()
-                || identity.contains(',')
-                || identity.trim() != identity
-                || !identity.is_ascii()
-                || axum::http::HeaderValue::from_str(identity).is_err()
-            {
+            if !valid_identity(identity) {
                 return Err(self
                     .invalid("proxy identity must be a single nonempty ASCII HTTP header value"));
             }
@@ -255,6 +274,16 @@ fn single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     let mut values = headers.get_all(name).iter();
     let first = values.next()?.to_str().ok()?;
     values.next().is_none().then_some(first)
+}
+
+/// Whether a proxy passed this on. Its own Host check doesn't help, as clients
+/// choose the Host that `tailscale serve` passes on. It always adds these
+/// headers, with or without an identity.
+fn forwarded(headers: &HeaderMap) -> bool {
+    headers.keys().any(|name| {
+        let name = name.as_str();
+        name == "forwarded" || name.starts_with("x-forwarded-") || name.starts_with("tailscale-")
+    })
 }
 
 fn api_path(path: &str) -> bool {
@@ -415,18 +444,45 @@ impl Policy {
         (StatusCode::FORBIDDEN, reason).into_response()
     }
 
+    /// Why a request through a proxy is not allowed, if it isn't.
+    fn refusal(&self, headers: &HeaderMap, identity: &str) -> Option<&'static str> {
+        // Public internet traffic. It has no identity either, but must never
+        // depend on that alone.
+        if headers.contains_key("tailscale-funnel-request") {
+            return Some("Tailscale Funnel is not allowed. fft is only available on your tailnet.");
+        }
+        let login = single(headers, identity);
+        let Some(logins) = &self.config.logins else {
+            return (login.is_none() || login != self.config.identity.as_deref()).then_some(
+                "Proxy identity missing or denied. Check the trusted proxy configuration.",
+            );
+        };
+        match login {
+            None | Some("") => {
+                Some("No Tailscale user. Tagged devices have none, so they can't open fft.")
+            }
+            Some(login) if logins.iter().any(|allowed| allowed == login) => None,
+            Some(_) => Some(
+                "This Tailscale user isn't allowed. The owner can add logins under [tailscale] in config.toml.",
+            ),
+        }
+    }
+
     async fn dispatch(&self, mut req: Request, next: Next) -> Response {
+        if self.config.auth == Auth::Local && forwarded(req.headers()) {
+            return self.forbidden(
+                "This address is only for this machine. Never point a proxy or `tailscale serve` at it.",
+            );
+        }
         if !self.same_origin(&req) {
             return self
                 .forbidden("Host, Origin or request context denied. Check origin in config.toml.");
         }
         let identity = "tailscale-user-login";
         if self.config.auth == Auth::Proxy
-            && single(req.headers(), identity) != self.config.identity.as_deref()
+            && let Some(reason) = self.refusal(req.headers(), identity)
         {
-            return self.forbidden(
-                "Proxy identity missing or denied. Check the trusted proxy configuration.",
-            );
+            return self.forbidden(reason);
         }
         req.headers_mut().remove(identity);
         let path = req.uri().path();

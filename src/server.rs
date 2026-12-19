@@ -8,7 +8,10 @@ use crate::storage::Storage;
 mod access;
 mod api;
 mod events;
+mod tailscale;
+pub(crate) use access::valid_identity;
 pub use access::{Listener, set_password};
+pub use tailscale::TailscaleOptions;
 use tokio::{sync::watch, task::JoinSet};
 
 #[derive(Debug, Error)]
@@ -48,6 +51,7 @@ pub async fn serve(
     listeners: Vec<Listener>,
     storage: Storage,
     plugins: crate::plugins::Plugins,
+    tailscale: TailscaleOptions,
 ) -> Result<(), ServerError> {
     let http = crate::http::HttpClient::new()?;
     let (stop, stopped) = watch::channel(());
@@ -69,6 +73,27 @@ pub async fn serve(
         config.validate()?;
         config.check_password(&storage.data_dir)?;
     }
+    let access = tailscale::Access::new(tailscale, storage.data_dir.clone());
+    let app = {
+        let (storage, events, scheduler, http) = (
+            storage.clone(),
+            events.clone(),
+            scheduler.clone(),
+            http.clone(),
+        );
+        let access = access.clone();
+        move |policy: std::sync::Arc<access::Policy>, stopped: watch::Receiver<()>| {
+            router()
+                .layer(Extension(storage.clone()))
+                .layer(Extension(events.clone()))
+                .layer(Extension(stopped))
+                .layer(Extension(policy.clone()))
+                .layer(Extension(scheduler.clone()))
+                .layer(Extension(http.clone()))
+                .layer(Extension(access.clone()))
+                .layer(axum::middleware::from_fn_with_state(policy, access::guard))
+        }
+    };
     for config in listeners {
         let listener =
             TcpListener::bind(config.bind)
@@ -79,15 +104,7 @@ pub async fn serve(
                 })?;
         let address = listener.local_addr().map_err(ServerError::Address)?;
         let policy = config.policy(address, &storage.data_dir)?;
-        let app = router()
-            .layer(Extension(storage.clone()))
-            .layer(Extension(events.clone()))
-            .layer(Extension(stopped.clone()))
-            .layer(Extension(policy.clone()))
-            .layer(Extension(scheduler.clone()))
-            .layer(Extension(http.clone()))
-            .layer(axum::middleware::from_fn_with_state(policy, access::guard));
-        bound.push((address, listener, app));
+        bound.push((address, listener, app(policy, stopped.clone())));
     }
     let mut signal = shutdown_signals().map_err(ServerError::Signal)?;
     storage.prepare_reclamation().await?;
@@ -111,6 +128,11 @@ pub async fn serve(
     if servers.is_empty() {
         return Err(ServerError::Invalid("no listeners configured"));
     }
+    let stop_access = stopped.clone();
+    servers.spawn(async move {
+        access.run(app, stop_access).await;
+        Ok(())
+    });
     let cleanup = storage.clone();
     let mut stop_cleanup = stopped.clone();
     servers.spawn(async move {
@@ -167,7 +189,7 @@ pub async fn serve(
 }
 
 #[cfg(unix)]
-fn shutdown_signals() -> io::Result<impl AsyncFnMut()> {
+pub(crate) fn shutdown_signals() -> io::Result<impl AsyncFnMut()> {
     use tokio::signal::unix::{SignalKind, signal};
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
@@ -180,7 +202,7 @@ fn shutdown_signals() -> io::Result<impl AsyncFnMut()> {
 }
 
 #[cfg(not(unix))]
-fn shutdown_signals() -> io::Result<impl AsyncFnMut()> {
+pub(crate) fn shutdown_signals() -> io::Result<impl AsyncFnMut()> {
     Ok(async || {
         if let Err(error) = tokio::signal::ctrl_c().await {
             tracing::error!(%error, "cannot listen for Ctrl-C");

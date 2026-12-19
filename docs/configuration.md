@@ -36,7 +36,8 @@ Links from other sites can open the reader in a top-level tab. Cross-site API re
 embedded frames and background fetches are denied. Set `log_level = "debug"` to see
 the listener address and reason for policy rejections.
 
-* `local` allows passwordless access on loopback. Never forward a proxy to this port.
+* `local` allows passwordless access on loopback. Never forward a proxy to this port. Requests with
+  `Forwarded`, `X-Forwarded-*` or `Tailscale-*` headers are refused, but not every proxy adds them.
 * `password` is required outside loopback. Run `fft set-password` to set or rotate the password
   interactively or pipe one line on stdin. The data directory holds only a salted Argon2id hash
   in `password.phc`. Rotation and restarts end all sessions. Sessions expire after 12 hours.
@@ -44,14 +45,62 @@ the listener address and reason for policy rejections.
   fifteen in total in a rolling minute. Successful checks free their slots. Clients
   behind the same proxy or NAT share a peer limit. Repeated failures can keep that
   peer or listener locked out while other listeners remain available.
-* `proxy` requires a dedicated loopback socket, an origin and an exact `identity` matching
+* `proxy` is for a trusted proxy that you run yourself. [Tailscale access](#tailscale) doesn't need it.
+  It requires a dedicated loopback socket, an origin and an exact `identity` matching
   the trusted proxy's Tailscale-User-Login header. The proxy must strip client-supplied
   identity headers and supply its own. Any local process with access to this port can assert
   that identity, so use this mode only on a trusted host.
 
+`local` and `proxy` listeners refuse requests from Tailscale Funnel.
+
+## Tailscale
+
+With [Tailscale](https://tailscale.com/) on this machine and your phone, you can read from anywhere without a
+password:
+
+```sh
+fft serve --tailscale
+```
+
+This prints the address, such as `https://laptop.tail1234.ts.net`. The first visit can take a few seconds while
+Tailscale gets a certificate. fft runs `tailscale serve` for as long as it runs itself, and keeps listening only on
+localhost. The server works as usual on this machine, even if Tailscale isn't ready yet. It then says what to do and
+tries again by itself.
+
+Only the Tailscale user who owns this machine can open the reader. To let others in, add their logins as
+shown by `tailscale status`, and restart fft:
+
+```toml
+[tailscale]
+allow = ["partner@example.com"]
+```
+
+Everyone you allow shares the same library, including what is read and starred, and can change it.
+Tagged devices have no user, so they can't open the reader. If this machine itself is tagged it has no owner,
+and only the logins in `allow` can. Public traffic from Tailscale Funnel is always refused.
+
+fft leaves your other `tailscale serve` setups alone. It uses port 443, or the first free one from 8443 to 8452, and
+keeps using the same port later so that bookmarks stay valid. When it stops, only its own setup goes away, also
+after a crash.
+
+| Problem | What to do |
+| --- | --- |
+| Tailscale is missing or too old | [Install](https://tailscale.com/download) version 1.52 or later. Set `FFT_TAILSCALE` to the path of the `tailscale` command if fft doesn't find it |
+| Tailscale is stopped or signed out | Use the Tailscale app, or run `tailscale up` |
+| HTTPS isn't enabled for the tailnet | Open the link that fft shows, as an admin of the tailnet. Machine names then appear in public certificate logs |
+| fft isn't allowed to change the setup, on Linux | Run `sudo tailscale set --operator=USER` once, with the user that runs fft |
+| fft shows an address, but a device can't open it | Check that the device is connected to the same tailnet, that the tailnet's access rules let it reach this port, and that this machine doesn't block incoming connections ("shields up") |
+
+Any program on this machine could pretend to be a Tailscale user, as with the passwordless local address. Use it only on
+a machine whose users you trust.
+
+The [API](api.md#tailscale) can also turn this on and off. fft remembers that choice in `tailscale.json` in the data
+directory. `--tailscale` turns it on regardless. If several servers use the same data directory, each has
+its own address, and turning it off applies to the others when they restart.
+
 ## Remote access
 
-Add a [listener](#listeners) with `password` access and set the password with `fft set-password`.
+[Tailscale](#tailscale) is the easiest way. Without it, add a [listener](#listeners) with `password` access and set the password with `fft set-password`.
 
 fft speaks plain HTTP. Use a TLS reverse proxy with an HTTPS origin and restrict the backend
 port to that proxy for remote access. Direct HTTP exposes credentials and session cookies
@@ -59,6 +108,6 @@ to network observers. HTTPS origins enable the Secure cookie flag.
 
 ## Phone
 
-With [remote access](#remote-access) set up, open the reader in your phone's browser. To give it an icon and its own
+With [Tailscale](#tailscale) or other [remote access](#remote-access) set up, open the reader in your phone's browser. To give it an icon and its own
 window, choose Add to Home Screen in Safari's share menu, or Install app in Chrome's menu. Chrome only offers this over
 HTTPS.

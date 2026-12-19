@@ -182,6 +182,36 @@ IDs and fail atomically on missing entries. Missing IDs or removal of an
 unknown tag return 404. Duplicate names on rename return 409. See the
 [plugin interaction rules](ingestion.md#tag-edits).
 
+## Tailscale
+
+GET /tailscale returns TailscaleStatus, which says whether the reader is available
+[on the tailnet](configuration.md#tailscale). PUT TailscaleSwitch to turn it on or off. The choice survives restarts.
+The answer comes right away, with `starting` while Tailscale is set up, so poll GET about once a second until that changes.
+
+| `state` | Meaning |
+| --- | --- |
+| `off` | Turned off |
+| `starting` | Being set up, usually for a second or two |
+| `on` | Available at `url` for the users in `logins` |
+| `problem` | Not available. Show `problem.message` as text, and `problem.link` if it isn't null |
+
+While there is a `problem`, fft tries again by itself with pauses of up to a minute. Keep polling, as it may go away.
+PUT `{"enabled":true}` again to try right now. After `https_disabled`, setup usually continues within seconds of
+enabling HTTPS on the linked page.
+
+| `problem.code` | Cause |
+| --- | --- |
+| `missing`, `outdated` | No usable `tailscale` command |
+| `stopped`, `signed_out`, `needs_approval` | Tailscale isn't connected |
+| `https_disabled` | The tailnet has no HTTPS certificates |
+| `permission` | fft's user may not change the Tailscale setup |
+| `no_owner` | The machine is tagged and the config allows nobody |
+| `no_port` | All ports fft would use are taken |
+| `failed` | Anything else, with Tailscale's own words in the message |
+
+Turning it off from a device on the tailnet works, and ends that device's connection after the answer.
+There are no live updates about this state.
+
 ## Errors
 
 Library errors return ApiError. Choice.error and RefreshResult.error use the

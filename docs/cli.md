@@ -20,7 +20,7 @@ fft remove 1
 ```
 
 `fft --help` lists every command, and `fft <command> --help` its options.
-[Configuration](configuration.md) covers `serve`, `config` and `set-password`.
+[Configuration](configuration.md) covers `serve`, with `--tailscale` for access from other devices, `config` and `set-password`.
 
 ## Add a feed
 
