@@ -4,9 +4,11 @@ Start with these:
 
 ```sh
 fft --version
-fft config       # checks config.toml and shows where everything is
-fft list         # feeds with their last errors
+fft config
+fft list
 ```
+
+`fft config` checks config.toml and shows where everything is. `fft list` shows the feeds with their last errors.
 
 Then look at the log:
 
@@ -48,7 +50,7 @@ Set `log_level = "debug"` in [config.toml](configuration.md#settings) for more, 
 ## A feed has a problem
 
 The reader marks it in the sidebar and says what is wrong. Other feeds aren't affected, and your articles stay. fft tries again by
-itself, less often each time. To try now, choose **Retry** there or run `fft refresh` with the feed's ID:
+itself, less often each time, unless the publisher says that the feed is gone for good. To try now, choose **Retry** there or run `fft refresh` with the feed's ID:
 
 ```sh
 fft list
@@ -57,7 +59,8 @@ fft refresh 3
 
 | Message | What to do |
 | --- | --- |
-| `404` or `feed gone` | The feed moved or ended. Open the site and look for the new one, then use **Change address…** in the feed's menu |
+| `404` | The feed moved or ended. Open the site and look for the new one, then use **Change address…** in the feed's menu. fft keeps trying |
+| `feed gone` | The publisher ended it (status 410), so fft **stopped trying**. Look for a new address as above. If the feed is back, refresh it yourself, with **Retry** or its ID. After a success, fft checks it regularly again |
 | `401` or `403` | The site refuses fft. Some sites block all programs. fft doesn't support sites that need a login |
 | `rate limited` | Wait. fft keeps to the time that the site asks for |
 | `response is not a valid feed` | The address leads to a page. Add the site's address, so that fft can look for the feed |

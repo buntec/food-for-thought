@@ -2,111 +2,240 @@
 
 ## What to back up
 
-`fft config` shows two directories. On macOS they are the same.
+`fft config` shows two places. On macOS both are in the same directory.
 
 | Directory | Contents |
 | --- | --- |
 | Config | `config.toml` and your `plugins` |
 | Data | `fft.sqlite3` with feeds, articles, tags and what you read, the password hash, the Tailscale switch, and [automatic backups](#automatic-backups) |
 
-Keep backups private, as feed addresses and plugin options can contain passwords or tokens. The commands below create files that only you can read.
+Keep backups private, as feed addresses and plugin options can contain passwords or tokens. The commands below create files that only
+you can read.
 
 To keep only the list of feeds, in a format that other readers understand too, use
 [`fft export > subscriptions.opml`](cli.md#export-opml).
 
-## Back up
+The commands work in the usual shells of macOS and Linux. Each block in parentheses stops at the first problem and says nothing about
+success then, so continue only if you see its last message. [Docker](#docker) has its own commands.
 
-Stop fft first, so that nothing changes meanwhile. If you run `fft serve` in a terminal, press Ctrl-C there instead of using the
-`service` commands.
+## Tell the shell where your library is
 
-On **Linux**:
+Do this first in each terminal that you use for the steps below. On **Linux**:
 
 ```sh
-fft service remove
-mkdir -p ~/.config/fft
-(umask 077 && tar -czf ~/fft-backup.tar.gz -C ~ .config/fft .local/share/fft)
-fft service install
+config="${XDG_CONFIG_HOME:-$HOME/.config}/fft"
+data="${XDG_DATA_HOME:-$HOME/.local/share}/fft"
 ```
 
 On **macOS**:
 
 ```sh
-fft service remove
-(umask 077 && tar -czf ~/fft-backup.tar.gz -C ~/Library/"Application Support" fft)
-fft service install
+config="$HOME/Library/Application Support/fft"
+data="$config"
 ```
 
-`fft service remove` deletes no data. Use the same options for `fft service install` as before, such as `--tailscale`. If `fft config` shows
-other directories, change the paths. With Home Manager, [stop the service](nix.md#go-back) with the system's own commands instead.
+Compare them with `fft config`, and change them if you use other directories.
+
+## Back up
+
+1. [Stop fft](deployment.md#stop-and-start), so that nothing changes meanwhile.
+2. Copy both directories to a new one in your home directory:
+
+   ```sh
+   (
+     set -eu
+     umask 077
+     if pgrep -u "$(id -u)" -x fft; then echo "fft still runs. Stop it first."; exit 1; fi
+     test -s "$data/fft.sqlite3"
+     backup="$HOME/fft-backup-$(date +%Y%m%d-%H%M%S)"
+     mkdir "$backup"
+     cp -RL "$data" "$backup/data"
+     if [ "$config" != "$data" ] && [ -d "$config" ]; then cp -RL "$config" "$backup/config"; fi
+     test -s "$backup/data/fft.sqlite3"
+     echo "Backed up to $backup"
+   )
+   ```
+
+3. [Start fft again](deployment.md#stop-and-start), and copy the backup to another disk or machine.
+
+This copies the files themselves where you use links, such as a data directory on another disk or files from Home Manager.
 
 ### While fft runs
 
 Don't copy `fft.sqlite3` while fft runs, as recent changes are in other files. The [`sqlite3`](https://sqlite.org/cli.html)
-command makes a correct copy, for example in a daily job:
+command makes a correct copy, for example in a daily job. This replaces the previous copy only if the new one is complete:
 
 ```sh
-(umask 077 && sqlite3 ~/.local/share/fft/fft.sqlite3 ".backup '$HOME/fft-daily.sqlite3'")
+(
+  set -eu
+  umask 077
+  copy="$HOME/fft-daily.sqlite3"
+  test -s "$data/fft.sqlite3"
+  rm -f "$copy.new"
+  sqlite3 "$data/fft.sqlite3" ".backup '$copy.new'"
+  test "$(sqlite3 "$copy.new" 'PRAGMA quick_check')" = ok
+  mv "$copy.new" "$copy"
+  echo "Copied to $copy"
+)
 ```
 
-On macOS the database is `~/Library/Application Support/fft/fft.sqlite3`. This copy has the whole library, but not the
-password, settings and plugins.
+It has the whole library, but not the password, settings and plugins.
 
 ## Restore
 
-Use the same version of fft as for the backup, or a later one, which upgrades the library when it starts. **This replaces your current
-library**, so these commands keep it under another name.
+Use the same version of fft as for the backup, or a later one, which upgrades the library when it starts. With Home Manager,
+which writes the settings and plugins itself, [restore only the database](#only-the-database).
 
-On **Linux**:
+1. [Stop fft](deployment.md#stop-and-start).
+2. Say which backup to use, with your own name here:
 
-```sh
-fft service remove
-mv ~/.config/fft ~/.config/fft.old
-mv ~/.local/share/fft ~/.local/share/fft.old
-tar -xzf ~/fft-backup.tar.gz -C ~
-fft list
-fft service install
-```
+   ```sh
+   backup="$HOME/fft-backup-20261219-180000"
+   ```
 
-On **macOS**:
+3. Put a copy of it in place. The current directories get another name, so nothing is lost:
 
-```sh
-fft service remove
-mv ~/Library/"Application Support"/fft ~/Library/"Application Support"/fft.old
-tar -xzf ~/fft-backup.tar.gz -C ~/Library/"Application Support"
-fft list
-fft service install
-```
+   ```sh
+   (
+     set -eu
+     umask 077
+     if pgrep -u "$(id -u)" -x fft; then echo "fft still runs. Stop it first."; exit 1; fi
+     test -s "$backup/data/fft.sqlite3"
+     stamp=$(date +%Y%m%d-%H%M%S)
+     mkdir -p "$(dirname "$data")" "$(dirname "$config")"
+     cp -R "$backup/data" "$data.new-$stamp"
+     if [ -d "$backup/config" ]; then cp -R "$backup/config" "$config.new-$stamp"; fi
+     if [ -e "$data" ]; then mv "$data" "$data.old-$stamp"; fi
+     mv "$data.new-$stamp" "$data"
+     if [ -d "$backup/config" ]; then
+       if [ -e "$config" ]; then mv "$config" "$config.old-$stamp"; fi
+       mv "$config.new-$stamp" "$config"
+     fi
+     test -s "$data/fft.sqlite3"
+     echo "Restored. The previous files are in directories ending in .old-$stamp"
+   )
+   ```
 
-On a new computer there is nothing to move away yet, so leave out the first steps. Once `fft list` and the reader show your feeds, delete the `.old`
-directories.
+4. Only after this message, run `fft list` and check that your feeds are there.
+5. [Start fft again](deployment.md#stop-and-start). Once the reader looks right, you can delete the directories ending in `.old-` and the time.
+
+To undo it, stop fft and give the `.old-` directories their earlier names back. If the data directory was a link, the restored one is a
+real directory in its place, and the library that the link led to is unchanged. A backup from a Mac has `config.toml` and `plugins` in
+`data`. On Linux, move them to the config directory.
 
 ### Only the database
 
-To restore a single database, such as `fft-daily.sqlite3` or an [automatic backup](#automatic-backups), stop fft and move three files
-out of the data directory: `fft.sqlite3`, `fft.sqlite3-wal` and `fft.sqlite3-shm`. The last two may not exist. Never combine them with another database. Then
-copy the backup there as `fft.sqlite3`, check it with `fft list`, and start fft again.
+This restores a single database, such as `fft-daily.sqlite3` or an [automatic backup](#automatic-backups). [Stop fft](deployment.md#stop-and-start)
+and say which file to use, with your own name here:
+
+```sh
+database="$HOME/fft-daily.sqlite3"
+```
+
+Then put a copy of it in place. The current files move to a new directory beside it, as their `-wal` and `-shm` files must never be
+combined with another database:
+
+```sh
+(
+  set -eu
+  umask 077
+  if pgrep -u "$(id -u)" -x fft; then echo "fft still runs. Stop it first."; exit 1; fi
+  test -s "$database"
+  mkdir -p "$data"
+  old="$data/old-$(date +%Y%m%d-%H%M%S)"
+  mkdir "$old"
+  cp "$database" "$old.new"
+  for file in fft.sqlite3 fft.sqlite3-wal fft.sqlite3-shm; do
+    if [ -e "$data/$file" ]; then mv "$data/$file" "$old/"; fi
+  done
+  mv "$old.new" "$data/fft.sqlite3"
+  echo "Restored. The previous files are in $old"
+)
+```
+
+Only after this message, check with `fft list` and [start fft again](deployment.md#stop-and-start).
 
 ## Docker
 
-Run these in the directory with `compose.yaml`. They stop fft, copy both volumes through a small helper image and start it again:
+Run these in the directory with `compose.yaml`. If you use [Tailscale Serve](deployment.md#docker-over-tailscale), stop it first with Ctrl-C, and start
+it again at the end. Both use the small `busybox` image to reach the volumes.
+
+Back up:
 
 ```sh
-docker compose stop
-(umask 077 && docker run --rm --volumes-from "$(docker compose ps -aq fft)" busybox \
-  tar -czf - /data /config > fft-backup.tar.gz)
+(
+  set -eu
+  umask 077
+  archive="fft-backup-$(date +%Y%m%d-%H%M%S).tar.gz"
+  docker compose stop
+  container=$(docker compose ps -aq fft)
+  test -n "$container"
+  docker run --rm --volumes-from "$container" busybox tar -czf - /data /config > "$archive.part"
+  gzip -t "$archive.part"
+  tar -tzf "$archive.part" | grep -x data/fft.sqlite3
+  mv "$archive.part" "$archive"
+  echo "Backed up to $archive"
+)
 docker compose up -d --wait
 ```
 
-To restore, which **deletes the current library**:
+A file that ends in `.part` is from a failed backup. Delete it.
+
+To restore, load the same or a later version of the image. On a new machine, run `docker compose create` first, so that the
+volumes exist. Say which archive to use, with your own name here:
 
 ```sh
-docker compose stop
-docker run --rm -i --volumes-from "$(docker compose ps -aq fft)" busybox \
-  sh -c 'rm -rf /data/* /config/* && tar -xzf -' < fft-backup.tar.gz
-docker compose up -d --wait
+archive=fft-backup-20261219-180000.tar.gz
 ```
 
-On a new machine, [load the image](deployment.md#docker-compose) and run `docker compose create` first, so that the volumes exist.
+Then unpack it inside the volume and swap the files once it is complete. The current ones move to `/data/old-…` and `/config/old-…`:
+
+```sh
+(
+  set -eu
+  gzip -t "$archive"
+  docker compose stop
+  container=$(docker compose ps -aq fft)
+  test -n "$container"
+  docker run --rm -i --volumes-from "$container" busybox sh -euc '
+    stamp=$(date +%Y%m%d-%H%M%S)
+    new=/data/new-$stamp
+    mkdir "$new"
+    trap "rm -rf $new" EXIT
+    tar -xzf - -C "$new"
+    test -s "$new/data/fft.sqlite3"
+    test -s "$new/config/config.toml"
+    for dir in data config; do
+      mkdir "/$dir/old-$stamp"
+      for file in "/$dir"/*; do
+        case "${file##*/}" in old-*|new-*) continue ;; esac
+        mv "$file" "/$dir/old-$stamp/"
+      done
+      for file in "$new/$dir"/*; do
+        case "${file##*/}" in old-*|new-*) continue ;; esac
+        mv "$file" "/$dir/"
+      done
+    done
+    test -s /data/fft.sqlite3
+    test -s /config/config.toml
+    echo "Restored. The previous files are in /data/old-$stamp and /config/old-$stamp"
+  ' < "$archive"
+)
+```
+
+Only after this message, start fft and check that your feeds are there:
+
+```sh
+docker compose up -d --wait
+docker compose exec fft /opt/fft/fft list
+```
+
+If the message doesn't appear, fft may be stopped. If the archive couldn't be read, nothing has changed, and `docker compose up -d --wait` starts
+fft as before. Once the reader looks right, delete the previous files. This deletes those of all earlier restores:
+
+```sh
+docker run --rm --volumes-from "$(docker compose ps -aq fft)" busybox sh -c 'rm -r /data/old-* /config/old-*'
+```
 
 ## Automatic backups
 

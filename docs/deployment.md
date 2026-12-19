@@ -42,6 +42,20 @@ password and library. Running `fft service install` again with the same options
 restarts the service, for example after config changes or an
 [upgrade](upgrading.md), and updates any versioned paths.
 
+### Stop and start
+
+A backup or upgrade needs fft stopped. How depends on how you run it:
+
+| You run fft | Stop | Start again |
+| --- | --- | --- |
+| In a terminal | Ctrl-C there | `fft serve`, with the same options as before |
+| With `fft service install` | `fft service remove` | `fft service install`, with the same options as before |
+| With Home Manager | [The system's own commands](nix.md#go-back), as `fft service` doesn't touch that service | The same |
+| In Docker | Tailscale Serve first if you use it, then `docker compose stop` | `docker compose up -d --wait`, then Serve |
+
+`fft service install` without the earlier options goes back to the usual directories and doesn't turn on `--tailscale`. The
+service's definition, shown above, has the options in use. Look at it **before** `fft service remove`, which deletes it.
+
 ## Docker Compose
 
 Download the Docker archive matching the Docker host's CPU and SHA256SUMS from

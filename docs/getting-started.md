@@ -33,8 +33,9 @@ On the command line, this does the same, also while the reader runs:
 
 ```sh
 fft import subscriptions.opml
-fft refresh                       # optional, fetches all of them right away
 ```
+
+`fft refresh` then fetches all of them right away.
 
 The import lists feeds it couldn't read. Feeds that you already follow stay as they are, so importing a file twice is harmless.
 Read and starred articles aren't part of OPML.
@@ -62,7 +63,9 @@ If a site has no feed, [follow the page itself](plugins.md) with CSS selectors o
 
 ## Read on your phone
 
-The easiest way is [Tailscale](https://tailscale.com/), a free private network between your devices. Install it on this
+With **Docker**, follow [its own steps for Tailscale](deployment.md#docker-over-tailscale). The button in the reader doesn't work there.
+
+Otherwise the easiest way is [Tailscale](https://tailscale.com/), a free private network between your devices. Install it on this
 computer and your phone, and sign in to the same account on both. Then choose the phone button next to **Settings**,
 **Turn on Tailscale access**, and scan the code with your phone.
 

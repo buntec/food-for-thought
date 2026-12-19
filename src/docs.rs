@@ -202,7 +202,7 @@ fn commands_in_the_docs_exist() {
         }
     }
     // Notice if the functions above stop finding them.
-    assert!(count > 150, "only {count}");
+    assert!(count > 130, "only {count}");
 }
 
 #[test]
@@ -254,6 +254,42 @@ fn the_command_line_guide_is_complete() {
         missing.is_empty(),
         "docs/cli.md doesn't mention {missing:?}"
     );
+}
+
+/// The options that some visible command has.
+fn options(command: &clap::Command) -> BTreeSet<String> {
+    let visible = command.get_arguments().filter(|a| !a.is_hide_set());
+    let mut all: BTreeSet<_> = visible
+        .filter_map(|a| Some(a.get_long()?.to_owned()))
+        .collect();
+    for inner in command.get_subcommands().filter(|c| !c.is_hide_set()) {
+        all.extend(options(inner));
+    }
+    all
+}
+
+/// Options that prose names on their own, without the command.
+fn unknown_options(prose: &str) -> Vec<String> {
+    // clap adds the first two only when it parses. The others belong to tailscale and docker.
+    const OTHERS: [&str; 4] = ["help", "version", "bg", "init"];
+    let known = options(&super::Cli::command());
+    inline_code(prose)
+        .filter(|code| code.starts_with("--"))
+        .flat_map(|code| commands(&code).concat())
+        .filter_map(|word| Some(word.strip_prefix("--")?.split('=').next()?.to_owned()))
+        .filter(|option| !option.is_empty())
+        .filter(|option| !known.contains(option) && !OTHERS.contains(&option.as_str()))
+        .collect()
+}
+
+#[test]
+fn options_on_their_own_exist() {
+    for (file, page) in pages() {
+        let unknown = unknown_options(&split(&page).1);
+        assert!(unknown.is_empty(), "{unknown:?} in {}", file.display());
+    }
+    let prose = "Use `--json` or `--bogus`, and `--item 'a --b' --wrong=1`, not `fft list`.";
+    assert_eq!(unknown_options(prose), ["bogus", "wrong"]);
 }
 
 fn parse(config: &str) -> Result<Config, String> {
@@ -309,6 +345,19 @@ fn settings_match_the_code() {
     assert_eq!(documented, settings, "the table in docs/configuration.md");
 }
 
+/// The complete names of fft's variables in a text.
+fn variables(text: &str) -> BTreeSet<&str> {
+    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|name| name.starts_with("FFT_"))
+        .collect()
+}
+
+#[test]
+fn variables_are_compared_as_a_whole() {
+    let found = variables("`FFT_DATA`, $FFT_DATA_DIR and FFT_PORT2=x");
+    assert_eq!(found, ["FFT_DATA", "FFT_DATA_DIR", "FFT_PORT2"].into());
+}
+
 #[test]
 fn environment_variables_exist() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -322,14 +371,12 @@ fn environment_variables_exist() {
     ]
     .map(read);
     for (file, page) in pages() {
-        for name in page.split(|c: char| !c.is_ascii_uppercase() && c != '_') {
-            if name.starts_with("FFT_") {
-                assert!(
-                    code.iter().any(|code| code.contains(name)),
-                    "{name} in {}",
-                    file.display()
-                );
-            }
+        for name in variables(&page) {
+            assert!(
+                code.iter().any(|code| variables(code).contains(name)),
+                "{name} in {}",
+                file.display()
+            );
         }
     }
 }

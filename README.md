@@ -39,15 +39,11 @@ Or use [Nix](docs/nix.md). Releases will add [downloads, Homebrew and Docker](do
 fft serve
 ```
 
-Add a site there, or import your feeds from another reader. The same works in a terminal:
+Choose **Add feed** for a site you like, or **Import feeds** with an OPML file from another reader. No feeds at hand? Try the
+[sample feeds](examples/README.md#sample-feeds).
 
-```sh
-fft add https://example.org/      # follow a site or feed
-fft import subscriptions.opml     # bring your feeds from another reader
-fft service install               # run in the background, from login
-```
-
-[First steps](docs/getting-started.md) continues from here.
+To keep fft running in the background from login, stop `fft serve` with Ctrl-C first, then run `fft service install`.
+[First steps](docs/getting-started.md) continues from here, also for the command line.
 
 ## Documentation
 

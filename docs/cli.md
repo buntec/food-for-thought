@@ -18,11 +18,11 @@
 | `fft config` | Check the [configuration](configuration.md) and show where it is |
 | `fft set-password` | Set the password for [remote access](remote-access.md#password) |
 
-These options work with every command:
+Every command accepts these options:
 
 | Option | What it does |
 | --- | --- |
-| `--json` | Print [JSON](#output-and-exit-codes), and never ask anything |
+| `--json` | Print [JSON](#output-and-exit-codes), except for some commands |
 | `--config-dir`, `--data-dir` | Use [other directories](configuration.md#config-file-and-directories) |
 | `--help` | Explain a command and its options. `fft --version` prints the version |
 
@@ -309,7 +309,14 @@ update and fetch time as fallbacks. Text output shows UTC dates, feed names
 
 ## Output and exit codes
 
-With `--json`, commands skip prompts. Results go to stdout and errors to stderr.
+With `--json`, commands for feeds, articles and plugins and `fft config` print JSON and don't ask anything. Results go to stdout and errors to stderr,
+as an object with `error`. These commands differ:
+
+- `fft export` still prints OPML.
+- `fft service` prints text, and `fft serve` prints its log as JSON lines on stderr anyway.
+- `fft set-password` prints nothing, and still asks for the password in a terminal. In scripts, pipe it in as one line, for example
+  `fft set-password < password.txt`.
+
 `list`, `entries` and `refresh` return arrays. Feeds have a nullable `folder_id` and `folder`, the folder's name. `add` returns an object with `id`,
 `created`, `url` and the nullable `title`. `remove` returns the deleted ID in `removed`.
 
