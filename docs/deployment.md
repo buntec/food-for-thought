@@ -81,7 +81,8 @@ After editing, copy it back with `docker compose cp config.toml fft:/config/conf
 and run `docker compose restart fft`. Make sure files are readable by 65532.
 Install trusted plugins the same way under `/config/plugins/`.
 Keep the first listener on the wildcard address with password auth. The health
-check asks it for /api/health and expects the unauthenticated 401 response.
+check validates the stored password hash, then asks for `/api/health` and
+expects the unauthenticated 401 response.
 
 For an upgrade, stop with `docker compose down`, back up both volumes, verify
 and load the new image, change FFT_VERSION and run `docker compose up -d --wait`

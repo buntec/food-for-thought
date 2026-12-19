@@ -105,7 +105,7 @@ pub enum Auth {
 impl Listener {
     /// Probe the password boundary without credentials, proxies or external DNS.
     pub fn container_health(&self) -> io::Result<()> {
-        use std::io::{BufRead, BufReader};
+        use std::io::Read;
         let host = self
             .origin
             .as_deref()
@@ -127,9 +127,10 @@ impl Listener {
             stream,
             "GET /api/health HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
         )?;
-        let mut status = String::new();
-        BufReader::new(stream).read_line(&mut status)?;
-        if !status.starts_with("HTTP/1.1 401 ") {
+        const EXPECTED: &[u8] = b"HTTP/1.1 401 ";
+        let mut status = [0; EXPECTED.len()];
+        stream.read_exact(&mut status)?;
+        if status != EXPECTED {
             return Err(io::Error::other("expected password challenge"));
         }
         Ok(())

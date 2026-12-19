@@ -130,6 +130,8 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 .listeners
                 .first()
                 .ok_or_else(|| CliError::Message("missing container listener".into()))?;
+            // A 401 without a cookie doesn't exercise the password file.
+            listener.check_password(&paths.data_dir)?;
             listener
                 .container_health()
                 .map_err(|e| CliError::Message(e.to_string()))?;

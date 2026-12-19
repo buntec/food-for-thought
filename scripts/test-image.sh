@@ -30,12 +30,17 @@ stop() {
     test "$(docker inspect -f '{{.State.ExitCode}}' "$name")" = 0
     docker rm "$name"
 }
+helper() { docker run --rm -i --user 65532:65532 "${volumes[@]}" busybox:1.37 sh -ec "$1"; }
 start
+# A running listener still returns 401 if sign-in breaks after startup.
+helper 'mv /data/password.phc /data/password.saved'
+if docker exec "$name" /opt/fft/fft container-health; then exit 1; fi
+helper 'mv /data/password.saved /data/password.phc'
+docker exec "$name" /opt/fft/fft container-health
 curl -fsS -H 'Host: localhost:3000' "http://127.0.0.1:$port/" >/dev/null
 stop
 # Substitute a previous installation, keeping the same password and both volumes.
 python3 scripts/upgrade.py "$work/fft.sqlite3"
-helper() { docker run --rm -i --user 65532:65532 "${volumes[@]}" busybox:1.37 sh -ec "$1"; }
 helper 'rm -f /data/fft.sqlite3-wal /data/fft.sqlite3-shm
     cat > /data/fft.sqlite3
     echo "-- retained" > /config/plugins/test.lua
