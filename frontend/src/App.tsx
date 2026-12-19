@@ -11,6 +11,7 @@ import { Spinner } from '@astryxdesign/core/Spinner'
 import { Badge } from '@astryxdesign/core/Badge'
 import { Button } from '@astryxdesign/core/Button'
 import { Banner } from '@astryxdesign/core/Banner'
+import { DropdownMenu } from '@astryxdesign/core/DropdownMenu'
 import { EmptyState } from '@astryxdesign/core/EmptyState'
 import { Icon } from '@astryxdesign/core/Icon'
 import { List, ListItem } from '@astryxdesign/core/List'
@@ -22,6 +23,7 @@ import { Article, date, originalUrl } from './Article'
 import { Refresh, StarFilled } from './icons'
 import { useLive } from './live'
 import { FeedMenu, ManageDialogs, RefreshStatus, Trouble, Welcome, type Managing } from './ManageFeeds'
+import { FolderMenu } from './ManageLibrary'
 import { name, trouble, useRefresh } from './management'
 import { closeArticle, go, isList, parse, replace, subscribe } from './navigation'
 import { api, queueKey, RequestError, useArrivals, useEntries, useReading } from './reading'
@@ -212,7 +214,7 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
   const gap = entries.findIndex(entry => entry.id < loadedTo)
   const title = constraints.feed_id ? names.get(scopeId) : constraints.folder_id
     ? folders.data?.find(folder => folder.id === scopeId)?.name : 'All feeds'
-  function nav(key: string, label: string, count: number, children?: React.ReactNode, feed?: Feed) {
+  function nav(key: string, label: string, count: number, children?: React.ReactNode, feed?: Feed, folder?: Folder) {
     return <SideNavItem key={key} label={label} href={'#' + key + '/' + filter}
       isSelected={!problems && scope === key}
       endContent={<HStack gap={1} vAlign="center">
@@ -221,7 +223,8 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
         <Badge label={<>{count}<VisuallyHidden> unread</VisuallyHidden></>} />
       </HStack>}
       actions={feed && <FeedMenu feed={feed} manage={setManaging} refresh={refresh.one}
-        isBusy={refresh.isPending} isRefreshing={refresh.has(feed)} />}>{children}</SideNavItem>
+        isBusy={refresh.isPending} isRefreshing={refresh.has(feed)} />
+        || folder && <FolderMenu folder={folder} manage={setManaging} />}>{children}</SideNavItem>
   }
   const lists = ['library', ...(folders.data ?? []).flatMap(folder => ['folder-' + folder.id,
     ...feeds.filter(feed => feed.folder_id === folder.id).map(feed => 'feed-' + feed.id)]),
@@ -437,6 +440,8 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
       .filter(link => isList(link.hash))
     if (!links.length) {
       // The drawer's content loads when it first opens. Until then all folders are expanded.
+      // Without the folders, their feeds would be skipped.
+      if (!subscriptions.data || !folders.data) return
       const at = lists.indexOf(scope)
       const next = lists[problems ? 0 : at + direction]
       if (next) leave('#' + next + '/' + filter)
@@ -545,6 +550,12 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
           <Button size="sm" variant="primary" label="Add feed" onClick={() => setManaging({ action: 'add' })} />
           <Button size="sm" variant="secondary" label="Refresh all" ref={refreshAll} isDisabled={!subscriptions.data || refresh.isPending}
             onClick={() => refresh.all(feeds)} />
+          <DropdownMenu alignment="end" hasChevron={false}
+            button={{ label: 'More actions', isIconOnly: true, variant: 'secondary', size: 'sm', icon: <Icon icon="moreHorizontal" /> }}
+            items={[
+              { label: 'New folder…', onClick: () => setManaging({ action: 'folder' }) },
+              { label: 'Import and export…', onClick: () => setManaging({ action: 'transfer' }) },
+            ]} />
         </HStack>
         <RefreshStatus refresh={refresh} onShow={isElsewhere ? showUpdated : undefined} onDismiss={dismissRefresh} />
       </VStack>}
@@ -565,7 +576,7 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
         ? <>
           {folders.data.map(folder => {
             const group = feeds.filter(feed => feed.folder_id === folder.id)
-            return nav('folder-' + folder.id, folder.name, total(group), group.map(feedItem))
+            return nav('folder-' + folder.id, folder.name, total(group), group.map(feedItem), undefined, folder)
           })}
           {feeds.filter(feed => feed.folder_id === null).map(feedItem)}
         </>
@@ -575,10 +586,11 @@ export function App({ mode, cycle, onExpired }: { mode: string, cycle: () => voi
     </SideNav>}>
     <ManageDialogs managing={managing} manage={setManaging} feeds={feeds} refresh={refresh} folders={folders.data ?? []} onClose={() => setManaging(null)} onAdded={inform}
       onFixed={() => { if (!refresh.isPending && !refresh.updated.length) refresh.dismiss() }}
-      onRemoved={feed => { if (constraints.feed_id === feed.id) go('#library/unread') }} />
+      onRemoved={feed => { if (constraints.feed_id === feed.id) go('#library/unread') }}
+      onFolderDeleted={folder => { if (constraints.folder_id === folder.id) go('#library/unread') }} />
     {isEmpty ? <Layout ref={plainPage} height="fill" header={isNarrow && <LayoutHeader padding={isAlone ? 2 : 4}>{navToggle}</LayoutHeader>}
       content={<LayoutContent padding={0} isScrollable>
-        <Welcome folders={folders.data ?? []} onAdded={inform} />
+        <Welcome folders={folders.data ?? []} manage={setManaging} onAdded={inform} />
       </LayoutContent>} />
       : problems ? <Layout ref={plainPage} height="fill"
         header={<LayoutHeader padding={isAlone ? 2 : 4} hasDivider>

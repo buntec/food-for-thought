@@ -52,6 +52,7 @@ export function advice(error: ApiError): Advice {
   if (error.problem) return problems[error.problem]
   switch (error.code) {
     case 'invalid_url': return { title: 'That isn’t a web address', help: 'Enter one like example.org or https://example.org/feed.' }
+    case 'invalid_opml': return { title: 'fft can’t read this file', help: `Export it again as OPML from your other reader. Details: ${error.message}.` }
     case 'not_feed': return { title: 'No feed found', help: problems.not_feed.help }
     case 'conflict': return { title: 'You already follow this feed', help: 'Remove this subscription if you no longer need both.' }
     case 'not_found': return { title: 'This no longer exists', help: 'It may have been removed elsewhere. Reload the page.' }

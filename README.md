@@ -14,7 +14,7 @@ A modern and extensible self-hosted feed reader.
 - RSS, Atom and JSON Feed, found from a site's address
 - [CSS selectors or Luau plugins](docs/plugins.md) for sites without feeds
 - [Luau transforms](docs/plugin-api.md#transform) to edit, tag or drop entries from any feed
-- OPML import from other readers, with folders
+- Folders, with OPML import and export
 - Scheduled refreshes that back off when a site has problems
 - An HTTP API, and password sign-in for remote access
 

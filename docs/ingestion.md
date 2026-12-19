@@ -156,13 +156,23 @@ Use `FeedConfig::builtin(url)` for source `feed` and JSON null. The CLI and API 
 
 ## OPML import (task 197)
 
-E32 can call `Storage::import_opml(&[u8])` and serialize the returned `feeds::opml::Report`. Decoding honors a byte order mark first, then an XML encoding declaration, defaulting to UTF-8. The `added` and `skipped` arrays contain normalized URLs. Each `invalid` item includes a one-based `outline` in body order (including folders), `line`, nullable `title` and `reason`. Invalid feeds are recoverable. Structural errors abort before writes.
+Call `Storage::import_opml(&[u8])` and serialize the returned `feeds::opml::Report`. Decoding honors a byte order mark first, then an XML encoding declaration, defaulting to UTF-8. The `added` and `skipped` arrays contain normalized URLs. Each `invalid` item includes a one-based `outline` in body order (including folders, null for a feed in the head), `line`, nullable `title` and `reason`. Invalid feeds are recoverable. Structural errors abort before writes.
 
 Import checks duplicates, creates folders and assigns deadlines in one immediate transaction. Only new subscriptions take slots, starting at the current Unix second and advancing one second per feed. E28's scheduler consumes those deadlines normally. Import never fetches or follows redirects.
 
 Element and attribute names are case-insensitive. The first repeated attribute wins. Bare ampersands and unknown entities stay literal. Use absolute HTTP(S) xmlUrl without credentials, strip fragments and use `FeedConfig::builtin`. Legacy feed:// means HTTP. A feed: prefix before HTTP or HTTPS preserves the transport.
 
-Use title then text for names. An outline with children and a missing or blank URL is a folder even when typed as a feed. A typed feed leaf without a URL is invalid. Ignore blank folder names, join nested names with ` / ` and create folders only for inserted subscriptions. E32 should export the stored name literally because a name can contain the separator. The first valid occurrence owns the single folder slot, including when unfiled. Existing subscriptions stay untouched. A normal refresh may replace imported titles.
+Use title then text for names. An outline with children and a missing or blank URL is a folder even when typed as a feed. A typed feed leaf without a URL is invalid. Ignore blank folder names, join nested names with ` / ` and create folders only for inserted subscriptions. The first valid occurrence owns the single folder slot, including when unfiled. Existing subscriptions stay untouched. A normal refresh may replace imported titles.
+
+## OPML export (task 214)
+
+`Storage::export_opml` writes what `import_opml` restores. Feeds with source `feed` are ordinary `type="rss"` outlines inside their folder's outline. Folder names are written literally because they can contain the separator.
+
+All other sources go into the head as `<fft:feed source url config folder text title/>`, in the namespace `https://github.com/buntec/food-for-thought`. They have no feed URL, and readers handle an outline without `xmlUrl` differently: some show an empty folder, and some try the page as a feed. Readers ignore unknown elements in the head. `url` is the page, `config` the stored JSON and `folder` the folder's name. A folder with only such feeds has no outline.
+
+Two attributes in the same namespace mark what OPML can't express. `fft:folder="true"` is on empty folders, as import otherwise skips outlines without children. `fft:renamed="true"` says that the name is the user's, so import stores it as `custom_title` and refreshes keep it.
+
+Import matches the literal `fft:` prefix. It normalizes CSS selectors and plugin options as `fft add` does, because duplicates are found by the serialized config. It doesn't check that a plugin is installed. Until it is, the feed shows the plugin's error. A new source needs a branch in `scraped_config`. Characters that XML 1.0 forbids become U+FFFD in names and JSON escapes in `config`.
 
 ## Entry transforms (task 210)
 

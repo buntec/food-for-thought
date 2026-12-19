@@ -1,7 +1,7 @@
 # Reader API
 
 All routes below are relative to `/api`. The [listener rules](architecture.md#access) apply.
-Use JSON for requests with bodies. Timestamps are Unix seconds. Render metadata as text
+Use JSON for requests with bodies, except for POST /opml. Timestamps are Unix seconds. Render metadata as text
 and validate link schemes before navigation.
 
 The wire types live in [api.generated.ts](../frontend/src/api.generated.ts).
@@ -15,8 +15,11 @@ The Rust test suite checks the file byte for byte.
 | GET /feeds | | Feed[] including unread counts and refresh status |
 | GET /folders | | Folder[] including unread counts and empty folders |
 | POST /folders | FolderName | FolderId, reusing an existing trimmed name |
-| PUT /folders/{id} | FolderName | 204 after rename |
+| PUT /folders/{id} | FolderName | 204 after rename, `conflict` for another folder's name |
 | DELETE /folders/{id} | | 204, moves feeds out of the folder |
+| POST /feeds/move | MoveFeeds | 204, all feeds or none. Null folder_id takes them out of their folders. 404 for an unknown feed or folder |
+| GET /opml | | The library as an OPML file, as from [`fft export`](cli.md#export-opml) |
+| POST /opml | The file's bytes, up to 16 MiB | ImportReport, as from [`fft import`](cli.md#import-opml) |
 | POST /feeds | AddFeed | Subscription |
 | PUT /feeds/{id} | FeedSettings | 204, supply custom_title, folder_id and fetch_interval_seconds. Null clears a field |
 | PUT /feeds/{id}/url | FeedUrl | Subscription, after finding a working feed there |
@@ -30,7 +33,11 @@ The CLI uses the same preference for list and entry summaries.
 The `source` field is `feed` for built-in feeds or `plugin:NAME` for Luau feeds.
 The same URL can have several subscriptions with different sources or options.
 Add plugin subscriptions through the CLI. The API supports listing, organizing,
-refreshing and deleting them. Plugin options stay private to the host and plugin.
+refreshing and deleting them. Only an OPML export includes plugin options.
+
+Import reports invalid feeds in the result. A file that isn't well-formed OPML returns `invalid_opml`
+with the line in its message, and imports nothing. New feeds have no articles until the scheduler
+fetches them, starting right away.
 
 Submit a feed or site URL. A missing folder returns 404 before discovery.
 Both the CLI and API default bare hosts to HTTPS and remove fragments. A single match subscribes
