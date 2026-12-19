@@ -166,6 +166,23 @@ fn check_names(arguments: &[String], used: &mut BTreeSet<String>) -> Result<(), 
     Ok(())
 }
 
+/// Zsh, the default on macOS, passes pasted comments on as arguments.
+fn has_comment(line: &str) -> bool {
+    line.trim_start().starts_with('#') || line.contains(" #")
+}
+
+#[test]
+fn commands_can_be_pasted() {
+    assert!(has_comment("fft refresh  # all") && !has_comment("a 'nixpkgs#lima'"));
+    for (file, page) in pages() {
+        for (language, block) in split(&page).0 {
+            for line in block.lines().filter(|_| language == "sh") {
+                assert!(!has_comment(line), "{}: {line}", file.display());
+            }
+        }
+    }
+}
+
 #[test]
 fn commands_in_the_docs_exist() {
     let mut count = 0;
@@ -343,6 +360,15 @@ fn settings_match_the_code() {
         .filter_map(|row| Some(row.strip_prefix("| `")?.split_once('`')?.0.into()))
         .collect();
     assert_eq!(documented, settings, "the table in docs/configuration.md");
+    let Config {
+        port, log_level, ..
+    } = Config::default();
+    for row in [
+        format!("| `port` | `{port}` |"),
+        format!("| `log_level` | `\"{log_level}\"` |"),
+    ] {
+        assert!(table.contains(&row), "{row}");
+    }
 }
 
 /// The complete names of fft's variables in a text.

@@ -48,6 +48,8 @@ the ones it has. An article missing from the result stays in the library.
 fft recognizes an article by its `id` and `url`, or without those by its title, date and content. Don't make up
 an `id`. Set it only if the site has one. The [ingestion contract](ingestion.md#entry-identity) has the details.
 
+Lists show the newest of several new articles first, by date. If any of them has no date, the first in `entries` counts as the newest.
+
 If the hook raises an error or returns something invalid, nothing is stored. The feed keeps its articles, `fft list`
 shows the error, and fft tries again later, waiting longer after each failure. So raise an error when a page doesn't
 look as expected, for example with `assert(#entries > 0, "no articles found")`.

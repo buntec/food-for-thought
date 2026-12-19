@@ -35,7 +35,7 @@ On the command line, this does the same, also while the reader runs:
 fft import subscriptions.opml
 ```
 
-`fft refresh` then fetches all of them right away.
+`fft refresh` then fetches all of them right away. In Docker, the [command](deployment.md#docker-compose) is a little longer.
 
 The import lists feeds it couldn't read. Feeds that you already follow stay as they are, so importing a file twice is harmless.
 Read and starred articles aren't part of OPML.

@@ -39,10 +39,10 @@ Set `log_level = "debug"` in [config.toml](configuration.md#settings) for more, 
 ## The reader doesn't open
 
 - **Connection refused:** fft isn't running, or listens elsewhere. `fft config` shows the port or listeners.
-- **Forbidden (403):** the address in the browser isn't one that fft expects. With a `password` listener, only the exact `origin` from
+- **`Host, Origin or request context denied` (403):** the address in the browser isn't one that fft expects. With a `password` listener, only the exact `origin` from
   config.toml works. So `http://127.0.0.1:3000` fails if the origin is `http://localhost:3000`, as in Docker.
 - **The password isn't accepted:** after five wrong attempts in a minute fft refuses all from that address. Wait a minute. If you forgot it, set a
-  new one with `fft set-password`.
+  new one with `fft set-password`. In Docker that is `docker compose run --rm fft set-password`.
 - **Through a proxy, pages load but changes fail or nothing updates by itself:** the proxy must keep the `Host` and `Origin` headers, and not buffer
   responses. See [remote access](remote-access.md#password).
 - **On Tailscale:** see [the table there](remote-access.md#tailscale).

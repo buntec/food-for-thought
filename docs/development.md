@@ -72,7 +72,8 @@ saved responses, and the last listing in the [tutorial](plugins.md) is `examples
 
 The tests in `src/docs.rs` compare the docs with the code. They fail if a command, option or `config.toml` example doesn't work,
 if [cli.md](cli.md) misses a command or option, if the table in [configuration.md](configuration.md#settings) differs from the
-settings, or if a link between the docs leads nowhere. Follow the guides yourself after changing installation, backups or upgrades.
+settings, or if a link between the docs leads nowhere. Comments in `sh` blocks fail too, as zsh on macOS passes them on as
+arguments when somebody pastes them. Follow the guides yourself after changing installation, backups or upgrades.
 
 ## Errors and logging
 

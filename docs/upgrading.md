@@ -42,7 +42,8 @@ Don't change the directory's name or run `docker compose down -v`. The first sta
 
 ## Nix
 
-See [upgrading with Nix](nix.md#upgrade). For fft in a Nix profile, replace it with `nix profile upgrade`.
+See [upgrading with Nix](nix.md#upgrade). For fft in a Nix profile, replace it with `nix profile upgrade --all`, or with its name from
+`nix profile list` instead of `--all`.
 
 ## From source
 

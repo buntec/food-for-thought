@@ -40,7 +40,7 @@ install -m 755 "${archive%.tar.gz}/fft" ~/.local/bin/fft
 ~/.local/bin/fft --version
 ```
 
-If your shell doesn't find `fft`, add `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc` on macOS or `~/.profile` on Linux,
+If your shell doesn't find `fft`, add `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc` on macOS or `~/.bashrc` on Linux,
 and open a new terminal.
 
 - **macOS** may refuse to open fft, as the releases aren't signed with an Apple developer certificate. Allow it in System Settings under
@@ -74,10 +74,13 @@ cd food-for-thought
 just install
 ```
 
-This installs `fft` in Cargo's directory, usually `~/.cargo/bin`. You can delete the clone afterwards.
+This installs `fft` in Cargo's directory, usually `~/.cargo/bin`. Keep the clone for [upgrades](upgrading.md#from-source), or delete it and clone again then.
 
 ## Uninstall
 
 1. Run `fft service remove` if you [installed the service](deployment.md#native-service).
-2. Delete the program: `rm ~/.local/bin/fft`, `brew uninstall fft` or `cargo uninstall fft`.
-3. Your feeds and settings are still there. `fft config` shows where, so run it before step 2 if you want to delete them too.
+2. Run `fft config` and note the directories that it shows.
+3. Delete the program: `rm ~/.local/bin/fft`, `brew uninstall fft` or `cargo uninstall fft`.
+4. Your feeds and settings are still in those directories. Delete them too if you don't need them any more.
+
+With [Docker](deployment.md#docker-compose), `docker compose down` removes the container and keeps the volumes. For Nix see [its guide](nix.md#remove-it).

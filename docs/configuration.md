@@ -37,8 +37,9 @@ log_level = "warn"
 allow = ["partner@example.com"]
 ```
 
-The password, retention and the Tailscale switch aren't in this file. fft keeps them in its data directory. Feeds, folders and
-refresh intervals are in the library, so change those in the reader or with the [command line](cli.md).
+The password, retention and the Tailscale switch aren't in this file. fft keeps them in its data directory. Feeds and folders
+are in the library too, so change those in the reader or with the [command line](cli.md). How often fft checks a feed is under
+**Edit…** in the feed's menu.
 
 | Variable | Contents |
 | --- | --- |
