@@ -288,6 +288,39 @@ test('signing out removes the library from the page, and only once it worked', a
   await expect(page.getByLabel('Password')).toBeVisible()
 })
 
+test('signing out waits for changes that are being saved, but not for long', async ({ page }) => {
+  const { entries } = await serve(page, { hasPassword: true })
+  const requests: string[] = []
+  page.on('request', request => {
+    if (/state|logout/.test(request.url())) requests.push(new URL(request.url()).pathname.slice(5))
+  })
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/entries/state', async route => { await gate; await route.fallback() })
+  await page.goto('/#library/all')
+  await expect(page.getByText('Story 120')).toBeVisible()
+  const star = async () => { for (const key of ['n', 's', 'n', 's']) await page.keyboard.press(key) }
+  await star()
+  await openFeeds(page)
+  await button(page, 'Sign out').click()
+  await expect(button(page, 'Sign out')).toHaveAttribute('aria-busy', 'true')
+  expect(requests).toEqual(['entries/state'])
+  release()
+  await expect(page.getByLabel('Password')).toBeVisible()
+  expect(requests).toEqual(['entries/state', 'entries/state', 'logout'])
+  expect(entries.slice(0, 2).every(entry => entry.starred)).toBe(true)
+
+  // A save that never ends can't keep the user signed in.
+  await serve(page, { hasPassword: true })
+  await page.route('**/api/entries/state', () => {})
+  await page.reload()
+  await expect(page.getByText('Story 120')).toBeVisible()
+  await star()
+  await openFeeds(page)
+  await button(page, 'Sign out').click()
+  await expect(page.getByLabel('Password')).toBeVisible({ timeout: 10_000 })
+})
+
 test('there is no sign-out without a password', async ({ page }) => {
   await serve(page)
   await page.goto('/')

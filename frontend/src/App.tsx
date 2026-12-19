@@ -34,7 +34,7 @@ import { FeedMenu, ManageDialogs, RefreshStatus, Trouble, Welcome, type Managing
 import { FolderMenu } from './ManageLibrary'
 import { name, trouble, useRefresh } from './management'
 import { closeArticle, go, isList, parse, replace, subscribe } from './navigation'
-import { api, limited, queueKey, RequestError, send, useArrivals, useEntries, useReading } from './reading'
+import { api, limited, queueKey, RequestError, saved, send, useArrivals, useEntries, useReading } from './reading'
 import type { Mode } from './Reader'
 import { noteSignOut } from './session'
 import { ShortcutHelp } from './ShortcutHelp'
@@ -243,7 +243,11 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
   const [notice, setNotice] = useState<string>()
   const announce = useAnnounce()
   const signOut = useMutation({
-    mutationFn: () => send('POST', 'logout', undefined, limited()),
+    async mutationFn() {
+      // Changes are saved one by one. The rest would be refused afterwards.
+      await saved(client)
+      await send('POST', 'logout', undefined, limited())
+    },
     onSuccess() {
       noteSignOut()
       announce('Signed out')
