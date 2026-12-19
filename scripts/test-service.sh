@@ -37,6 +37,18 @@ for state in missing malformed; do
     test ! -e "$definition"
 done
 echo test-password | "$fft" set-password
+if [[ $(uname) == Darwin ]]; then
+    log=$HOME/Library/Logs/fft.log
+    mkdir -p "$HOME/Library/Logs"
+    touch "$work/other"
+    chmod 644 "$work/other"
+    ln "$work/other" "$log"
+    if "$fft" service install 2>"$work/error"; then exit 1; fi
+    grep 'hard links' "$work/error"
+    test "$(stat -f %Lp "$work/other")" = 644
+    test ! -e "$definition"
+    unlink "$log"
+fi
 for attempt in 1 2; do
     if [[ $attempt == 1 ]]; then
         "$fft" service install

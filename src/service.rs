@@ -159,7 +159,7 @@ fn systemctl(args: &[&str]) -> io::Result<()> {
 
 #[cfg(target_os = "macos")]
 fn prepare_log() -> io::Result<String> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
     let dir = dirs::home_dir()
         .ok_or_else(|| io::Error::other("missing home directory"))?
         .join("Library/Logs");
@@ -171,8 +171,12 @@ fn prepare_log() -> io::Result<String> {
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(&path)?;
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::other("expected a regular fft.log file"));
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.nlink() != 1 {
+        return Err(io::Error::other(format!(
+            "expected a regular log file without hard links at {}",
+            path.display()
+        )));
     }
     file.set_permissions(fs::Permissions::from_mode(0o600))?;
     argument(&path)
