@@ -2,7 +2,9 @@
 # Exercise the HTTP hop from host Serve to the password listener.
 set -euo pipefail
 base=http://127.0.0.1:${1:?port}/api
-headers=(-H 'Host: reader.example.ts.net' -H 'Origin: https://reader.example.ts.net'
+# Host and Origin must match the listener's origin, including its port.
+host=${2:-reader.example.ts.net}
+headers=(-H "Host: $host" -H "Origin: https://$host"
          -H 'X-Forwarded-Proto: https' -H 'Tailscale-User-Login: alice@example.org')
 request() { curl --max-time 5 -sS "${headers[@]}" "$@"; }
 test "$(request -o /dev/null -w '%{http_code}' "$base/folders")" = 401

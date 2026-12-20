@@ -47,7 +47,7 @@ helper 'rm -f /data/fft.sqlite3-wal /data/fft.sqlite3-shm
     sed -i "s|http://localhost:8003|https://reader.example.ts.net:8003|" /config/config.toml' < "$work/fft.sqlite3"
 for _ in 1 2; do
     start
-    bash scripts/check-login.sh "$port"
+    bash scripts/check-login.sh "$port" reader.example.ts.net:8003
     stop
 done
 # shellcheck disable=SC2016 # Evaluate ls inside the helper container.
