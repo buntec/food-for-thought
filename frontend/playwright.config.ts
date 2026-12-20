@@ -18,5 +18,7 @@ export default defineConfig({
   webServer: {
     command: 'npm run dev -- --port 4173 --strictPort',
     url: 'http://127.0.0.1:4173',
+    // Nothing listens there. Requests without a mocked answer must not reach an installed fft on the default port.
+    env: { FFT_BACKEND_PORT: '1' },
   },
 })
