@@ -32,7 +32,7 @@ Set `log_level = "debug"` in [config.toml](configuration.md#settings) for more, 
 | `--port cannot override [[listeners]]` | Change the port in `bind` instead |
 | `cannot open database` | Check that the data directory is yours, on a local disk, and has free space. `fft.sqlite3` itself must not be a link, but [the directory may be](storage.md) |
 | `fft: command not found` | Add its directory to your [`PATH`](installation.md#download) |
-| macOS says that it can't check fft | Allow it under [Privacy & Security](installation.md#download) |
+| macOS says that it can't check fft | Connect to the internet and start fft again. Releases are notarized, but macOS looks that up online. If you built fft yourself, allow it in System Settings under Privacy & Security |
 
 `fft service install` can succeed although the server then fails, for example because of the port. The log tells.
 

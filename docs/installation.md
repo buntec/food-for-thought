@@ -43,8 +43,7 @@ install -m 755 "${archive%.tar.gz}/fft" ~/.local/bin/fft
 If your shell doesn't find `fft`, add `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc` on macOS or `~/.bashrc` on Linux,
 and open a new terminal.
 
-- **macOS** may refuse to open fft, as the releases aren't signed with an Apple developer certificate. Allow it in System Settings under
-  Privacy & Security, after you have checked the file as above.
+- **macOS** checks online that Apple has notarized fft when you first start it, so be connected to the internet then.
 - **Linux** needs the system's `libstdc++` and CA certificates, which most distributions have. The archives don't run on
   Alpine or other systems without glibc.
 

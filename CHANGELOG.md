@@ -15,5 +15,6 @@ See the [release and upgrade policy](docs/releases.md). There are no published v
 - Keep the library in SQLite (schema 16), with automatic backups before migrations
   and optional retention rules.
 - Download a standalone binary for macOS or Linux, on ARM64 or x86-64.
+  The macOS binaries are signed and notarized by Apple.
   Each release includes a Homebrew formula for the same binaries.
   `fft --version` prints the package version and source commit.

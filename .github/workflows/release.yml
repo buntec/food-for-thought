@@ -7,6 +7,7 @@ on:
     paths:
       - .github/workflows/release.yml
       - scripts/package.sh
+      - scripts/sign.sh
       - scripts/notices.py
       - scripts/jitterentropy.LICENSE
       - scripts/formula.py
@@ -101,8 +102,48 @@ jobs:
           path: target/packages/docker-*.tar.gz
           if-no-files-found: error
 
-  checksums:
+  # A job of its own, so that nothing used to build fft runs next to the certificate.
+  # Pull requests can't use the secrets and keep the unsigned archives.
+  sign:
     needs: build
+    if: github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            platform: macos-x86_64
+          - runner: macos-15
+            platform: macos-arm64
+    runs-on: ${{ matrix.runner }}
+    environment: release
+    timeout-minutes: 240 # Apple sometimes takes hours to notarize.
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: fft-${{ matrix.platform }}
+          path: packages
+      - run: bash scripts/sign.sh packages/fft-*.tar.gz
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: fft-${{ matrix.platform }}
+          path: packages/*.tar.gz
+          if-no-files-found: error
+          overwrite: true
+
+  checksums:
+    needs: [build, sign]
+    # Signing is skipped on pull requests, but must not fail.
+    if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

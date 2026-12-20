@@ -18,7 +18,7 @@ The macOS runners have 15.x updates installed. Packaging checks the minimum OS i
 and checks linked libraries on both systems. Other Linux distributions with compatible
 system libraries may work. The Linux builds target glibc, which excludes stock Alpine.
 
-The macOS binaries have no Developer ID signature or Apple notarization. A checksum detects a damaged download.
+The macOS binaries are signed with a Developer ID and [notarized by Apple](#signing-for-macos). A checksum detects a damaged download.
 
 ## Compatibility
 
@@ -71,6 +71,24 @@ dependencies, including bundled code and fonts.
 
 Git builds report the checked-out commit. When building from a source archive,
 set `FFT_COMMIT` to the full source commit or the binary reports `unknown`.
+
+## Signing for macOS
+
+After the builds, the `sign` job runs `scripts/sign.sh` on both macOS archives. It signs `fft` with the hardened
+runtime, has Apple notarize it, checks that it still runs and replaces the archive. If any of this fails, there is no draft release.
+Pull requests can't use the certificate, so their archives stay unsigned. Try changes to signing with a manual run on `main`.
+
+The job uses the secrets of the `release` environment on GitHub, which only `main` and `v*` tags can use:
+
+| Secret | Content |
+|---|---|
+| `MACOS_CERTIFICATE_P12` | Base64 of the "Developer ID Application" certificate with its key |
+| `MACOS_CERTIFICATE_PASSWORD` | Password of the `.p12` file |
+| `APPLE_API_KEY_P8` | App Store Connect API key, the content of the `.p8` file |
+| `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID` | IDs of that key and its issuer |
+
+The certificate expires on 6 December 2027. Replace the first two secrets before then. Earlier releases keep working, as their
+signatures have a timestamp. A program on its own can't carry Apple's ticket, so macOS looks it up online when fft first starts.
 
 ## Docker artifacts
 
