@@ -3,7 +3,7 @@
 [![CI](https://github.com/buntec/food-for-thought/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/buntec/food-for-thought/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-fft is a modern, self-hosted and extensible feed reader. It ships as a single static binary with the frontend embedded.
+fft is a modern, self-hosted and extensible feed reader. It ships as a single self-contained binary with the frontend embedded.
 
 ![The reader with folders and feeds on the left, a list of articles, and an open article about a lighthouse](docs/images/reader.png)
 
