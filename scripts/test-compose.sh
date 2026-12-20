@@ -12,8 +12,8 @@ cleanup() {
 }
 trap cleanup EXIT
 api() {
-    curl -fsS --max-time 10 --noproxy '*' --ipv4 -H 'Origin: http://localhost:3000' \
-        "http://localhost:3000/api/$1" "${@:2}"
+    curl -fsS --max-time 10 --noproxy '*' --ipv4 -H 'Origin: http://localhost:8003' \
+        "http://localhost:8003/api/$1" "${@:2}"
 }
 echo test-password | compose run --rm -T fft set-password
 for attempt in 1 2; do

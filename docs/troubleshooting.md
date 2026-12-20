@@ -25,7 +25,7 @@ Set `log_level = "debug"` in [config.toml](configuration.md#settings) for more, 
 
 | Message | What to do |
 | --- | --- |
-| `cannot bind 127.0.0.1:3000` | Something else uses the port, often another fft. Stop it, or set another `port` in config.toml |
+| `cannot bind 127.0.0.1:8003` | Something else uses the port, often another fft. Stop it, or [set another `port`](configuration.md#server) in config.toml |
 | `password required or invalid` | Run `fft set-password`, with the same `--data-dir` if you use one. In Docker, `docker compose run --rm fft set-password` |
 | `invalid configuration` | The message has the line. Compare it with the [settings](configuration.md#settings) |
 | `database schema 17 requires a newer fft` | A later version has used this library. Install that one, or [go back](upgrading.md#go-back) |
@@ -40,7 +40,7 @@ Set `log_level = "debug"` in [config.toml](configuration.md#settings) for more, 
 
 - **Connection refused:** fft isn't running, or listens elsewhere. `fft config` shows the port or listeners.
 - **`Host, Origin or request context denied` (403):** the address in the browser isn't one that fft expects. With a `password` listener, only the exact `origin` from
-  config.toml works. So `http://127.0.0.1:3000` fails if the origin is `http://localhost:3000`, as in Docker.
+  config.toml works. So `http://127.0.0.1:8003` fails if the origin is `http://localhost:8003`, as in Docker.
 - **The password isn't accepted:** after five wrong attempts in a minute fft refuses all from that address. Wait a minute. If you forgot it, set a
   new one with `fft set-password`. In Docker that is `docker compose run --rm fft set-password`.
 - **Through a proxy, pages load but changes fail or nothing updates by itself:** the proxy must keep the `Host` and `Origin` headers, and not buffer

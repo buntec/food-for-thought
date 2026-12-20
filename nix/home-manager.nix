@@ -179,7 +179,7 @@ in
           port = mkOption {
             type = types.nullOr types.port;
             default = null;
-            description = "Port on 127.0.0.1, 3000 if null. Not used with `listeners`.";
+            description = "Port on 127.0.0.1 and the tailnet, 8003 if null. Not used with `listeners`.";
           };
           log_level = mkOption {
             type = types.nullOr (

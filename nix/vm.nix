@@ -78,11 +78,11 @@ pkgs.testers.runNixOSTest {
 
     with subtest("refuses to replace the service of fft service install"):
         alice(f"{OTHER} service install")
-        reader(3000)
+        reader(8003)
         out = alice("HOME_MANAGER_BACKUP_EXT=old ${first}/activate", fail=True)
         assert "service remove" in out, out
         machine.succeed(f"grep -q /run/current-system/sw/bin/fft {UNIT}")
-        reader(3000)
+        reader(8003)
         alice(f"{OTHER} service remove")
 
     with subtest("starts the service"):

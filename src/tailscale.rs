@@ -118,11 +118,11 @@ impl Problem {
         )
     }
 
-    pub fn no_port() -> Self {
+    pub fn no_port(preferred: u16) -> Self {
         Self::new(
             ProblemCode::NoPort,
             format!(
-                "Ports 443 and {} to {} are all in use on this machine. Free one of them.",
+                "Ports {preferred} and {} to {} are all in use on this machine. Free one of them.",
                 ALTERNATIVES.start(),
                 ALTERNATIVES.end()
             ),
@@ -369,6 +369,7 @@ impl Setup {
     }
 }
 
+/// Away from the ports after the default, which belong to similar apps.
 const ALTERNATIVES: std::ops::RangeInclusive<u16> = 8443..=8452;
 
 #[derive(Debug, Clone)]
@@ -461,7 +462,13 @@ impl Tailscale {
 
     /// The first free port. `last` comes first, so that the address stays the
     /// same, and gets a moment in case an earlier fft is still letting go of it.
-    pub async fn free_port(&self, machine: &Machine, last: Option<u16>) -> Result<u16, Problem> {
+    /// Then `preferred`, the port of the local address.
+    pub async fn free_port(
+        &self,
+        machine: &Machine,
+        last: Option<u16>,
+        preferred: u16,
+    ) -> Result<u16, Problem> {
         for attempt in 0..8 {
             let used = self.setup().await?.ok_or_else(Problem::slow)?.ports();
             if let Some(port) = last {
@@ -473,14 +480,14 @@ impl Tailscale {
                     continue;
                 }
             }
-            for port in std::iter::once(443).chain(ALTERNATIVES) {
+            for port in std::iter::once(preferred).chain(ALTERNATIVES) {
                 if !used.contains(&port) && !machine.listens(port).await {
                     return Ok(port);
                 }
             }
             break;
         }
-        Err(Problem::no_port())
+        Err(Problem::no_port(preferred))
     }
 
     /// Start `tailscale serve` in the foreground, where Tailscale itself removes

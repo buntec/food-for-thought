@@ -9,7 +9,8 @@ You need fft [installed](installation.md). With Docker, open the reader as descr
 fft serve
 ```
 
-Open http://localhost:3000. fft refreshes your feeds while it runs. Stop it with Ctrl-C.
+Open http://localhost:8003. fft refreshes your feeds while it runs. Stop it with Ctrl-C.
+If it says `cannot bind 127.0.0.1:8003`, another program uses that port, so [choose another](configuration.md#server).
 
 To keep it running in the background and start it at login, stop it and run this instead:
 

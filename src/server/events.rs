@@ -177,7 +177,7 @@ mod tests {
     async fn lag_discards_stale_messages_then_resumes() {
         let events = Events::new(1);
         let (stop, stopped) = watch::channel(());
-        let config = crate::server::Listener::local(3000);
+        let config = crate::server::Listener::local(8003);
         let dir = tempfile::tempdir().unwrap();
         let address = config.bind;
         let policy = config.policy(address, dir.path()).unwrap();

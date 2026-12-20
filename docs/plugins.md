@@ -250,7 +250,7 @@ fft add http://localhost:8000/notices/ --plugin notices
 fft entries
 ```
 
-Your feed works. `fft serve` refreshes it every hour like any other, and you can read it at http://127.0.0.1:3000.
+Your feed works. `fft serve` refreshes it every hour like any other, and you can read it at http://127.0.0.1:8003.
 
 If the site changes one day, `fft list` shows the error and your articles stay. Fix the plugin, test it, and run
 `fft refresh`. There is nothing to restart.

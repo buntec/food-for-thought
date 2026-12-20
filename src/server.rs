@@ -72,7 +72,11 @@ pub async fn serve(
         config.validate()?;
         config.check_password(&storage.data_dir)?;
     }
-    let access = tailscale::Access::new(tailscale, storage.data_dir.clone());
+    let access = tailscale::Access::new(
+        tailscale,
+        tailnet_port(&listeners),
+        storage.data_dir.clone(),
+    );
     let app = {
         let (storage, events, scheduler, http) = (
             storage.clone(),
@@ -178,6 +182,16 @@ pub async fn serve(
         _ = tokio::time::sleep(Duration::from_secs(5)) => tracing::warn!("shutdown timed out"),
     }
     outcome
+}
+
+/// The port to prefer on the tailnet: that of the first listener, so that only
+/// the host differs between the two addresses. Port 0 has a new number on each
+/// start, which is no use in a bookmark.
+fn tailnet_port(listeners: &[Listener]) -> u16 {
+    match listeners.first().map(|listener| listener.bind.port()) {
+        None | Some(0) => crate::DEFAULT_PORT,
+        Some(port) => port,
+    }
 }
 
 #[cfg(unix)]
@@ -314,8 +328,19 @@ mod tests {
     use axum::{body::to_bytes, http::header};
     use tower::ServiceExt;
 
+    #[test]
+    fn the_tailnet_gets_the_port_of_the_first_listener() {
+        let port = |ports: &[u16]| {
+            let listeners: Vec<_> = ports.iter().copied().map(super::Listener::local).collect();
+            super::tailnet_port(&listeners)
+        };
+        assert_eq!(port(&[4000, 5000]), 4000);
+        // The OS chooses another one on each start.
+        assert_eq!(port(&[0]), 8003);
+    }
+
     async fn request(method: Method, path: &str) -> Response {
-        let listener = super::Listener::local(3000);
+        let listener = super::Listener::local(8003);
         let address = listener.bind;
         let policy = listener.policy(address, std::path::Path::new(".")).unwrap();
         super::router()

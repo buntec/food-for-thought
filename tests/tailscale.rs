@@ -18,6 +18,8 @@ use std::{
 use tempfile::TempDir;
 
 const NAME: &str = "reader.tail1234.ts.net";
+/// With the default port, as `World::serve` lets the OS choose the local one.
+const HOST: &str = "reader.tail1234.ts.net:8003";
 const OWNER: &str = "owner@example.com";
 
 /// Behaves like `tailscale` 1.102 as far as fft uses it: foreground sessions
@@ -150,7 +152,8 @@ impl World {
         // Tests put their own commands first.
         let system = std::env::var("PATH").unwrap();
         let mut child = Command::new(env!("CARGO_BIN_EXE_fft"))
-            .args(["serve", "--port", "0"])
+            .arg("serve")
+            .args(["--port", "0"].iter().filter(|_| !args.contains(&"--port")))
             .env("PATH", format!("{}:{system}", self.path("bin").display()))
             .args(args)
             .env("FFT_CONFIG_DIR", self.dir.path())
@@ -163,7 +166,7 @@ impl World {
         let mut logs = BufReader::new(child.stderr.take().unwrap()).lines();
         let local = loop {
             let line = logs.next().expect("server started").unwrap();
-            let event: Value = serde_json::from_str(&line).unwrap();
+            let event: Value = serde_json::from_str(&line).expect(&line);
             if let Some(address) = event["fields"]["address"].as_str() {
                 break address.to_owned();
             }
@@ -318,7 +321,7 @@ async fn only_allowed_tailscale_users_get_in() {
     let server = world.serve(&["--tailscale"]);
     assert_eq!(
         server.line(),
-        format!("Available on your tailnet: https://{NAME}")
+        format!("Available on your tailnet: https://{HOST}")
     );
     let mut status = server.status().await;
     // Holds only the URL, as the unit tests check.
@@ -331,11 +334,11 @@ async fn only_allowed_tailscale_users_get_in() {
     assert_eq!(
         status,
         json!({
-            "state": "on", "url": format!("https://{NAME}"),
+            "state": "on", "url": format!("https://{HOST}"),
             "logins": [OWNER, "friend@example.com"], "problem": null,
         })
     );
-    let [(443, target)] = &world.sessions()[..] else {
+    let [(8003, target)] = &world.sessions()[..] else {
         panic!("{:?}", world.sessions());
     };
     assert!(!target.ends_with(&server.local));
@@ -353,7 +356,7 @@ async fn only_allowed_tailscale_users_get_in() {
         (vec![(funnel, "?1")], 403),
         (vec![(funnel, "?1"), (login, OWNER)], 403),
     ] {
-        let mut request = server.proxied(target, NAME);
+        let mut request = server.proxied(target, HOST);
         for (name, value) in &headers {
             request = request.header(*name, *value);
         }
@@ -366,7 +369,7 @@ async fn only_allowed_tailscale_users_get_in() {
     // Even if someone pointed Tailscale at the passwordless listener, and chose
     // a Host that it accepts. These headers are always there.
     let local = format!("http://{}", server.local);
-    for host in [NAME, &server.local] {
+    for host in [HOST, &server.local] {
         for identity in [None, Some((login, OWNER)), Some((funnel, "?1"))] {
             let mut request = server
                 .proxied(&local, host)
@@ -394,7 +397,7 @@ fn shows_a_qr_code_in_the_terminal() {
     let server = world.serve_in_terminal(&["--tailscale"]);
     assert_eq!(
         server.line(),
-        format!("Available on your tailnet: https://{NAME}")
+        format!("Available on your tailnet: https://{HOST}")
     );
     assert_eq!(server.line(), "");
     let mut lines = 0;
@@ -414,7 +417,7 @@ fn shows_a_qr_code_in_the_terminal() {
 
     // Files and service logs only get the address.
     let server = world.serve(&["--tailscale"]);
-    assert!(server.line().ends_with(NAME));
+    assert!(server.line().ends_with(HOST));
     let more = server.output.recv_timeout(Duration::from_secs(1));
     assert!(more.is_err(), "{more:?}");
     server.stop();
@@ -424,7 +427,7 @@ fn shows_a_qr_code_in_the_terminal() {
 async fn leaves_other_setups_alone() {
     let world = World::new();
     let background = format!(
-        r#""TCP":{{"443":{{"HTTPS":true}},"8443":{{"TCPForward":"127.0.0.1:1"}}}},"Web":{{"{NAME}:443":{{"Handlers":{{"/":{{"Proxy":"http://127.0.0.1:9"}}}}}}}},"AllowFunnel":{{"{NAME}:8444":true}}"#
+        r#""TCP":{{"8003":{{"HTTPS":true}},"8443":{{"TCPForward":"127.0.0.1:1"}}}},"Web":{{"{NAME}:8003":{{"Handlers":{{"/":{{"Proxy":"http://127.0.0.1:9"}}}}}}}},"AllowFunnel":{{"{NAME}:8444":true}}"#
     );
     world.write("background", &background);
     let server = world.serve(&["--tailscale"]);
@@ -467,6 +470,33 @@ async fn leaves_other_setups_alone() {
     }
 }
 
+#[test]
+fn publishes_the_local_port() {
+    let world = World::new();
+    // Below the ports that the OS hands out, as other tests could get those first.
+    let start = 20_000 + (std::process::id() % 10_000) as u16;
+    let mut free =
+        (start..).filter(|&port| std::net::TcpListener::bind(("127.0.0.1", port)).is_ok());
+    let mut free = || free.next().unwrap().to_string();
+    let (first, second) = (free(), free());
+    let address = format!("Available on your tailnet: https://{NAME}:{first}");
+    let server = world.serve(&["--tailscale", "--port", &first]);
+    assert_eq!(server.local, format!("127.0.0.1:{first}"));
+    assert_eq!(server.line(), address);
+    server.stop();
+
+    // Another local port doesn't break bookmarks on other devices.
+    let server = world.serve(&["--tailscale", "--port", &second]);
+    assert_eq!(server.line(), address);
+    server.stop();
+
+    // As the docs say, for a move on purpose.
+    world.remove("tailscale.json");
+    let server = world.serve(&["--tailscale", "--port", &second]);
+    assert!(server.line().ends_with(&format!(":{second}")));
+    server.stop();
+}
+
 #[tokio::test]
 async fn can_be_switched_while_the_server_runs() {
     let world = World::new();
@@ -474,7 +504,7 @@ async fn can_be_switched_while_the_server_runs() {
     assert_eq!(server.status().await["state"], "off");
     assert_eq!(server.switch(true).await["state"], "starting");
     let status = server.wait_for("on").await;
-    assert_eq!(status["url"], format!("https://{NAME}"));
+    assert_eq!(status["url"], format!("https://{HOST}"));
     // Off and on again at once, which fft may not even notice in between.
     server.switch(false).await;
     server.switch(true).await;
@@ -486,7 +516,7 @@ async fn can_be_switched_while_the_server_runs() {
         .client
         .get(format!("{target}/api/events"))
         .header(header::ACCEPT, "text/event-stream")
-        .header(header::HOST, NAME)
+        .header(header::HOST, HOST)
         .header("Tailscale-User-Login", OWNER)
         .send()
         .await
@@ -497,8 +527,8 @@ async fn can_be_switched_while_the_server_runs() {
     let response = server
         .client
         .put(format!("{target}/api/tailscale"))
-        .header(header::HOST, NAME)
-        .header(header::ORIGIN, format!("https://{NAME}"))
+        .header(header::HOST, HOST)
+        .header(header::ORIGIN, format!("https://{HOST}"))
         .header("Tailscale-User-Login", OWNER)
         .header(header::CONTENT_TYPE, "application/json")
         .body(json!({"enabled": false}).to_string())
@@ -511,7 +541,7 @@ async fn can_be_switched_while_the_server_runs() {
     world.wait_for_no_sessions();
     assert!(
         server
-            .proxied(&target, NAME)
+            .proxied(&target, HOST)
             .header("Tailscale-User-Login", OWNER)
             .send()
             .await
@@ -569,7 +599,7 @@ async fn crashes_leave_nothing_behind() {
 
     // Two servers for the same library don't end each other's setup.
     let first = world.serve(&["--tailscale"]);
-    assert!(first.line().ends_with(NAME));
+    assert!(first.line().ends_with(HOST));
     let second = world.serve(&["--tailscale"]);
     assert!(second.line().ends_with(":8443"));
     assert_eq!(world.sessions().len(), 2);
@@ -585,7 +615,7 @@ async fn crashes_leave_nothing_behind() {
     assert_eq!(world.sessions().len(), 2);
     let third = world.serve(&[]);
     world.wait_until("leftover remains", || world.sessions().len() == 1);
-    assert_eq!(world.sessions()[0].0, 443);
+    assert_eq!(world.sessions()[0].0, 8003);
     world.wait_until("wrong records", || world.guards().len() == 1);
     third.stop();
     assert_eq!(world.sessions().len(), 1);
@@ -605,7 +635,7 @@ async fn survives_the_death_of_its_guard() {
     kill(world.guards()[0], libc::SIGKILL);
     world.wait_until(
         "not set up again",
-        || matches!(&world.sessions()[..], [(443, new)] if new != target),
+        || matches!(&world.sessions()[..], [(8003, new)] if new != target),
     );
     server.wait_for("on").await;
     server.switch(false).await;
@@ -680,7 +710,7 @@ async fn finds_the_owner_in_older_versions() {
     world.status(|status| status["User"] = Value::Null);
     world.status_in("status.full", |_| {});
     let server = world.serve(&["--tailscale"]);
-    assert!(server.line().ends_with(NAME));
+    assert!(server.line().ends_with(HOST));
     let logins = json!([OWNER, "friend@example.com"]);
     assert_eq!(server.status().await["logins"], logins);
 
@@ -737,7 +767,7 @@ async fn explains_problems_and_recovers() {
             .contains("sudo tailscale set --operator=")
     );
     world.remove("denied");
-    let ports: Vec<_> = [443]
+    let ports: Vec<_> = [8003]
         .into_iter()
         .chain(8443..=8452)
         .map(|port| format!(r#""{port}":{{"HTTPS":true}}"#))
@@ -768,7 +798,7 @@ async fn explains_problems_and_recovers() {
     let target = world.sessions()[0].1.clone();
     for (login, expected) in [(OWNER, 403), ("next@example.com", 200)] {
         let request = server
-            .proxied(&target, NAME)
+            .proxied(&target, HOST)
             .header("Tailscale-User-Login", login);
         assert_eq!(request.send().await.unwrap().status(), expected);
     }

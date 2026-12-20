@@ -641,14 +641,14 @@ mod tests {
 
     #[test]
     fn origin_must_match_the_actual_host_and_port() {
-        let policy = Listener::local(3000)
-            .policy(([127, 0, 0, 1], 3000).into(), Path::new("."))
+        let policy = Listener::local(8003)
+            .policy(([127, 0, 0, 1], 8003).into(), Path::new("."))
             .unwrap();
         for (host, origin, allowed) in [
-            ("localhost:3000", "http://localhost:3000", true),
-            ("127.0.0.1:3000", "http://127.0.0.1:3000", true),
-            ("localhost:3000", "http://127.0.0.1:3000", false),
-            ("localhost:3000", "https://localhost:3000", false),
+            ("localhost:8003", "http://localhost:8003", true),
+            ("127.0.0.1:8003", "http://127.0.0.1:8003", true),
+            ("localhost:8003", "http://127.0.0.1:8003", false),
+            ("localhost:8003", "https://localhost:8003", false),
             ("localhost:3001", "http://localhost:3001", false),
         ] {
             let req = Request::builder()
@@ -662,12 +662,12 @@ mod tests {
         for req in [
             Request::builder(),
             Request::builder()
-                .header("host", "localhost:3000")
-                .header("host", "localhost:3000"),
+                .header("host", "localhost:8003")
+                .header("host", "localhost:8003"),
             Request::builder()
-                .header("host", "localhost:3000")
-                .header("origin", "http://localhost:3000")
-                .header("origin", "http://localhost:3000"),
+                .header("host", "localhost:8003")
+                .header("origin", "http://localhost:8003")
+                .header("origin", "http://localhost:8003"),
         ] {
             assert!(!policy.same_origin(&req.body(Body::empty()).unwrap()));
         }
@@ -676,9 +676,9 @@ mod tests {
     #[tokio::test]
     async fn verification_finishing_after_rotation_cannot_replace_new_sessions() {
         let dir = tempfile::tempdir().unwrap();
-        let config: Listener = toml::from_str("bind='127.0.0.1:3000'\nauth='password'").unwrap();
+        let config: Listener = toml::from_str("bind='127.0.0.1:8003'\nauth='password'").unwrap();
         let policy = config
-            .policy(([127, 0, 0, 1], 3000).into(), dir.path())
+            .policy(([127, 0, 0, 1], 8003).into(), dir.path())
             .unwrap();
         fs::write(&policy.path, "new").unwrap();
         let current = policy.issue_session("new".into()).await;
@@ -696,9 +696,9 @@ mod tests {
     #[tokio::test]
     async fn password_file_failures_are_not_bad_credentials() {
         let dir = tempfile::tempdir().unwrap();
-        let config: Listener = toml::from_str("bind='127.0.0.1:3000'\nauth='password'").unwrap();
+        let config: Listener = toml::from_str("bind='127.0.0.1:8003'\nauth='password'").unwrap();
         let policy = config
-            .policy(([127, 0, 0, 1], 3000).into(), dir.path())
+            .policy(([127, 0, 0, 1], 8003).into(), dir.path())
             .unwrap();
         let login = || {
             Request::builder()
@@ -720,9 +720,9 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         save_password(dir.path(), "example").unwrap();
-        let config: Listener = toml::from_str("bind='127.0.0.1:3000'\nauth='password'").unwrap();
+        let config: Listener = toml::from_str("bind='127.0.0.1:8003'\nauth='password'").unwrap();
         let policy = config
-            .policy(([127, 0, 0, 1], 3000).into(), dir.path())
+            .policy(([127, 0, 0, 1], 8003).into(), dir.path())
             .unwrap();
         let login = |body| {
             Request::builder()
@@ -751,9 +751,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn expired_cookie_cannot_be_replayed() {
         let dir = tempfile::tempdir().unwrap();
-        let config: Listener = toml::from_str("bind='127.0.0.1:3000'\nauth='password'").unwrap();
+        let config: Listener = toml::from_str("bind='127.0.0.1:8003'\nauth='password'").unwrap();
         let policy = config
-            .policy(([127, 0, 0, 1], 3000).into(), dir.path())
+            .policy(([127, 0, 0, 1], 8003).into(), dir.path())
             .unwrap();
         fs::write(&policy.path, "current").unwrap();
         policy.sessions.lock().unwrap().insert(
@@ -764,7 +764,7 @@ mod tests {
             },
         );
         let mut headers = HeaderMap::new();
-        headers.insert(header::COOKIE, "fft_session_3000=token".parse().unwrap());
+        headers.insert(header::COOKIE, "fft_session_8003=token".parse().unwrap());
         headers.insert(header::ACCEPT, "text/event-stream".parse().unwrap());
         assert!(policy.authenticated(&headers).await.unwrap());
         fs::remove_file(&policy.path).unwrap();
@@ -826,9 +826,9 @@ mod tests {
     #[tokio::test]
     async fn password_shell_accepts_links_but_protects_api_and_subresources() {
         use tower::ServiceExt;
-        let config: Listener = toml::from_str("bind='127.0.0.1:3000'\nauth='password'").unwrap();
+        let config: Listener = toml::from_str("bind='127.0.0.1:8003'\nauth='password'").unwrap();
         let policy = config
-            .policy(([127, 0, 0, 1], 3000).into(), Path::new("."))
+            .policy(([127, 0, 0, 1], 8003).into(), Path::new("."))
             .unwrap();
         let app = super::super::router().layer(axum::middleware::from_fn_with_state(policy, guard));
         for (path, site, mode, dest, expected) in [
@@ -843,7 +843,7 @@ mod tests {
                 let req = Request::builder()
                     .method(method.clone())
                     .uri(path)
-                    .header("host", "127.0.0.1:3000")
+                    .header("host", "127.0.0.1:8003")
                     .header("sec-fetch-site", site)
                     .header("sec-fetch-mode", mode)
                     .header("sec-fetch-dest", dest)

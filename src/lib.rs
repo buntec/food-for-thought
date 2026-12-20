@@ -56,6 +56,9 @@ impl Paths {
     }
 }
 
+/// Next to the author's other apps, which use 8001, 8004 and 8005.
+pub const DEFAULT_PORT: u16 = 8003;
+
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -85,7 +88,7 @@ fn parse_level<'de, D: Deserializer<'de>>(deserializer: D) -> Result<LevelFilter
 impl Default for Config {
     fn default() -> Self {
         Self {
-            port: 3000,
+            port: DEFAULT_PORT,
             listeners: Vec::new(),
             log_level: LevelFilter::INFO,
             tailscale: Default::default(),

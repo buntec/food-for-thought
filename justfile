@@ -5,7 +5,7 @@ set positional-arguments
 
 # Dev runs keep their config and data in the repository, away from a real installation.
 dev_env := "FFT_CONFIG_DIR='" + justfile_directory() / ".dev/config" + "' FFT_DATA_DIR='" + justfile_directory() / ".dev/data" + "'"
-# Not the default 3000, so that an installed fft can keep running.
+# Not the default 8003, so that an installed fft can keep running.
 dev_port := "3100"
 
 # List recipes

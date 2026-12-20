@@ -15,7 +15,7 @@ fn images_cannot_reach_the_local_network() {
         .unwrap()
         .trusting_url("http://blog.home/feed");
     let html = sanitize(
-        "<img src='http://192.168.1.1/reboot'><img srcset='//localhost:3000/api/events 2x'>\
+        "<img src='http://192.168.1.1/reboot'><img srcset='//localhost:8003/api/events 2x'>\
          <img data-src='http://[::1]/'><img src='http://router/'><img src='http://0x7f.1/'>\
          <img src='/a.png'><img src='http://photos.lan/b.png'><img src='https://example.org/c.png'>",
         Some(&Url::parse("http://blog.home/posts/").unwrap()),
