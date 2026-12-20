@@ -130,6 +130,7 @@ limit when Docker presents the same source address for all of them.
    `https://reader.example.ts.net:8003`, and restart fft. For another port
    change it in the origin and the command below. Leave out `:443` in the origin.
 2. Run `tailscale serve --https=8003 http://127.0.0.1:8003` on the host.
+   If you [published another port](#another-port), use that one in `http://127.0.0.1:8003`.
    Follow any instructions to enable HTTPS. Keep it in the foreground.
 3. Visit the printed URL on your phone over Tailscale and sign in.
    The localhost URL now fails the Host check. Stop Serve with Ctrl-C before
