@@ -3,8 +3,8 @@
 ## Reporting a problem
 
 Please don't open a public issue. Use [**Report a vulnerability**](https://github.com/buntec/food-for-thought/security/advisories/new)
-on GitHub, with the version from `fft --version` and steps to reproduce it. There are no releases yet, so fixes go to
-the `main` branch.
+on GitHub, with the version from `fft --version` and steps to reproduce it. Fixes come with a new
+release, so use the latest one.
 
 ## What fft protects against
 

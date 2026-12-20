@@ -2,9 +2,6 @@
 
 fft is one program with nothing else to set up. It runs on macOS and Linux, on ARM64 (such as Apple Silicon) and x86-64.
 
-> [!NOTE]
-> There are no releases yet. Until the first one, only [building from source](#from-source) and [Nix](nix.md) work.
-
 | Way | Good for |
 | --- | --- |
 | [Download](#download) | Any supported Mac or Linux machine |

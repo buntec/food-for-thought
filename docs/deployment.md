@@ -59,8 +59,7 @@ service's definition, shown above, has the options in use. Look at it **before**
 ## Docker Compose
 
 Download the Docker archive matching the Docker host's CPU and SHA256SUMS from
-the same [release](https://github.com/buntec/food-for-thought/releases). There is
-none yet, so Docker has to wait for the first one. Save [compose.yaml](../docker/compose.yaml)
+the same [release](https://github.com/buntec/food-for-thought/releases). Save [compose.yaml](../docker/compose.yaml)
 in a dedicated directory. From that directory, for example on ARM64, run
 
 ```sh

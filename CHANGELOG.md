@@ -1,8 +1,10 @@
 # Changelog
 
-See the [release and upgrade policy](docs/releases.md). There are no published versions yet.
+See the [release and upgrade policy](docs/releases.md).
 
-## Unreleased
+## 0.1.0 (2026-12-20)
+
+The first release.
 
 - [User guides](docs/getting-started.md) from installation to backups and remote access.
 - [Run in Docker or as a per-user launchd or systemd service](docs/deployment.md).

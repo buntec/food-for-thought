@@ -3,8 +3,7 @@
 [![CI](https://github.com/buntec/food-for-thought/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/buntec/food-for-thought/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-fft is a feed reader that you run yourself. It is one small program for macOS or Linux, with your feeds and everything you
-read in a single file on your own computer. No account and no cloud service.
+fft is a modern, self-hosted and extensible feed reader. It ships as a single static binary with the frontend embedded.
 
 ![The reader with folders and feeds on the left, a list of articles, and an open article about a lighthouse](docs/images/reader.png)
 
@@ -21,19 +20,12 @@ read in a single file on your own computer. No account and no cloud service.
 - **Easy to leave:** OPML import and export, a [command line](docs/cli.md) with JSON output, and an [HTTP API](docs/api.md).
 
 > [!NOTE]
-> Food for Thought is in early development. There are no releases yet, and anything may still change.
+> Food for Thought is in early development. Anything may still change, so read the [changelog](CHANGELOG.md) before you upgrade.
 
 ## Quick start
 
-Until the first release, build it with stable Rust, Node.js 24 and [just](https://just.systems/):
-
-```sh
-git clone https://github.com/buntec/food-for-thought.git
-cd food-for-thought
-just install
-```
-
-Or use [Nix](docs/nix.md). Releases will add [downloads, Homebrew and Docker](docs/installation.md). Then start it and open http://localhost:8003:
+[Download fft](docs/installation.md#download) for macOS or Linux, or install it with [Homebrew](docs/installation.md#homebrew),
+[Docker](docs/deployment.md#docker-compose), [Nix](docs/nix.md) or [from source](docs/installation.md#from-source). Then start it and open <http://localhost:8003>:
 
 ```sh
 fft serve

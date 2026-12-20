@@ -57,9 +57,6 @@ Before 23 March move both Linux jobs to native Ubuntu 24.04 runners with
    the same checks and prepares a GitHub draft. Review the notes, commit,
    archives and checksums. Only the maintainer publishes the draft.
 
-For the first release, also remove the notes that there are no releases yet from
-`README.md`, `CHANGELOG.md`, `SECURITY.md`, [installation.md](installation.md) and [deployment.md](deployment.md).
-
 For a local dry run, run `just build-frontend`, `cargo test --locked --release`,
 then `just build` to replace the test build with the production binary. On Intel
 Macs set `RUST_TEST_THREADS=1` for the tests as in CI. Finish with
