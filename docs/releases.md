@@ -95,7 +95,7 @@ signatures have a timestamp. A program on its own can't carry Apple's ticket, so
 Each Linux runner uses `bash scripts/image.sh target/packages/fft-vVERSION-linux-ARCH.tar.gz`
 with its verified native archive. It saves and reloads the compressed image
 before running `bash scripts/test-image.sh fft:VERSION` and
-`bash scripts/test-compose.sh VERSION`. The latter needs port 3000 free.
+`bash scripts/test-compose.sh VERSION`. The latter needs port 8003 free.
 Docker save archives include notices under /opt/fft. The workflow never logs
 into a registry or pushes images. Only publishing the draft makes the downloads
 public. Test launchd with `bash scripts/test-service.sh` after a release build

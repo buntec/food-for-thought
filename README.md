@@ -33,7 +33,7 @@ cd food-for-thought
 just install
 ```
 
-Or use [Nix](docs/nix.md). Releases will add [downloads, Homebrew and Docker](docs/installation.md). Then start it and open http://localhost:3000:
+Or use [Nix](docs/nix.md). Releases will add [downloads, Homebrew and Docker](docs/installation.md). Then start it and open http://localhost:8003:
 
 ```sh
 fft serve

@@ -13,7 +13,7 @@ in a logged-in desktop session on macOS or a systemd user session on Linux.
 fft service install
 ```
 
-This starts `fft serve` now and at login. Open http://localhost:3000.
+This starts `fft serve` now and at login. Open http://localhost:8003.
 Use `fft service install --tailscale` for [native Tailscale access](remote-access.md#tailscale).
 It needs a Tailscale installation visible to the service.
 The manager gets absolute executable, config and data paths. Linux keeps the
@@ -24,7 +24,7 @@ For custom directories, pass the same flags each time, for example
 
 For password listeners, run `fft set-password` first. Installation checks the
 hash before changing any service. Check the URL or inspect the job
-if startup fails (for example if the port is taken).
+if startup fails, for example because [port 8003 is taken](configuration.md#server).
 
 | System | Service definition | Status |
 |---|---|---|
@@ -78,7 +78,7 @@ docker compose run --rm fft set-password
 docker compose up -d --wait
 ```
 
-Open **http://localhost:3000** and sign in. The hostname must match exactly.
+Open **http://localhost:8003** and sign in. The hostname must match exactly.
 The same password command rotates it. Only the hash is stored. The server
 refuses to start without it. Check `docker compose logs fft` for errors.
 Run CLI commands with `docker compose exec fft /opt/fft/fft list`, for example.
@@ -108,6 +108,13 @@ To import feeds from a file, use the reader, or on the command line:
 docker compose exec -T fft /opt/fft/fft import /dev/stdin < subscriptions.opml
 ```
 
+### Another port
+
+If port 8003 is taken on the host, Compose says that it can't bind it. In `compose.yaml`, change only the first number, for
+example to `"127.0.0.1:8013:8003"`. In `config.toml`, change only `origin`, to `http://localhost:8013`, and keep `bind`.
+Copy the file out and back as above, then run `docker compose up -d --wait`. If the container doesn't exist yet, create it
+with `docker compose create` first.
+
 ### Docker over Tailscale
 
 Run [Tailscale Serve](https://tailscale.com/kb/1242/tailscale-serve) on the
@@ -118,11 +125,12 @@ try to sign in. The native owner and allow list and Open on phone setup
 do not apply. Proxied clients share a sign-in rate limit and can share a connection
 limit when Docker presents the same source address for all of them.
 
-1. Check `tailscale serve status` and use a free HTTPS port. For port 443,
-   change only the listener's `origin` to the host's full HTTPS origin,
-   for example `https://reader.example.ts.net`, and restart fft. For 8443
-   include `:8443` in the origin and change the command below too.
-2. Run `tailscale serve --https=443 http://127.0.0.1:3000` on the host.
+1. Check with `tailscale serve status` that HTTPS port 8003 is free. Change
+   only the listener's `origin` to the host's full HTTPS origin, for example
+   `https://reader.example.ts.net:8003`, and restart fft. For another port
+   change it in the origin and the command below. Leave out `:443` in the origin.
+2. Run `tailscale serve --https=8003 http://127.0.0.1:8003` on the host.
+   If you [published another port](#another-port), use that one in `http://127.0.0.1:8003`.
    Follow any instructions to enable HTTPS. Keep it in the foreground.
 3. Visit the printed URL on your phone over Tailscale and sign in.
    The localhost URL now fails the Host check. Stop Serve with Ctrl-C before

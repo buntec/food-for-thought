@@ -25,7 +25,7 @@ fn json_config_reports_the_effective_listener_settings() {
         serde_json::from_str(&success(fft(tmp.path()).args(["config", "--json"]))).unwrap()
     };
     let default = config();
-    assert_eq!(default["port"], 3000);
+    assert_eq!(default["port"], 8003);
     assert!(default.get("listeners").is_none());
 
     fs::create_dir(tmp.path().join("config")).unwrap();
@@ -79,7 +79,7 @@ fn environment_overrides_are_read_only_and_missing_config_uses_defaults() {
     assert!(output.contains(&tmp.path().join("config/config.toml").display().to_string()));
     assert!(output.contains(&tmp.path().join("data").display().to_string()));
     assert!(output.contains("Log level: info"));
-    assert!(output.contains("Port: 3000"));
+    assert!(output.contains("Port: 8003"));
     assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
 }
 

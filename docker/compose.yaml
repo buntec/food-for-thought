@@ -4,7 +4,7 @@ services:
     init: true
     pull_policy: never
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:8003:8003"
     volumes:
       - data:/data
       - config:/config

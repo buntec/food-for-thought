@@ -19,7 +19,7 @@ Unknown keys and invalid values are errors. Restart fft after a change. With the
 
 | Setting | Default | Contents |
 | --- | --- | --- |
-| `port` | `3000` | Port on 127.0.0.1. `fft serve --port` overrides it. Not used with `listeners` |
+| `port` | `8003` | Port on 127.0.0.1, and [on the tailnet](remote-access.md#the-port). `fft serve --port` overrides it. Not used with `listeners` |
 | `log_level` | `"info"` | `off`, `error`, `warn`, `info`, `debug` or `trace` |
 | `tailscale.allow` | `[]` | Tailscale logins that may use the reader, besides the owner of this machine. See [Tailscale](remote-access.md#tailscale) |
 | `network.local_hosts` | `[]` | Hosts [on your own network](#feeds-on-your-own-network) that anything may lead to |
@@ -49,8 +49,12 @@ are in the library too, so change those in the reader or with the [command line]
 
 ## Server
 
-By default `fft serve` binds only to 127.0.0.1. Set `port` in config.toml (default 3000) or override it with
+By default `fft serve` binds only to 127.0.0.1. Set `port` in config.toml (default 8003) or override it with
 `fft serve --port`. Port 0 lets the OS choose a port. The server logs its address at info level.
+
+If another program uses port 8003, fft doesn't start and says `cannot bind 127.0.0.1:8003`. Choose a free port, such as
+`port = 8013`, and open http://localhost:8013 instead. `lsof -nP -iTCP:8003 -sTCP:LISTEN` shows what uses the port, or
+`ss -ltnp 'sport = :8003'` on Linux. In Docker, [change the published port](deployment.md#another-port).
 
 On Ctrl-C the server gives active requests up to five seconds to finish. Press Ctrl-C again to stop waiting.
 On Unix, SIGTERM works the same way.
@@ -59,7 +63,7 @@ On Unix, SIGTERM works the same way.
 
 For multiple listeners, add one `[[listeners]]` table per socket as shown in
 [config.example.toml](../config.example.toml). This replaces the default listener and disables
-`--port`. Use an IP and port for `bind`. The default allowed origin is the bound HTTP address
+`--port`. The first one's port is also the one [on the tailnet](remote-access.md#the-port). Use an IP and port for `bind`. The default allowed origin is the bound HTTP address
 (also localhost on loopback). Set `origin` to the exact browser origin, including scheme and any
 nonstandard port, without a trailing slash, for a hostname, wildcard bind, scoped IPv6 address or reverse proxy.
 Preserve the original Host and Origin headers. Requests other than GET and HEAD require Origin.

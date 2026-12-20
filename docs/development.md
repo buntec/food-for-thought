@@ -37,7 +37,7 @@ Plain `cargo build` and `cargo test` need no frontend setup.
 
 Vite serves the page, normally at http://127.0.0.1:5173, and proxies `/api` to the backend. Try `/api/health`
 to check the connection. The debug backend serves only the API. `just dev` runs it on port 3100, so that an
-installed fft can keep port 3000. Use `just dev_port=4000 dev` for another port. Without just, set
+installed fft can keep port 8003. Use `just dev_port=4000 dev` for another port. Without just, set
 `FFT_BACKEND_PORT` to tell Vite where the backend is.
 
 ## Frontend
@@ -57,7 +57,7 @@ Some files in the repository are generated. Run these in `frontend/` after chang
 ## Standalone release
 
 `just build` builds the frontend and then `target/release/fft`, which embeds it. Only the binary is needed
-at runtime. It serves http://127.0.0.1:3000 with the default settings. If you run `cargo build --release`
+at runtime. It serves http://127.0.0.1:8003 with the default settings. If you run `cargo build --release`
 yourself, build the frontend first with `just build-frontend`. Cargo fails if the built page or its assets
 are missing from `frontend/dist`.
 

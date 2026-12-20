@@ -119,6 +119,8 @@ pub(super) struct Access {
     /// Set while some leftover could not be ended.
     unclean: Arc<AtomicBool>,
     options: Arc<TailscaleOptions>,
+    /// The port to publish on if it is free and no other was used before.
+    preferred: u16,
     data_dir: PathBuf,
     timing: Timing,
 }
@@ -156,7 +158,7 @@ pub(super) async fn switch(
 }
 
 impl Access {
-    pub fn new(options: TailscaleOptions, data_dir: PathBuf) -> Self {
+    pub fn new(options: TailscaleOptions, preferred: u16, data_dir: PathBuf) -> Self {
         let saved = Saved::load(&data_dir).unwrap_or_else(|error| {
             tracing::warn!(%error, "cannot read Tailscale state");
             Saved::default()
@@ -171,6 +173,7 @@ impl Access {
             reserved: Arc::default(),
             unclean: Arc::default(),
             options: Arc::new(options),
+            preferred,
             data_dir,
             timing: Timing::default(),
         }
@@ -370,7 +373,7 @@ impl Access {
         let last = Saved::load(&self.data_dir)
             .ok()
             .and_then(|saved| saved.port);
-        let port = tailscale.free_port(&machine, last).await?;
+        let port = tailscale.free_port(&machine, last, self.preferred).await?;
         Ok(Address {
             tailscale,
             machine,
@@ -697,7 +700,7 @@ mod tests {
             allow: Vec::new(),
             executable: executable.clone(),
         };
-        let mut access = Access::new(options, dir.path().to_owned());
+        let mut access = Access::new(options, 443, dir.path().to_owned());
         access.timing = Timing {
             check: Duration::from_millis(10),
             retry: Duration::from_millis(10),

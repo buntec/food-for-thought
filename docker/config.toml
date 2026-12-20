@@ -1,4 +1,4 @@
 [[listeners]]
-bind = "0.0.0.0:3000"
+bind = "0.0.0.0:8003"
 auth = "password"
-origin = "http://localhost:3000"
+origin = "http://localhost:8003"

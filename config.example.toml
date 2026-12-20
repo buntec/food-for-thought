@@ -4,8 +4,9 @@
 # Maximum server log verbosity (off, error, warn, info, debug, trace).
 log_level = "info"
 
-# HTTP port on 127.0.0.1. Override with fft serve --port.
-port = 3000
+# HTTP port on 127.0.0.1, also used for HTTPS on the tailnet if it is free there.
+# Override with fft serve --port.
+port = 8003
 
 # Tailscale logins that may use the reader in addition to this machine's owner.
 # They share your feeds and what is read. Applies to fft serve --tailscale.
@@ -20,7 +21,7 @@ port = 3000
 # Explicit listeners replace the default listener and ignore port above.
 # Uncomment the ones you need. Only password may bind outside loopback.
 # [[listeners]]
-# bind = "127.0.0.1:3000"
+# bind = "127.0.0.1:8003"
 # auth = "local"
 
 # Run fft set-password first. This example expects an HTTPS reverse proxy.

@@ -5,7 +5,7 @@ COPY --chown=65532:65532 volumes/ /
 ENV FFT_CONFIG_DIR=/config FFT_DATA_DIR=/data
 USER 65532:65532
 VOLUME ["/config", "/data"]
-EXPOSE 3000
+EXPOSE 8003
 HEALTHCHECK --interval=30s --start-period=10s --timeout=5s CMD ["/opt/fft/fft", "container-health"]
 STOPSIGNAL SIGTERM
 ENTRYPOINT ["/opt/fft/fft"]

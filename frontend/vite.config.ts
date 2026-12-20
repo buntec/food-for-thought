@@ -3,7 +3,7 @@ import { gzipSync } from 'node:zlib'
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 
-const target = `http://127.0.0.1:${process.env.FFT_BACKEND_PORT ?? 3000}`
+const target = `http://127.0.0.1:${process.env.FFT_BACKEND_PORT ?? 8003}`
 
 // fft serves these to browsers that accept them, which matters on a slow connection.
 const compress: Plugin = {

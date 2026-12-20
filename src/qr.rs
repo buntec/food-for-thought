@@ -46,7 +46,7 @@ pub(crate) fn terminal(rows: &[String]) -> String {
 mod tests {
     use super::*;
 
-    const URL: &str = "https://laptop.tail1234.ts.net:8443";
+    const URL: &str = "https://laptop.tail1234.ts.net:8003";
 
     /// Reads a code like a camera, from dark and light modules.
     fn scan(modules: &[Vec<bool>]) -> String {
