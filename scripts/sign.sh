@@ -35,6 +35,10 @@ security unlock-keychain -p "$password" "$keychain"
 printf '%s' "$MACOS_CERTIFICATE_P12" | base64 --decode > "$work/certificate.p12"
 security import "$work/certificate.p12" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
 security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
+# On macOS 15 codesign needs the keychain on the search list too. Deleting it takes it off again.
+searched=()
+while read -r path; do searched+=("$path"); done < <(security list-keychains -d user | tr -d '"')
+security list-keychains -d user -s "$keychain" ${searched[@]+"${searched[@]}"}
 identity=$(security find-identity -p codesigning "$keychain" | awk '/"Developer ID Application: / {print $2; exit}')
 if [[ -z $identity ]]; then
     echo "No Developer ID Application identity in MACOS_CERTIFICATE_P12" >&2
