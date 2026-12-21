@@ -390,6 +390,14 @@ async fn discovery_subscription_and_management() {
         204,
     )
     .await;
+    for (id, title, status, code) in [
+        (1, " \t", 400, "invalid_request"),
+        (99, "X", 404, "not_found"),
+    ] {
+        let input = json!({"custom_title":title,"folder_id":null,"fetch_interval_seconds":null});
+        let error = request(&app, "PUT", &format!("feeds/{id}"), input, status).await;
+        assert_eq!(error["code"], code);
+    }
     // Discovery must stop before fetching an existing feed, including when
     // following an advertised link or a permanent redirect.
     let choices = request(&app, "POST", "feeds", json!({"url":origin}), 200).await;
@@ -419,8 +427,8 @@ async fn discovery_subscription_and_management() {
     );
     assert_eq!(read(&app, "feeds").await[0]["custom_title"], "Mine");
     assert_eq!(
-        db.feed_summaries().await.unwrap()[0].title.as_deref(),
-        Some("Mine")
+        db.feed_summaries().await.unwrap()[0].display_title(),
+        "Mine"
     );
     assert_eq!(
         db.recent_entries(1).await.unwrap()[0].feed_title.as_deref(),

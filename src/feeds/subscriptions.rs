@@ -9,11 +9,26 @@ pub struct FeedSummary {
     pub source: String,
     pub id: i64,
     pub url: String,
+    /// The publisher's title.
     pub title: Option<String>,
+    /// The name the user gave the feed instead.
+    pub custom_title: Option<String>,
     pub folder_id: Option<i64>,
     pub folder: Option<String>,
     pub unread: i64,
     pub last_error: Option<String>,
+    /// None uses the default interval.
+    pub fetch_interval_seconds: Option<u32>,
+}
+
+impl FeedSummary {
+    /// The name the reader shows.
+    pub fn display_title(&self) -> &str {
+        self.custom_title
+            .as_deref()
+            .or(self.title.as_deref())
+            .unwrap_or(&self.url)
+    }
 }
 
 #[derive(Serialize)]
@@ -127,9 +142,10 @@ impl Storage {
     pub async fn feed_summaries(&self) -> Result<Vec<FeedSummary>, StorageError> {
         self.read(|db| {
             db.prepare(
-                "SELECT f.id,f.url,coalesce(f.custom_title,f.title),f.last_error,
+                "SELECT f.id,f.url,f.title,f.last_error,
             (SELECT count(*) FROM entries e JOIN entry_state s ON s.entry_id=e.id
-             WHERE e.feed_id=f.id AND s.read_at IS NULL), f.source,f.folder_id,d.name
+             WHERE e.feed_id=f.id AND s.read_at IS NULL), f.source,f.folder_id,d.name,
+             f.custom_title,f.fetch_interval_seconds
              FROM feeds f LEFT JOIN folders d ON d.id=f.folder_id ORDER BY f.id",
             )?
             .query_map([], |row| {
@@ -142,6 +158,8 @@ impl Storage {
                     unread: row.get(4)?,
                     folder_id: row.get(6)?,
                     folder: row.get(7)?,
+                    custom_title: row.get(8)?,
+                    fetch_interval_seconds: row.get(9)?,
                 })
             })?
             .collect()
@@ -191,13 +209,16 @@ impl Storage {
     }
 
     /// Commit a validated subscription and its first articles together. Returns (id, created).
+    /// An existing subscription keeps its folder.
     pub async fn subscribe(
         &self,
         config: FeedConfig,
         result: FetchResult,
+        folder: Option<i64>,
         plugins: &super::PluginSource,
     ) -> Result<(i64, bool), StorageError> {
-        self.subscribe_in(config, result, None, Some(plugins)).await
+        self.subscribe_in(config, result, folder, Some(plugins))
+            .await
     }
 
     /// Commit a discovery selection without changing an existing subscription's settings.

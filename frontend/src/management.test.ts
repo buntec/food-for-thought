@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { trouble } from './management'
+import { every, trouble } from './management'
 import type { Feed } from './api.generated'
 
 const feed = { source: 'feed', last_error: 'failed', problem: 'server_error', gone_at: null, retry_after_until: null } as Feed
@@ -16,4 +16,12 @@ test('describes the state of a failing feed', () => {
   expect(trouble({ ...feed, source: 'plugin:news', problem: 'other' })?.help).not.toContain('address')
   expect(trouble({ ...feed, source: 'css', problem: 'other' })?.help).toContain('selectors')
   expect(trouble({ ...feed, source: 'css' })?.title).toBe('The site has a problem')
+})
+
+test('names any refresh interval the CLI can set', () => {
+  expect(every(7200)).toBe('Every 2 hours')
+  expect(every(86400)).toBe('Every day')
+  expect(every(5400)).toBe('Every 90 minutes')
+  expect(every(61)).toBe('Every 61 seconds')
+  expect(every(1)).toBe('Every second')
 })

@@ -9,6 +9,10 @@ See the [release and upgrade policy](docs/releases.md).
   The library moves to schema 17, which counts transform changes. `fft plugin list --json` adds each plugin's `config`.
 - Install with `brew install buntec/tap/fft`, and upgrade with `brew upgrade`. See [upgrading](docs/upgrading.md#homebrew) if you
   installed 0.1.0 from a tap of your own.
+- Name feeds with `fft rename` and choose how often they are refreshed with `fft interval`. `fft add --folder`
+  and `fft refresh --folder` work on a folder. See [feed settings](docs/cli.md#feed-settings).
+- `fft list --json` has the publisher's `title` next to your `custom_title` and the `fetch_interval_seconds`.
+  Before, `title` was your name for the feed if you had given it one.
 - `fft url ID URL` corrects a feed's address and keeps its articles, as the reader's
   “Change address” does. See [changing a feed's address](docs/cli.md#change-a-feeds-address).
 - [Mark articles read or unread and star them](docs/cli.md#read-and-star-articles) from the command line
