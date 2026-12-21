@@ -5,6 +5,7 @@
 | `fft serve` | Run the [reader](getting-started.md) and refresh feeds. `--port` overrides the [port](configuration.md#server), `--tailscale` adds [your other devices](remote-access.md#tailscale) |
 | `fft service install`, `fft service remove` | Run it [in the background](deployment.md#native-service), from login, or stop that. `--tailscale` as above |
 | `fft add` | Follow [a feed, site or page](#add-a-feed) |
+| `fft url` | [Correct a feed's address](#change-a-feeds-address), keeping its articles |
 | `fft list` | Show feeds with their IDs, unread counts and errors |
 | `fft rename`, `fft interval` | Name a feed and choose how often it is refreshed: [feed settings](#feed-settings) |
 | `fft refresh` | Fetch [now](#refresh), all feeds, a folder or some |
@@ -35,6 +36,7 @@ While running, `fft serve` automatically refreshes due feeds and streams
 ```sh
 fft add https://example.org/
 fft add https://example.org/ --select https://example.org/atom.xml
+fft url 1 https://example.org/new-feed.xml
 fft import subscriptions.opml
 fft export > subscriptions.opml
 fft folder create News
@@ -118,6 +120,28 @@ fft add https://example.org/ --plugin news --config '{"topic":"arts"}'
 `fft list` shows the source as `plugin:news`. If the plugin breaks or goes missing,
 your articles stay available. Restore the file and run `fft refresh` to try again.
 The [tutorial](plugins.md) shows how to write one.
+
+## Change a feed's address
+
+When a feed has moved without a redirect, give it its new feed or site URL with
+`fft url ID URL`. Discovery works as for [`add`](#add-a-feed), including the prompt,
+`--select` and exit 2 with `choices`. The address changes only together with a
+successful fetch of the new one, so a failure leaves the feed as it was. Articles,
+their read, starred and tag state, the folder, interval and a name you gave the feed
+stay. The publisher's title comes from the new address, as on any refresh. Articles
+the publisher still has are matched as on any refresh, so they don't come back unread.
+
+```sh
+fft url 3 https://example.org/
+fft url 3 https://example.org/ --select 2
+```
+
+The old address is forgotten, so another subscription can use it. Another feed's
+address fails. So do feeds made with CSS selectors or a plugin, whose address is part
+of their settings. If discovery leads to the feed's current address, this refreshes it,
+including the publisher's retry deadline, and says so. If the feed's address changes
+while you choose, for example from another `fft url`, nothing changes and you can run
+it again. The JSON output is that of `add`, with `created` always false. In the reader, use “Change address” next to a feed with an error.
 
 ## Transforms
 
@@ -390,7 +414,7 @@ as an object with `error`. These commands differ:
 
 `list`, `entries` and `refresh` return arrays. Feeds have a nullable `folder_id` and `folder`, the folder's name,
 the publisher's nullable `title`, your nullable `custom_title` and `fetch_interval_seconds`, null for the default.
-Text output shows your name for a feed, else the publisher's title, else its address. `add` returns an object with `id`,
+Text output shows your name for a feed, else the publisher's title, else its address. `add` and `url` return an object with `id`,
 `created`, `url` and the nullable `title`. `remove` returns the deleted ID in `removed`.
 `read`, `unread`, `star` and `unstar` return the count of changed articles in `updated`.
 

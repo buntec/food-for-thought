@@ -3245,6 +3245,139 @@ mod subscriptions {
     }
 
     #[tokio::test]
+    async fn url_changes_the_address_and_keeps_the_articles() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let moved = Arc::new(AtomicBool::new(false));
+        let gone = moved.clone();
+        const OLD: &str = r#"<rss version="2.0"><channel><title>Old</title>
+            <item><guid>new</guid><title>New</title></item></channel></rss>"#;
+        const MOVED: &str = r#"<rss version="2.0"><channel><title>Moved</title>
+            <item><guid>new</guid><title>New</title></item></channel></rss>"#;
+        let site = serve_fixture(
+            Router::new()
+                .route(
+                    "/",
+                    get(|| async {
+                        axum::response::Html(
+                            r#"<link rel="alternate" type="application/rss+xml" href="/feed">
+                <link rel="alternate" type="application/rss+xml" href="/taken">"#,
+                        )
+                    }),
+                )
+                .route(
+                    "/old",
+                    get(move || async move {
+                        if gone.load(Ordering::SeqCst) {
+                            Err(StatusCode::NOT_FOUND)
+                        } else {
+                            Ok(OLD)
+                        }
+                    }),
+                )
+                .route("/feed", get(|| async { MOVED }))
+                .route("/mirror", get(|| async { MOVED }))
+                .route("/taken", get(|| async { JSON }))
+                .route(
+                    "/partly",
+                    get(|| async {
+                        axum::response::Html(
+                            r#"<link rel="alternate" type="application/rss+xml" href="/down">"#,
+                        )
+                    }),
+                )
+                .route("/down", get(|| async { StatusCode::SERVICE_UNAVAILABLE }))
+                .route(
+                    "/page",
+                    get(|| async {
+                        axum::response::Html(r#"<article><a href="/a">A</a></article>"#)
+                    }),
+                ),
+        )
+        .await;
+        let url = |path: &str| format!("{site}{path}");
+        let dir = root.join("config/plugins");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("news.lua"),
+            r#"return {name="news",api_version=1,hosts={},fetch=function(ctx)
+            return {entries={{id="x",title="First"}}} end}"#,
+        )
+        .unwrap();
+        run(root, &["add", &url("/old")], 0).await;
+        run(root, &["add", &url("/taken")], 0).await;
+        run(
+            root,
+            &["add", &url("/page"), "--item", "article", "--link", "a"],
+            0,
+        )
+        .await;
+        run(root, &["add", "example.org", "--plugin", "news"], 0).await;
+        let entries = run(root, &["search", "New", "--feed", "1"], 0).await;
+        let kept = entries[0]["id"].to_string();
+        run(root, &["tag", "add", "kept", &kept], 0).await;
+        moved.store(true, Ordering::SeqCst);
+        run(root, &["refresh", "1"], 3).await;
+        let failing = run(root, &["list"], 0).await;
+        assert!(failing[0]["last_error"].is_string());
+
+        // Each failure leaves the subscription as it was.
+        for (args, message) in [
+            (["url", "1", &url("/nowhere")], "404 Not Found"),
+            (["url", "1", &url("/partly")], &format!("{site}/down: ")),
+            (
+                ["url", "1", &url("/taken")],
+                "feed 2 already has this address",
+            ),
+            (["url", "3", &url("/feed")], "of a css subscription"),
+            (["url", "4", &url("/feed")], "of a plugin:news subscription"),
+            (["url", "9", &url("/feed")], "unknown feed 9"),
+        ] {
+            let error = run(root, &args, 1).await;
+            let error = error["error"].as_str().unwrap();
+            assert!(error.contains(message), "{error}");
+        }
+        assert_eq!(run(root, &["list"], 0).await, failing);
+
+        let choices = run(root, &["url", "1", &site], 2).await;
+        assert_eq!(choices["choices"], json!([url("/feed"), url("/taken")]));
+        assert_eq!(run(root, &["list"], 0).await, failing);
+
+        let changed = json!({"id":1,"created":false,"title":"Moved","url":url("/feed")});
+        let select = ["url", "1", &site, "--select", "1"];
+        assert_eq!(run(root, &select, 0).await, changed);
+        let feed = run(root, &["list"], 0).await[0].clone();
+        assert_eq!(feed["url"], url("/feed"));
+        assert!(feed["last_error"].is_null());
+        // The article matched by its ID keeps its tag.
+        let tagged = run(root, &["entries", "--tag", "1"], 0).await;
+        assert_eq!(tagged.as_array().unwrap().len(), 1);
+        assert_eq!(tagged[0]["id"].to_string(), kept);
+        assert_eq!(tagged[0]["feed_title"], "Moved");
+
+        // Text output tells a new address from a refresh of the current one.
+        for (path, status) in [
+            ("/feed", "Refreshed feed 1, its address is unchanged"),
+            ("/mirror", "Changed the address of feed 1"),
+        ] {
+            let text = Command::from(super::fft(root))
+                .args(["url", "1", &url(path)])
+                .output()
+                .await
+                .unwrap();
+            assert!(text.status.success(), "{text:?}");
+            assert_eq!(
+                String::from_utf8(text.stdout).unwrap(),
+                format!("{status}  Moved  {site}{path}\n")
+            );
+        }
+        assert_eq!(
+            run(root, &["search", "New", "--feed", "1"], 0).await[0]["id"].to_string(),
+            kept
+        );
+    }
+
+    #[tokio::test]
     async fn prefers_local_paths_and_collapses_identical_guesses() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();

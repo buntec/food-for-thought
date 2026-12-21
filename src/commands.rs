@@ -1,9 +1,9 @@
 use crate::CliError;
 use fft_core::{
     feeds::{
-        DEFAULT_INTERVAL, Discovery, FeedChange, FeedChangeError, FeedConfig, FeedSource, MarkRead,
-        PluginSource, Refresh, Scheduler, Skip, Source, StateChange, TransformError, clean_name,
-        discover,
+        AddressChange, AddressError, Candidate, DEFAULT_INTERVAL, Discovery, FeedChange,
+        FeedChangeError, FeedConfig, FeedSource, MarkRead, PluginSource, Refresh, Scheduler, Skip,
+        Source, StateChange, TransformError, clean_name, discover, find_address,
     },
     network::NetworkConfig,
     plugins::Plugins,
@@ -79,6 +79,15 @@ pub enum Command {
         /// Use the default interval of one hour again
         #[arg(long)]
         default: bool,
+    },
+    /// Change a feed's address, keeping its articles and settings
+    Url {
+        id: i64,
+        /// Feed or site URL
+        url: String,
+        /// Choose a discovered feed by URL or 1-based number
+        #[arg(long)]
+        select: Option<String>,
     },
     /// Show or replace the ordered transform list for a feed or all feeds
     Transforms {
@@ -659,6 +668,9 @@ impl Command {
                     .map_err(|e| folder_error(folder, e))?;
                 added(&db, id, created, json, &[]).await
             }
+            Self::Url { id, url, select } => {
+                change_url(db, id, url, select, interactive, json, plugins, network).await
+            }
             Self::Remove { id, yes } => {
                 let feed = db.feed(id).await.map_err(|e| feed_error(Some(id), e))?;
                 if !yes {
@@ -1017,10 +1029,29 @@ async fn add(
     let config = FeedConfig::builtin(parse_url(&url)?.into());
     let http = network.client()?;
     let source = PluginSource::new(plugins, http.clone(), db.clone());
-    let mut feeds = discover(&db, http, config).await?;
+    let feeds = discover(&db, http, config).await?;
     if feeds.is_empty() {
         return Err(CliError::Message("no feeds found".into()));
     }
+    let candidate = pick(feeds, select, interactive(json), None)?;
+    let result = candidate
+        .result
+        .map_err(|e| CliError::Message(format!("{}: {e}", candidate.config.url)))?;
+    let (id, created) = db
+        .subscribe_discovered(candidate.config, result, folder, Some(&source))
+        .await
+        .map_err(|e| folder_error(folder, e))?;
+    added(&db, id, created, json, &[]).await
+}
+
+/// Choose one candidate: the only one, the one given with `--select`, or one from a
+/// prompt. Exit 2 with the choices otherwise. `replacing` is the feed whose address changes.
+fn pick(
+    mut feeds: Vec<Candidate>,
+    select: Option<String>,
+    interactive: bool,
+    replacing: Option<i64>,
+) -> Result<Candidate> {
     let urls: Vec<_> = feeds.iter().map(|f| f.config.url.clone()).collect();
     let failures: String = feeds
         .iter()
@@ -1037,9 +1068,12 @@ async fn add(
             return Err(CliError::Message(failures.trim_end().into()));
         }
         None if feeds.len() == 1 => "1".into(),
-        None if interactive(json) => {
+        None if interactive => {
             for (i, feed) in feeds.iter().enumerate() {
                 let label = match &feed.result {
+                    Ok(Discovery::Existing { id, .. }) if Some(*id) == replacing => {
+                        "current address".into()
+                    }
                     Ok(Discovery::Existing { id, .. }) => format!("already subscribed (feed {id})"),
                     Ok(Discovery::Fetched(result)) => plain(
                         result
@@ -1057,15 +1091,61 @@ async fn add(
         None => return Err(CliError::Choices { urls, failures }),
     };
     let index = choice(&selection, &urls).ok_or(CliError::Choices { urls, failures })?;
-    let candidate = feeds.swap_remove(index);
-    let result = candidate
-        .result
-        .map_err(|e| CliError::Message(format!("{}: {e}", candidate.config.url)))?;
-    let (id, created) = db
-        .subscribe_discovered(candidate.config, result, folder, Some(&source))
+    Ok(feeds.swap_remove(index))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn change_url(
+    db: Storage,
+    id: i64,
+    url: String,
+    select: Option<String>,
+    interactive: bool,
+    json: bool,
+    plugins: Plugins,
+    network: &NetworkConfig,
+) -> Result<()> {
+    let url = parse_url(&url)?;
+    let http = network.client()?;
+    let address_error = |error| match error {
+        AddressError::Storage(error) => feed_error(Some(id), error),
+        error => CliError::Message(plain(&error.to_string())),
+    };
+    let found = find_address(&db, http.clone(), id, url)
         .await
-        .map_err(|e| folder_error(folder, e))?;
-    added(&db, id, created, json, &[]).await
+        .map_err(address_error)?;
+    // The prompt can wait a long time. replace_address checks that `from` still holds.
+    let candidate = pick(found.candidates, select, interactive, Some(id))?;
+    let address = candidate.config.url.clone();
+    let source = PluginSource::new(plugins, http.clone(), db.clone());
+    let scheduler = Scheduler::new(db.clone(), FeedSource::new(http)).with_plugins(source);
+    let status = match scheduler.replace_address(id, &found.from, candidate).await {
+        Ok(AddressChange::Replaced) => format!("Changed the address of feed {id}"),
+        Ok(AddressChange::Refreshed(refresh)) => {
+            if let Some(error) = Outcome::new(id, false, Ok(refresh)).error {
+                return Err(CliError::Message(format!("{}: {error}", plain(&address))));
+            }
+            format!("Refreshed feed {id}, its address is unchanged")
+        }
+        Err(AddressError::Fetch(error)) => {
+            return Err(CliError::Message(format!("{}: {error}", plain(&address))));
+        }
+        Err(error) => return Err(address_error(error)),
+    };
+    let feed = db.feed(id).await?;
+    let title = feed.details.title;
+    if json {
+        let result = json!({"id":id,"created":false,"title":title,"url":feed.config.url});
+        writeln!(io::stdout(), "{result}")?;
+    } else {
+        writeln!(
+            io::stdout(),
+            "{status}  {}  {}",
+            plain(title.as_deref().unwrap_or("(untitled)")),
+            plain(&feed.config.url)
+        )?;
+    }
+    Ok(())
 }
 
 #[derive(Serialize)]
