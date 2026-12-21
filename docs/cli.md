@@ -353,6 +353,7 @@ as an object with `error`. These commands differ:
 
 `list`, `entries` and `refresh` return arrays. Feeds have a nullable `folder_id` and `folder`, the folder's name. `add` returns an object with `id`,
 `created`, `url` and the nullable `title`. `remove` returns the deleted ID in `removed`.
+`read`, `unread`, `star` and `unstar` return the count of changed articles in `updated`.
 
 | Exit | Meaning |
 | --- | --- |
