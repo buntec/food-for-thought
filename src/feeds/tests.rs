@@ -1,6 +1,6 @@
 use super::*;
 use serde_json::json;
-use std::convert::Infallible;
+use std::{convert::Infallible, num::NonZeroU32};
 
 struct Fake(Vec<Entry>);
 
@@ -854,4 +854,105 @@ async fn one_response_adds_a_limited_number_of_entries() {
         .await
         .unwrap();
     assert_eq!(first, 1);
+}
+
+#[tokio::test]
+async fn feed_settings_change_together_or_not_at_all() {
+    let (_dir, db, id) = setup().await;
+    let changes = || async {
+        db.read(|db| db.query_row("SELECT feeds FROM library_changes", [], |r| r.get(0)))
+            .await
+            .unwrap()
+    };
+    let settings = || async {
+        db.read(move |db| {
+            db.query_row(
+                "SELECT custom_title,folder_id,fetch_interval_seconds,next_fetch_at
+                 FROM feeds WHERE id=?",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+        })
+        .await
+        .unwrap()
+    };
+    type Settings = (Option<String>, Option<i64>, Option<u32>, Option<i64>);
+    db.write(move |db| {
+        db.execute(
+            "UPDATE feeds SET last_success_at=1000,next_fetch_at=4600,error_count=0 WHERE id=?",
+            [id],
+        )
+    })
+    .await
+    .unwrap();
+    let before: Settings = settings().await;
+    let folder = before.1;
+    let start: i64 = changes().await;
+
+    let title = |title: &str| FeedChange {
+        custom_title: Some(Some(title.into())),
+        ..Default::default()
+    };
+    for invalid in ["", " \t", "A\0B"] {
+        assert!(matches!(
+            db.change_feed(id, title(invalid)).await,
+            Err(FeedChangeError::InvalidName)
+        ));
+    }
+    assert!(matches!(
+        db.change_feed(99, title("Mine")).await,
+        Err(FeedChangeError::UnknownFeed(99))
+    ));
+    let everything = FeedChange {
+        custom_title: Some(Some("Mine".into())),
+        folder_id: Some(Some(99)),
+        fetch_interval_seconds: Some(NonZeroU32::new(60)),
+    };
+    assert!(matches!(
+        db.change_feed(id, everything).await,
+        Err(FeedChangeError::UnknownFolder(99))
+    ));
+    assert_eq!(settings().await, before);
+    assert_eq!(changes().await, start);
+
+    db.change_feed(id, title("  Mine \n")).await.unwrap();
+    let interval = FeedChange {
+        fetch_interval_seconds: Some(NonZeroU32::new(7200)),
+        ..Default::default()
+    };
+    db.change_feed(id, interval).await.unwrap();
+    assert_eq!(
+        settings().await,
+        (Some("Mine".into()), folder, Some(7200), Some(8200))
+    );
+    // Open readers hear about each change, also from another process.
+    assert_eq!(changes().await, start + 2);
+    assert_eq!(
+        db.feed_summaries().await.unwrap()[0].display_title(),
+        "Mine"
+    );
+
+    let reset = FeedChange {
+        custom_title: Some(None),
+        folder_id: Some(None),
+        fetch_interval_seconds: Some(None),
+    };
+    db.change_feed(id, reset).await.unwrap();
+    assert_eq!(settings().await, (None, None, None, Some(4600)));
+    let summary = &db.feed_summaries().await.unwrap()[0];
+    assert_eq!(summary.display_title(), "https://example.org");
+    assert_eq!(summary.custom_title, None);
+    assert_eq!(summary.fetch_interval_seconds, None);
+}
+
+#[tokio::test]
+async fn folder_feed_ids_tell_an_empty_folder_from_an_unknown_one() {
+    let (_dir, db, id) = setup().await;
+    let news = db.feeds().await.unwrap()[0].folder_id.unwrap();
+    let empty = db.ensure_folder("Empty".into()).await.unwrap();
+    assert_eq!(db.folder_feed_ids(news).await.unwrap(), Some(vec![id]));
+    assert_eq!(db.folder_feed_ids(empty).await.unwrap(), Some(vec![]));
+    assert_eq!(db.folder_feed_ids(99).await.unwrap(), None);
+    assert!(db.folder_exists(empty).await.unwrap());
+    assert!(!db.folder_exists(99).await.unwrap());
 }

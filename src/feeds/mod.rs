@@ -22,7 +22,9 @@ mod problem;
 pub use problem::Problem;
 mod scheduler;
 pub(crate) use scheduler::store_interval;
-pub use scheduler::{Refresh, Scheduler, Skip};
+pub use scheduler::{DEFAULT_INTERVAL, Refresh, Scheduler, Skip};
+mod settings;
+pub use settings::{FeedChange, FeedChangeError, clean_name};
 #[cfg(test)]
 mod tests;
 

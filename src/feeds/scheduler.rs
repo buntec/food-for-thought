@@ -10,7 +10,8 @@ use std::{
 };
 use tokio::{sync::watch, task::JoinSet, time::Instant};
 
-pub(super) const DEFAULT_INTERVAL: u32 = 3600;
+/// How often to refresh a feed without an interval of its own, in seconds.
+pub const DEFAULT_INTERVAL: u32 = 3600;
 const MAX_FETCHES: usize = 16;
 
 #[derive(Debug)]
@@ -69,7 +70,7 @@ impl Drop for FetchLock {
 pub struct Scheduler {
     shutdown: Option<watch::Receiver<()>>,
     progress: Option<Progress>,
-    db: Storage,
+    pub(super) db: Storage,
     pub(crate) plugins: Option<super::PluginSource>,
     source: Arc<dyn Source<Error = FetchError>>,
     interval: u32,
