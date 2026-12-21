@@ -433,9 +433,10 @@ async fn a_corrected_address_drops_the_icon_at_once() {
     library.check(0).await;
     assert_eq!(library.stored().await, 1);
     let config = FeedConfig::builtin("https://other.example/feed".into());
+    let from = library.db.feed(id).await.unwrap().config.url;
     let replaced = library
         .db
-        .replace_url(id, config, FetchResult::default(), 3600, None)
+        .replace_url(id, from, config, FetchResult::default(), 3600, None)
         .await;
     assert!(replaced.unwrap());
     assert_eq!(library.stored().await, 0);

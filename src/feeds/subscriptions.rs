@@ -219,11 +219,14 @@ impl Storage {
     }
 
     /// Point a subscription at a feed fetched from another address, keeping its
-    /// settings, articles and their state. Returns false if another
-    /// subscription already uses the address or a concurrent refresh changed the matches.
+    /// settings, articles and their state. Returns false if the subscription no
+    /// longer has the address `from`, another subscription already uses the new
+    /// one, or a concurrent refresh changed the matches. Fails with
+    /// `QueryReturnedNoRows` if the subscription is gone.
     pub async fn replace_url(
         &self,
         id: i64,
+        from: String,
         config: FeedConfig,
         result: FetchResult,
         default_interval: u32,
@@ -233,6 +236,13 @@ impl Storage {
         let batch = super::transform::prepare(self, Some(id), &config.url, result, plugins).await?;
         self.write(move |db| {
             let tx = db.transaction()?;
+            // The fetch may be older than a change by another process. A removed
+            // feed fails with QueryReturnedNoRows, as for any unknown feed.
+            let current: String =
+                tx.query_row("SELECT url FROM feeds WHERE id=?", [id], |row| row.get(0))?;
+            if current != from {
+                return Ok(false);
+            }
             if existing(&tx, &config, batch.result.permanent_url.as_deref())?
                 .is_some_and(|owner| owner != id)
             {
