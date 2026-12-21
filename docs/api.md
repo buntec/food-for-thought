@@ -87,7 +87,7 @@ To correct a feed's address, PUT a feed or site URL to /feeds/{id}/url. Discover
 for a new subscription, including `choices` to pick from and PUT again. The address changes
 only together with a successful fetch, so a failed attempt leaves the subscription as it was.
 Articles, their state and the feed's settings stay. Another subscription's URL returns
-`conflict`, and plugin and CSS feeds return `unsupported`. If discovery leads to the feed's current
+`conflict`, as does a feed whose address changed during the request, and plugin and CSS feeds return `unsupported`. If discovery leads to the feed's current
 address, this acts as a refresh of that feed, including its publisher's retry deadline. The old address can be followed again.
 
 A null fetch_interval_seconds uses the default of one hour. Changing it reschedules healthy feeds.

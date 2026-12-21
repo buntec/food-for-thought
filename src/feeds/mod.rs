@@ -10,7 +10,7 @@ pub use subscriptions::{EntrySummary, FeedSummary, FeedUrlError};
 mod discovery;
 pub use discovery::{Candidate, Discovery, DiscoveryError, discover};
 mod address;
-pub use address::{AddressChange, AddressError, find_address};
+pub use address::{AddressChange, AddressError, Addresses, find_address};
 pub(crate) mod transform;
 pub use transform::Transform;
 pub(crate) mod plugin;

@@ -817,25 +817,27 @@ async fn change_url(
         AddressError::Storage(error) => feed_error(Some(id), error),
         error => CliError::Message(plain(&error.to_string())),
     };
-    let feeds = find_address(&db, http.clone(), id, url)
+    let found = find_address(&db, http.clone(), id, url)
         .await
         .map_err(address_error)?;
-    let candidate = pick(feeds, select, interactive, Some(id))?;
+    // The prompt can wait a long time. replace_address checks that `from` still holds.
+    let candidate = pick(found.candidates, select, interactive, Some(id))?;
     let address = candidate.config.url.clone();
     let source = PluginSource::new(plugins, http.clone(), db.clone());
     let scheduler = Scheduler::new(db.clone(), FeedSource::new(http)).with_plugins(source);
-    match scheduler.replace_address(id, candidate).await {
-        Ok(AddressChange::Replaced) => {}
+    let status = match scheduler.replace_address(id, &found.from, candidate).await {
+        Ok(AddressChange::Replaced) => format!("Changed the address of feed {id}"),
         Ok(AddressChange::Refreshed(refresh)) => {
             if let Some(error) = Outcome::new(id, false, Ok(refresh)).error {
                 return Err(CliError::Message(format!("{}: {error}", plain(&address))));
             }
+            format!("Refreshed feed {id}, its address is unchanged")
         }
         Err(AddressError::Fetch(error)) => {
             return Err(CliError::Message(format!("{}: {error}", plain(&address))));
         }
         Err(error) => return Err(address_error(error)),
-    }
+    };
     let feed = db.feed(id).await?;
     let title = feed.details.title;
     if json {
@@ -844,7 +846,7 @@ async fn change_url(
     } else {
         writeln!(
             io::stdout(),
-            "Changed the address of feed {id}  {}  {}",
+            "{status}  {}  {}",
             plain(title.as_deref().unwrap_or("(untitled)")),
             plain(&feed.config.url)
         )?;

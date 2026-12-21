@@ -2834,6 +2834,7 @@ mod subscriptions {
                     }),
                 )
                 .route("/feed", get(|| async { MOVED }))
+                .route("/mirror", get(|| async { MOVED }))
                 .route("/taken", get(|| async { JSON }))
                 .route(
                     "/partly",
@@ -2912,16 +2913,25 @@ mod subscriptions {
         assert_eq!(tagged[0]["id"].to_string(), kept);
         assert_eq!(tagged[0]["feed_title"], "Moved");
 
-        // The current address again is a refresh, with text output.
-        let text = Command::from(super::fft(root))
-            .args(["url", "1", &url("/feed")])
-            .output()
-            .await
-            .unwrap();
-        assert!(text.status.success(), "{text:?}");
+        // Text output tells a new address from a refresh of the current one.
+        for (path, status) in [
+            ("/feed", "Refreshed feed 1, its address is unchanged"),
+            ("/mirror", "Changed the address of feed 1"),
+        ] {
+            let text = Command::from(super::fft(root))
+                .args(["url", "1", &url(path)])
+                .output()
+                .await
+                .unwrap();
+            assert!(text.status.success(), "{text:?}");
+            assert_eq!(
+                String::from_utf8(text.stdout).unwrap(),
+                format!("{status}  Moved  {site}{path}\n")
+            );
+        }
         assert_eq!(
-            String::from_utf8(text.stdout).unwrap(),
-            format!("Changed the address of feed 1  Moved  {site}/feed\n")
+            run(root, &["search", "New", "--feed", "1"], 0).await[0]["id"].to_string(),
+            kept
         );
     }
 

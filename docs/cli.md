@@ -117,7 +117,8 @@ When a feed has moved without a redirect, give it its new feed or site URL with
 `fft url ID URL`. Discovery works as for [`add`](#add-a-feed), including the prompt,
 `--select` and exit 2 with `choices`. The address changes only together with a
 successful fetch of the new one, so a failure leaves the feed as it was. Articles,
-their read, starred and tag state, the feed's name, folder and interval stay. Articles
+their read, starred and tag state, the folder, interval and a name you gave the feed
+stay. The publisher's title comes from the new address, as on any refresh. Articles
 the publisher still has are matched as on any refresh, so they don't come back unread.
 
 ```sh
@@ -128,8 +129,9 @@ fft url 3 https://example.org/ --select 2
 The old address is forgotten, so another subscription can use it. Another feed's
 address fails. So do feeds made with CSS selectors or a plugin, whose address is part
 of their settings. If discovery leads to the feed's current address, this refreshes it,
-including the publisher's retry deadline. The output is that of `add`, with `created`
-always false. In the reader, use “Change address” next to a feed with an error.
+including the publisher's retry deadline, and says so. If the feed's address changes
+while you choose, for example from another `fft url`, nothing changes and you can run
+it again. The JSON output is that of `add`, with `created` always false. In the reader, use “Change address” next to a feed with an error.
 
 ## Transforms
 

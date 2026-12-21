@@ -520,16 +520,17 @@ async fn change_url(
     Json(input): Json<FeedUrl>,
 ) -> Result<Json<Subscription>, ApiError> {
     let url = FeedConfig::parse_url(&input.url).map_err(|_| Code::InvalidUrl)?;
-    let mut candidates = tokio::select! {
+    let mut found = tokio::select! {
         biased;
         _ = scheduler.cancelled() => return Err(Code::Busy.into()),
         result = find_address(&db, http, id, url) => result?,
     };
-    if candidates.len() > 1 {
-        return choices(&db, candidates).await;
+    if found.candidates.len() > 1 {
+        return choices(&db, found.candidates).await;
     }
+    let candidate = found.candidates.pop().unwrap();
     let change = scheduler
-        .replace_address(id, candidates.pop().unwrap())
+        .replace_address(id, &found.from, candidate)
         .await?;
     if let AddressChange::Refreshed(refresh) = change {
         let result = outcome(id, refresh);
