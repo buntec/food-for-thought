@@ -2,9 +2,13 @@
 
 See the [release and upgrade policy](docs/releases.md).
 
-## Unreleased
+## 0.2.0 (2026-12-21)
+
+The library moves to schema 17. Plugin API 1 is unchanged.
 
 - A [portable agent skill](skills/fft/SKILL.md) helps shell-capable agents follow websites, summarize unread articles and write Luau plugins.
+  `fft skill install` [sets it up](docs/cli.md#agent-skill) from the copy built into fft, and `fft skill show` and `fft skill remove` print or remove it.
+- The reader has a pizza slice app icon and favicon.
 - `fft list` shows gone feeds and pending retry deadlines in UTC. Its JSON output adds
   `site_url`, `last_success_at`, `retry_after_until`, `gone_at` and `problem`.
 - The reader API reads and replaces the global and per-feed transform lists and lists installed plugins,

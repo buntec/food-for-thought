@@ -25,7 +25,7 @@ system, and `SHA256SUMS`.
 In the directory with both files, check the archive and unpack it. Change the first line to the name of yours:
 
 ```sh
-archive=fft-v0.1.0-linux-x86_64.tar.gz
+archive=fft-v0.2.0-linux-x86_64.tar.gz
 awk -v file="$archive" '$2 == file' SHA256SUMS | shasum -a 256 -c - && tar -xzf "$archive"
 ```
 

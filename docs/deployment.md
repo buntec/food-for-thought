@@ -63,14 +63,14 @@ the same [release](https://github.com/buntec/food-for-thought/releases). Save [c
 in a dedicated directory. From that directory, for example on ARM64, run
 
 ```sh
-archive=docker-fft-v0.1.0-linux-arm64.tar.gz
+archive=docker-fft-v0.2.0-linux-arm64.tar.gz
 awk -v file="$archive" '$2 == file' SHA256SUMS | shasum -a 256 -c - &&
   docker load -i "$archive"
 ```
 
-For Intel or AMD use `docker-fft-v0.1.0-linux-x86_64.tar.gz`.
+For Intel or AMD use `docker-fft-v0.2.0-linux-x86_64.tar.gz`.
 After verification and loading, put the matching version in the project's
-`.env` file (for example `FFT_VERSION=0.1.0`). Set a password once, then start.
+`.env` file (for example `FFT_VERSION=0.2.0`). Set a password once, then start.
 
 ```sh
 docker compose run --rm fft set-password

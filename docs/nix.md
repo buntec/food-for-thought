@@ -19,7 +19,7 @@ nix run github:buntec/food-for-thought -- serve
 nix profile add github:buntec/food-for-thought
 ```
 
-Add a tag, branch or commit for a certain version, as in `github:buntec/food-for-thought/v0.1.0`. With the package in a
+Add a tag, branch or commit for a certain version, as in `github:buntec/food-for-thought/v0.2.0`. With the package in a
 profile, [`fft service install`](deployment.md#native-service) runs the server in the background. Run it again after
 `nix profile upgrade`. It refuses to run from a path in `/nix/store`, as that version can disappear.
 
