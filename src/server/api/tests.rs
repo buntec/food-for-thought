@@ -20,7 +20,7 @@ fn bindings() -> String {
         Feed,
         Folder,
         AddFeed,
-        css::CssSelectors,
+        crate::feeds::CssSelectors,
         css::CssPage,
         css::CssMatch,
         css::CssPreview,
@@ -1270,4 +1270,13 @@ async fn transform_lists_count_as_changes_and_need_a_plugin_runtime() {
     request(&app, "DELETE", &format!("feeds/{id}"), Value::Null, 204).await;
     assert!(changes().await > added);
     request(&app, "PUT", "transforms", json!([]), 204).await;
+}
+
+#[test]
+fn config_conflicts_say_which_one() {
+    let taken = ApiError::from(ConfigError::Taken(2));
+    let stale = ApiError::from(ConfigError::Conflict);
+    assert!(matches!(taken.code, Code::Conflict) && matches!(stale.code, Code::Conflict));
+    assert_eq!(taken.message, "feed 2 already has these settings");
+    assert_eq!(stale.message, "the feed changed in the meantime, try again");
 }

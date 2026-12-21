@@ -1,9 +1,11 @@
 use crate::{
     feeds::{
-        AddressChange, AddressError, Candidate, Discovery, DiscoveryError, FeedChange,
-        FeedChangeError, FeedConfig, FeedSource, FetchError, Problem, Refresh, Scheduler,
-        SelectorField, Skip, TemporaryError, clean_name, discover, find_address,
+        AddressChange, AddressError, Candidate, ConfigError, CssSelectors, Discovery,
+        DiscoveryError, FeedChange, FeedChangeError, FeedConfig, FeedSource, FetchError, Problem,
+        Refresh, Scheduler, SelectorField, Skip, TemporaryError, clean_name, discover,
+        find_address, find_config,
         opml::{ImportError, Report},
+        subscribe_plugin,
     },
     http::HttpClient,
     storage::{Storage, StorageError},
@@ -85,6 +87,7 @@ pub(super) fn routes() -> Router {
         .route("/feeds", get(feeds).post(add))
         .route("/feeds/{id}", put(edit).delete(remove))
         .route("/feeds/{id}/url", put(change_url))
+        .route("/feeds/{id}/config", put(change_config))
         .route("/feeds/{id}/refresh", post(refresh))
         .route(
             "/feeds/{id}/transforms",
@@ -309,6 +312,28 @@ impl From<AddressError> for ApiError {
         }
     }
 }
+impl From<ConfigError> for ApiError {
+    fn from(err: ConfigError) -> Self {
+        match err {
+            ConfigError::Unsupported(_) => Code::Unsupported.into(),
+            ConfigError::Invalid(message) => Self {
+                message,
+                ..Code::InvalidRequest.into()
+            },
+            // Another feed's settings, or a change by another client to reload.
+            ConfigError::Taken(_) | ConfigError::Conflict => Self {
+                message: err.to_string(),
+                ..Code::Conflict.into()
+            },
+            ConfigError::Skipped(skip) => {
+                refresh_error(0, Refresh::Skipped(skip)).unwrap_or_else(|| Code::Internal.into())
+            }
+            ConfigError::Cancelled => Code::Busy.into(),
+            ConfigError::Fetch(err) => err.into(),
+            ConfigError::Storage(err) => err.into(),
+        }
+    }
+}
 impl From<DiscoveryError> for ApiError {
     fn from(err: DiscoveryError) -> Self {
         match err {
@@ -341,12 +366,15 @@ struct Feed {
     last_success_at: Option<i64>,
     retry_after_until: Option<i64>,
     gone_at: Option<i64>,
+    /// The CSS selectors (`CssSelectors`) or plugin options. Null for built-in feeds.
+    #[cfg_attr(test, ts(type = "Record<string, unknown> | null"))]
+    config: serde_json::Value,
 }
 
 async fn feeds(Extension(db): Db) -> Reply<Vec<Feed>> {
     const SQL: &str = "SELECT f.source,f.id,f.url,f.title,f.custom_title,f.site_url,f.folder_id,
         f.last_error,f.fetch_interval_seconds,f.last_success_at,f.retry_after_until,f.gone_at,
-        (SELECT hash FROM feed_icons WHERE feed_id=f.id) AS icon,
+        f.config,(SELECT hash FROM feed_icons WHERE feed_id=f.id) AS icon,
         (SELECT count(*) FROM entry_state WHERE feed_id=f.id AND read_at IS NULL) AS unread
         FROM feeds f ORDER BY id";
     let rows = db
@@ -354,7 +382,17 @@ async fn feeds(Extension(db): Db) -> Reply<Vec<Feed>> {
             db.prepare(SQL)?
                 .query_map([], |r| {
                     let last_error: Option<String> = r.get("last_error")?;
+                    let index = r.as_ref().column_index("config")?;
+                    let config: String = r.get(index)?;
                     Ok(Feed {
+                        // Literal keys, as plugin options may have any name.
+                        config: crate::feeds::decode(&config).map_err(|e| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                index,
+                                rusqlite::types::Type::Text,
+                                Box::new(e),
+                            )
+                        })?,
                         problem: last_error.as_deref().map(Problem::from_message),
                         fetch_interval_seconds: r.get("fetch_interval_seconds")?,
                         source: r.get("source")?,
@@ -416,7 +454,13 @@ struct AddFeed {
     folder_id: Option<i64>,
     /// Follow this page itself instead of looking for its feeds.
     #[cfg_attr(test,ts(optional=nullable))]
-    selectors: Option<css::CssSelectors>,
+    selectors: Option<CssSelectors>,
+    /// Use this source plugin instead of looking for feeds.
+    #[cfg_attr(test,ts(optional=nullable))]
+    plugin: Option<String>,
+    /// The plugin's options. Defaults to `{}`.
+    #[cfg_attr(test, ts(optional, type = "Record<string, unknown> | null"))]
+    config: Option<Box<serde_json::value::RawValue>>,
 }
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -449,7 +493,24 @@ async fn add(
     Json(input): Json<AddFeed>,
 ) -> Result<Json<Subscription>, ApiError> {
     let url = FeedConfig::parse_url(&input.url).map_err(|_| Code::InvalidUrl)?;
+    let plugin = input.plugin.is_some();
+    if (plugin && input.selectors.is_some()) || (!plugin && input.config.is_some()) {
+        return Err(Code::InvalidRequest.into());
+    }
     check_folder(&db, input.folder_id).await?;
+    if let Some(name) = input.plugin {
+        let source = scheduler
+            .plugins
+            .as_ref()
+            .ok_or(StorageError::MissingRuntime)?;
+        let options = input.config.as_ref().map_or("{}", |raw| raw.get());
+        let (id, created) = tokio::select! {
+            biased;
+            _ = scheduler.cancelled() => return Err(Code::Busy.into()),
+            result = subscribe_plugin(&db, source, url, &name, options, input.folder_id) => result?,
+        };
+        return Ok(Json(Subscription::Subscribed { id, created }));
+    }
     if let Some(selectors) = input.selectors {
         return css::subscribe(db, http, scheduler, selectors.config(url), input.folder_id).await;
     }
@@ -531,17 +592,40 @@ async fn change_url(
     let change = scheduler
         .replace_address(id, &found.from, candidate)
         .await?;
-    if let AddressChange::Refreshed(refresh) = change {
-        let result = outcome(id, refresh);
-        if let Some(mut error) = result.error {
-            if let Some(at) = result.retry_at {
-                let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
-                error.retry_after_seconds = Some((at as u64).saturating_sub(now.as_secs()));
-            }
-            return Err(error);
-        }
+    if let AddressChange::Refreshed(refresh) = change
+        && let Some(error) = refresh_error(id, refresh)
+    {
+        return Err(error);
     }
     Ok(Json(Subscription::Subscribed { id, created: false }))
+}
+
+/// The error of a named refresh, with the time left until a retry deadline.
+fn refresh_error(id: i64, refresh: Refresh) -> Option<ApiError> {
+    let result = outcome(id, refresh);
+    let mut error = result.error?;
+    if let Some(at) = result.retry_at {
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
+        error.retry_after_seconds = Some((at as u64).saturating_sub(now.as_secs()));
+    }
+    Some(error)
+}
+
+/// Replace a CSS feed's selectors or a plugin feed's options. The core parses
+/// the body as `fft source` parses its arguments, for the same messages.
+async fn change_config(
+    Extension(db): Db,
+    Extension(scheduler): Extension<Scheduler>,
+    Path(id): Path<i64>,
+    body: String,
+) -> Result<Status, ApiError> {
+    let found = tokio::select! {
+        biased;
+        _ = scheduler.cancelled() => return Err(Code::Busy.into()),
+        result = find_config(&db, scheduler.plugin_files(), id, &body) => result?,
+    };
+    scheduler.replace_config(id, &found.from, found.to).await?;
+    Ok(Status::NO_CONTENT)
 }
 
 #[derive(Deserialize)]

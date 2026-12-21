@@ -7,13 +7,25 @@ export type ApiError = { code: Code, message: string, problem: Problem | null, r
  * The selector to correct after `bad_selector`, if a single one is at fault.
  */
 selector?: SelectorField, };
-export type Feed = { source: string, id: number, url: string, title: string | null, custom_title: string | null, site_url: string | null, icon: string | null, folder_id: number | null, unread: number, last_error: string | null, problem: Problem | null, fetch_interval_seconds: number | null, last_success_at: number | null, retry_after_until: number | null, gone_at: number | null, };
+export type Feed = { source: string, id: number, url: string, title: string | null, custom_title: string | null, site_url: string | null, icon: string | null, folder_id: number | null, unread: number, last_error: string | null, problem: Problem | null, fetch_interval_seconds: number | null, last_success_at: number | null, retry_after_until: number | null, gone_at: number | null,
+/**
+ * The CSS selectors (`CssSelectors`) or plugin options. Null for built-in feeds.
+ */
+config: Record<string, unknown> | null, };
 export type Folder = { id: number, name: string, unread: number, };
 export type AddFeed = { url: string, folder_id?: number | null,
 /**
  * Follow this page itself instead of looking for its feeds.
  */
-selectors?: CssSelectors | null, };
+selectors?: CssSelectors | null,
+/**
+ * Use this source plugin instead of looking for feeds.
+ */
+plugin?: string | null,
+/**
+ * The plugin's options. Defaults to `{}`.
+ */
+config?: Record<string, unknown> | null, };
 export type CssSelectors = { item: string, link: string, title?: string | null, date?: string | null, content?: string | null, };
 export type CssPage = { url: string, selectors: CssSelectors, };
 export type CssMatch = { title: string | null, url: string | null, published_at: number | null,

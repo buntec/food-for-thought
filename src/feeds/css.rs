@@ -84,6 +84,53 @@ struct Selectors {
     content: Option<Field>,
 }
 
+/// The selectors of a `css` subscription, in the shape of its stored config.
+#[derive(serde::Deserialize, Serialize, Clone, Debug)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct CssSelectors {
+    pub item: String,
+    pub link: String,
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub title: Option<String>,
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub date: Option<String>,
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub content: Option<String>,
+}
+
+impl CssSelectors {
+    /// Parse a JSON object, rejecting unknown and repeated fields.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        // Serde also accepts positional arrays for structs.
+        let raw: &serde_json::value::RawValue =
+            serde_json::from_str(text).map_err(|e| format!("invalid selectors: {e}"))?;
+        if !raw.get().starts_with('{') {
+            return Err("selectors must be a JSON object".into());
+        }
+        serde_json::from_str(raw.get()).map_err(|e| format!("invalid selectors: {e}"))
+    }
+
+    pub fn config(&self, url: reqwest::Url) -> FeedConfig {
+        FeedConfig {
+            url: url.into(),
+            source: "css".into(),
+            config: self.value(),
+        }
+    }
+
+    /// The stored config: trimmed selectors, null for those not given.
+    pub fn value(&self) -> serde_json::Value {
+        serde_json::json!({
+            "item": self.item.trim(),
+            "link": self.link.trim(),
+            "title": self.title.as_deref().map(str::trim),
+            "date": self.date.as_deref().map(str::trim),
+            "content": self.content.as_deref().map(str::trim)
+        })
+    }
+}
+
 impl FeedConfig {
     pub fn css(
         url: reqwest::Url,
@@ -93,17 +140,14 @@ impl FeedConfig {
         date: Option<&str>,
         content: Option<&str>,
     ) -> Self {
-        Self {
-            url: url.into(),
-            source: "css".into(),
-            config: serde_json::json!({
-                "item": item.trim(),
-                "link": link.trim(),
-                "title": title.map(str::trim),
-                "date": date.map(str::trim),
-                "content": content.map(str::trim)
-            }),
+        CssSelectors {
+            item: item.into(),
+            link: link.into(),
+            title: title.map(Into::into),
+            date: date.map(Into::into),
+            content: content.map(Into::into),
         }
+        .config(url)
     }
 }
 

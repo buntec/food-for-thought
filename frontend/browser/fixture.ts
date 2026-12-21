@@ -64,7 +64,7 @@ export async function serve(page: Page, { feeds: count = 12, entries: total = 12
       icon: ['black', null, 'white', 'broken'][i % 4],
       folder_id: i < 4 ? 1 : i < 8 ? 2 : null, unread: i * 1111,
       last_error: isFailing ? 'temporary HTTP failure: 404 Not Found' : null, problem: isFailing ? 'not_found' : null,
-      fetch_interval_seconds: null, last_success_at: 1700000000, retry_after_until: null, gone_at: null,
+      fetch_interval_seconds: null, last_success_at: 1700000000, retry_after_until: null, gone_at: null, config: null,
     }
   })
   const entries = Array.from({ length: total }, (_, i) => ({

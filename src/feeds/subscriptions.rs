@@ -19,6 +19,8 @@ pub struct FeedSummary {
     pub last_error: Option<String>,
     /// None uses the default interval.
     pub fetch_interval_seconds: Option<u32>,
+    /// CSS selectors or plugin options, null for built-in feeds.
+    pub config: serde_json::Value,
 }
 
 impl FeedSummary {
@@ -145,7 +147,7 @@ impl Storage {
                 "SELECT f.id,f.url,f.title,f.last_error,
             (SELECT count(*) FROM entries e JOIN entry_state s ON s.entry_id=e.id
              WHERE e.feed_id=f.id AND s.read_at IS NULL), f.source,f.folder_id,d.name,
-             f.custom_title,f.fetch_interval_seconds
+             f.custom_title,f.fetch_interval_seconds,f.config
              FROM feeds f LEFT JOIN folders d ON d.id=f.folder_id ORDER BY f.id",
             )?
             .query_map([], |row| {
@@ -160,6 +162,7 @@ impl Storage {
                     folder: row.get(7)?,
                     custom_title: row.get(8)?,
                     fetch_interval_seconds: row.get(9)?,
+                    config: super::json(row, "config")?,
                 })
             })?
             .collect()

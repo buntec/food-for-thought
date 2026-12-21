@@ -7,7 +7,7 @@ const error = (code: ApiError['code'], problem: ApiError['problem'] = null): Api
 const journal: Feed = {
   id: 1, source: 'feed', url: 'https://journal.test/feed', title: 'Journal', custom_title: null, site_url: null, icon: null,
   folder_id: null, unread: 1, last_error: null, problem: null, fetch_interval_seconds: null,
-  last_success_at: 1700000000, retry_after_until: null, gone_at: null,
+  last_success_at: 1700000000, retry_after_until: null, gone_at: null, config: null,
 }
 const broken: Feed = { ...journal, id: 2, url: 'https://broken.test/rss', title: 'Broken', unread: 0,
   last_error: 'temporary HTTP failure: 404 Not Found', problem: 'not_found' }

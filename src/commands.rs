@@ -1,9 +1,10 @@
 use crate::CliError;
 use fft_core::{
     feeds::{
-        AddressChange, AddressError, Candidate, DEFAULT_INTERVAL, Discovery, EntryFilter,
-        FeedChange, FeedChangeError, FeedConfig, FeedSource, MarkRead, PluginSource, Refresh,
-        Scheduler, Skip, Source, StateChange, TransformError, clean_name, discover, find_address,
+        AddressChange, AddressError, Candidate, ConfigChange, ConfigError, CssSelectors,
+        DEFAULT_INTERVAL, Discovery, Entry, EntryFilter, FeedChange, FeedChangeError, FeedConfig,
+        FeedSource, MarkRead, PluginSource, Refresh, Scheduler, Skip, SourceSettings, StateChange,
+        TransformError, clean_name, discover, find_address, find_config, subscribe_plugin,
     },
     network::NetworkConfig,
     plugins::Plugins,
@@ -22,7 +23,7 @@ use tokio::task::JoinSet;
 #[derive(clap::Args)]
 pub struct CssArgs {
     /// CSS selector for repeating items on an HTML page
-    #[arg(long,requires="link",conflicts_with_all=["select","plugin"])]
+    #[arg(long, requires = "link")]
     item: Option<String>,
     /// Select a link with href inside each item (:scope for the item itself)
     #[arg(long, requires = "item")]
@@ -41,16 +42,28 @@ pub struct CssArgs {
     preview: bool,
 }
 
+impl CssArgs {
+    fn selectors(&self) -> Option<CssSelectors> {
+        Some(CssSelectors {
+            item: self.item.clone()?,
+            link: self.link.clone().expect("required by --item"),
+            title: self.title.clone(),
+            date: self.date.clone(),
+            content: self.content.clone(),
+        })
+    }
+}
+
 #[derive(clap::Subcommand)]
 pub enum Command {
     /// Subscribe to a feed or discover feeds on a site
     Add {
         url: String,
         /// Choose a discovered feed by URL or 1-based number
-        #[arg(long)]
+        #[arg(long, conflicts_with = "item")]
         select: Option<String>,
         /// Use the named Luau source instead of feed discovery
-        #[arg(long, conflicts_with = "select")]
+        #[arg(long, conflicts_with_all = ["select", "item"])]
         plugin: Option<String>,
         /// JSON object of plugin options
         #[arg(long, requires = "plugin", value_name = "JSON")]
@@ -88,6 +101,15 @@ pub enum Command {
         /// Choose a discovered feed by URL or 1-based number
         #[arg(long)]
         select: Option<String>,
+    },
+    /// Show or change a page's CSS selectors or a plugin feed's options, keeping its articles
+    Source {
+        id: i64,
+        /// JSON object of plugin options, replacing the current ones
+        #[arg(long, value_name = "JSON", conflicts_with = "item")]
+        config: Option<String>,
+        #[command(flatten)]
+        css: Box<CssArgs>,
     },
     /// Show or replace the ordered transform list for a feed or all feeds
     Transforms {
@@ -699,25 +721,19 @@ impl Command {
                 let Some(name) = plugin else {
                     return add(db, url, select, folder, json, plugins, network).await;
                 };
-                let config = FeedConfig {
-                    url: parse_url(&url)?.into(),
-                    source: format!("plugin:{name}"),
-                    config: PluginSource::parse_config(config.as_deref().unwrap_or("{}"))
-                        .map_err(|e| CliError::Message(format!("invalid --config JSON: {e}")))?,
-                };
-                if let Some(id) = db.subscription_id(config.clone()).await? {
-                    return added(&db, id, false, json, &[]).await;
-                }
+                let url = parse_url(&url)?;
                 let source = PluginSource::new(plugins, network.client()?, db.clone());
-                let result = source
-                    .fetch(&config, &Default::default())
+                let options = config.as_deref().unwrap_or("{}");
+                let (id, created) = subscribe_plugin(&db, &source, url, &name, options, folder)
                     .await
-                    .map_err(|e| CliError::Message(plain(&e.to_string())))?;
-                let (id, created) = db
-                    .subscribe(config, result, folder, &source)
-                    .await
-                    .map_err(|e| folder_error(folder, e))?;
+                    .map_err(|error| match error {
+                        ConfigError::Storage(error) => folder_error(folder, error),
+                        error => CliError::Message(plain(&error.to_string())),
+                    })?;
                 added(&db, id, created, json, &[]).await
+            }
+            Self::Source { id, config, css } => {
+                change_source(db, id, config, *css, json, plugins, network).await
             }
             Self::Url { id, url, select } => {
                 change_url(db, id, url, select, interactive, json, plugins, network).await
@@ -1087,31 +1103,7 @@ async fn add_css(
         }
     }
     if css.preview {
-        let mut out = io::stdout().lock();
-        if json {
-            writeln!(
-                out,
-                "{}",
-                json!({"entries":result.entries,"warnings":warnings})
-            )?;
-        } else {
-            writeln!(out, "Found {} entries", result.entries.len())?;
-            for entry in result.entries {
-                writeln!(
-                    out,
-                    "{}  {}",
-                    plain(entry.title.as_deref().unwrap_or("(untitled)")),
-                    plain(entry.url.as_deref().unwrap_or_default())
-                )?;
-                if let Some(date) = entry.published_at {
-                    writeln!(out, "  Published: {date}")?;
-                }
-                if let Some(content) = entry.content {
-                    writeln!(out, "  {}", plain(&content))?;
-                }
-            }
-        }
-        return Ok(());
+        return print_preview(result.entries, &warnings, json);
     }
     let source = PluginSource::new(plugins, http, db.clone());
     let (id, created) = db
@@ -1119,6 +1111,139 @@ async fn add_css(
         .await
         .map_err(|e| folder_error(folder, e))?;
     added(&db, id, created, json, &warnings).await
+}
+
+/// What CSS selectors found, for `--preview`.
+fn print_preview(entries: Vec<Entry>, warnings: &[String], json: bool) -> Result<()> {
+    let mut out = io::stdout().lock();
+    if json {
+        writeln!(out, "{}", json!({"entries":entries,"warnings":warnings}))?;
+        return Ok(());
+    }
+    writeln!(out, "Found {} entries", entries.len())?;
+    for entry in entries {
+        writeln!(
+            out,
+            "{}  {}",
+            plain(entry.title.as_deref().unwrap_or("(untitled)")),
+            plain(entry.url.as_deref().unwrap_or_default())
+        )?;
+        if let Some(date) = entry.published_at {
+            writeln!(out, "  Published: {date}")?;
+        }
+        if let Some(content) = entry.content {
+            writeln!(out, "  {}", plain(&content))?;
+        }
+    }
+    Ok(())
+}
+
+/// Show a feed's selectors or options, or replace them as `PUT /feeds/{id}/config`.
+async fn change_source(
+    db: Storage,
+    id: i64,
+    config: Option<String>,
+    css: CssArgs,
+    json: bool,
+    plugins: Plugins,
+    network: &NetworkConfig,
+) -> Result<()> {
+    let feed = db.feed(id).await.map_err(|e| feed_error(Some(id), e))?;
+    let source = plain(&feed.config.source);
+    let plugin = feed.config.source.starts_with("plugin:");
+    let (text, what) = match (css.selectors(), config) {
+        (None, None) => return print_source(&SourceSettings::from(&feed), json, None),
+        (Some(_), _) if feed.config.source != "css" => {
+            return Err(CliError::Message(format!(
+                "feed {id} has no CSS selectors, it is a {source} subscription"
+            )));
+        }
+        (Some(selectors), _) => (
+            serde_json::to_string(&selectors).expect("strings"),
+            "selectors",
+        ),
+        (None, Some(_)) if !plugin => {
+            return Err(CliError::Message(format!(
+                "feed {id} has no plugin options, it is a {source} subscription"
+            )));
+        }
+        (None, Some(text)) => (text, "options"),
+    };
+    let config_error = |error| match error {
+        ConfigError::Storage(error) => feed_error(Some(id), error),
+        ConfigError::Skipped(skip) => {
+            let outcome = Outcome::new(id, false, Ok(Refresh::Skipped(skip)));
+            CliError::Message(outcome.error.unwrap_or_default())
+        }
+        error => CliError::Message(plain(&error.to_string())),
+    };
+    let http = network.client()?;
+    if css.preview {
+        let config = feed.config.with_config(&text).map_err(config_error)?;
+        let (result, warnings) = FeedSource::new(http)
+            .fetch_css(&config, &Default::default())
+            .await
+            .map_err(|e| CliError::Message(plain(&e.to_string())))?;
+        if !json {
+            for warning in &warnings {
+                writeln!(io::stderr(), "Warning: {}", plain(warning))?;
+            }
+        }
+        return print_preview(result.entries, &warnings, json);
+    }
+    let found = find_config(&db, Some(&plugins), id, &text)
+        .await
+        .map_err(config_error)?;
+    let source = PluginSource::new(plugins, http.clone(), db.clone());
+    let scheduler = Scheduler::new(db.clone(), FeedSource::new(http)).with_plugins(source);
+    // Report the feed as the change stored it, not as another writer left it since.
+    let (status, feed) = match scheduler.replace_config(id, &found.from, found.to).await {
+        Ok(ConfigChange::Replaced(feed)) => (format!("Changed the {what} of feed {id}"), feed),
+        Ok(ConfigChange::Refreshed(feed)) => (
+            format!("Refreshed feed {id}, its {what} are unchanged"),
+            feed,
+        ),
+        Err(error) => return Err(config_error(error)),
+    };
+    print_source(&feed, json, Some(&status))
+}
+
+/// `fft source` output: the feed's selectors or options, or `status` after a change.
+fn print_source(feed: &SourceSettings, json: bool, status: Option<&str>) -> Result<()> {
+    let id = feed.id;
+    if json {
+        // Serialized directly, so that option names stay literal.
+        let result = serde_json::to_string(feed).expect("JSON values");
+        writeln!(io::stdout(), "{result}")?;
+        return Ok(());
+    }
+    let mut out = io::stdout().lock();
+    if let Some(status) = status {
+        let title = feed.title.as_deref().unwrap_or("(untitled)");
+        writeln!(out, "{status}  {}  {}", plain(title), plain(&feed.url))?;
+        return Ok(());
+    }
+    let (source, url) = (plain(&feed.source), plain(&feed.url));
+    writeln!(out, "Feed {id}  {source}  {url}")?;
+    match &feed.config {
+        serde_json::Value::Object(fields) => {
+            // Selectors in the order of `fft add`, options by name.
+            let order = ["item", "link", "title", "date", "content"];
+            let mut fields: Vec<_> = fields.iter().collect();
+            fields.sort_by_key(|(key, _)| order.iter().position(|k| k == key));
+            for (key, value) in fields {
+                match value {
+                    serde_json::Value::Null => {}
+                    serde_json::Value::String(text) => {
+                        writeln!(out, "  {}: {}", plain(key), plain(text))?
+                    }
+                    value => writeln!(out, "  {}: {}", plain(key), plain(&value.to_string()))?,
+                }
+            }
+        }
+        _ => writeln!(out, "  no selectors or options")?,
+    }
+    Ok(())
 }
 
 async fn added(

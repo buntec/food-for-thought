@@ -1,6 +1,6 @@
 //! Feed ingestion. All dates are Unix seconds.
 mod css;
-pub use css::{SelectorError, SelectorField};
+pub use css::{CssSelectors, SelectorError, SelectorField};
 mod folders;
 use folders::ensure_folder;
 pub use folders::{Folder, FolderSummary};
@@ -11,6 +11,10 @@ mod discovery;
 pub use discovery::{Candidate, Discovery, DiscoveryError, discover};
 mod address;
 pub use address::{AddressChange, AddressError, Addresses, find_address};
+mod source_config;
+pub use source_config::{
+    ConfigChange, ConfigError, Configs, SourceSettings, find_config, subscribe_plugin,
+};
 pub(crate) mod transform;
 pub use transform::{Transform, TransformError};
 pub(crate) mod plugin;
@@ -117,9 +121,15 @@ pub trait Source: Send + Sync {
     ) -> FetchFuture<'a, Self::Error>;
 }
 
+/// Decode stored JSON. Keeps every object key literal, including serde_json's
+/// private number marker, which a plugin's options may contain as an ordinary key.
+pub(crate) fn decode(text: &str) -> serde_json::Result<Value> {
+    serde_json::from_str::<crate::plugins::json::Data>(text).map(|data| data.0)
+}
+
 fn json(row: &Row<'_>, name: &str) -> rusqlite::Result<Value> {
     let index = row.as_ref().column_index(name)?;
-    serde_json::from_str(&row.get::<_, String>(index)?).map_err(|e| {
+    decode(&row.get::<_, String>(index)?).map_err(|e| {
         rusqlite::Error::FromSqlConversionFailure(index, rusqlite::types::Type::Text, Box::new(e))
     })
 }
