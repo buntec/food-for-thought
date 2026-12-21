@@ -16,6 +16,10 @@ pub use text::text;
 
 const MAX_URL_BYTES: usize = 16 * 1024;
 
+fn unsafe_control(c: char) -> bool {
+    c.is_control() && !matches!(c, '\n' | '\t')
+}
+
 /// An article with its state. The stored original stays private: only
 /// [`Article::content_html`] gives out its content, sanitized.
 #[derive(Serialize)]
@@ -418,6 +422,15 @@ fn sanitize(html: &str, base: Option<&Url>, refused: &dyn Fn(&str) -> bool) -> S
         {
             out.push('\n');
         }
+    }
+    // Control characters other than line breaks and tabs mean nothing in
+    // HTML. Replacing them here keeps fft show's terminal output and the
+    // API's fragment the same.
+    if out.contains(unsafe_control) {
+        out = out
+            .chars()
+            .map(|c| if unsafe_control(c) { ' ' } else { c })
+            .collect();
     }
     out
 }

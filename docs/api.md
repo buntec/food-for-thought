@@ -118,7 +118,9 @@ can be empty. Missing or deleted entries return 404. Reading leaves state unchan
 The server rebuilds the stored original on every detail request. It preserves
 article structure, direction, list numbering and code. MathML becomes escaped
 alternative text or formula text. Forms lose their controls and wrapper.
-Scripts, publisher styling and hidden subtrees are removed.
+Scripts, publisher styling and hidden subtrees are removed. Control characters
+other than line breaks and tabs become spaces, so that `fft show` can print
+the same fragment to a terminal.
 
 Relative URLs resolve against the first usable entry, site or feed URL.
 Article and entry URLs use HTTP(S) without credentials. Only explicit anchor

@@ -751,10 +751,10 @@ async fn show(db: Storage, id: i64, json: bool, html: bool, network: &NetworkCon
         return Ok(());
     }
     if html {
-        // The reader's fragment. Control characters mean nothing in HTML,
-        // and must not reach a terminal.
+        // The sanitizer already replaced control characters other than
+        // line breaks and tabs, which could reach the terminal.
         if let Some(content) = content {
-            writeln!(out, "{}", crate::printable(&content))?;
+            writeln!(out, "{content}")?;
         }
         return Ok(());
     }

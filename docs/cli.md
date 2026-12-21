@@ -335,8 +335,8 @@ fft show 41 --json
 ```
 
 `--html` prints the cleaned-up HTML that the reader shows, never what the
-publisher sent. Control characters, which have no meaning in HTML, become
-spaces so that they can't reach the terminal. `--json` returns an object with
+publisher sent. As there, control characters other than line breaks and tabs
+have become spaces, so they can't reach the terminal. `--json` returns an object with
 the reader's entry fields (`id`, `feed_id`, `title`, `url`, `author`,
 `published_at`, `updated_at`, `fetched_at`, `read`, `starred`, `tag_ids`), those of
 `fft entries` (`feed_title`, `feed_url`, `date`, `tags`) and `content_html`, the

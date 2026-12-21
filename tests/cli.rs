@@ -2073,7 +2073,8 @@ mod subscriptions {
         <author>ana@journal.test (Ana)</author>
         <pubDate>Fri, 18 Dec 2026 12:00:00 GMT</pubDate>
         <description><![CDATA[<h2>Snow &amp; ice</h2><p>See <a href="/map">the map</a>.<script>evil()</script></p>
-        <ul><li>Mon</li><li>Tue</li></ul><img src="http://192.168.1.1/x.png"><img src="pic.png" alt="Hill">]]></description>
+        <ul><li>Mon</li><li>Tue</li></ul><img src="http://192.168.1.1/x.png"><img src="pic.png" alt="Hill">
+        <p>first&#27;next, <a href="/wiki"><img src="data:image/png,abc" alt="wiki"></a> too</p>]]></description>
         </item></channel></rss>"#;
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -2140,6 +2141,8 @@ mod subscriptions {
             !html.contains("evil") && !html.contains("192.168"),
             "{html}"
         );
+        // A control character is a space in every output.
+        assert!(html.contains("first next"), "{html}");
         assert_eq!(shown["title"], "Snow");
         assert_eq!(shown["feed_id"], 3);
         assert_eq!(shown["feed_title"], "Journal");
@@ -2161,6 +2164,7 @@ mod subscriptions {
              Link: https://journal.test/snow\nAuthor: Ana\n\
              State: unread, starred\n\n\
              ## Snow & ice\n\nSee the map[1].\n\n- Mon\n- Tue\n\n[Image: Hill][2]\n\n\
+             first next, https://journal.test/wiki too\n\n\
              [1] https://journal.test/map\n[2] https://journal.test/pic.png\n"
         );
         let text = super::success(super::fft(root).args(["show", "4", "--html"]));
