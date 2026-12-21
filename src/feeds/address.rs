@@ -225,6 +225,25 @@ mod tests {
         assert_eq!(after.last_error, before.last_error);
         assert_eq!(after.next_fetch_at, before.next_fetch_at);
         assert_eq!(titles().await, ["v2"]);
+
+        // A feed removed while the user chooses is unknown, not changed.
+        let mut removed = find_address(&db, http.clone(), id, url("/old"))
+            .await
+            .unwrap();
+        db.remove_feed(id).await.unwrap();
+        let candidate = removed.candidates.pop().unwrap();
+        let error = scheduler
+            .replace_address(id, &removed.from, candidate)
+            .await;
+        assert!(
+            matches!(
+                error,
+                Err(AddressError::Storage(StorageError::Sql(
+                    rusqlite::Error::QueryReturnedNoRows
+                )))
+            ),
+            "{error:?}"
+        );
         server.abort();
     }
 }
