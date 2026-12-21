@@ -34,32 +34,35 @@ Use `--json` for the operations below. Capture stdout, stderr and exit status se
 
 ## Check subscriptions safely
 
-Filter before output reaches the agent transcript. For routine checks expose only IDs, source types, unread counts and failure flags. Compare full URLs locally if needed. Keep raw stderr private too. In Bash or Zsh enable `pipefail` so a failed fft command fails the pipeline.
+Filter before output reaches the agent transcript. Set `site` to the requested public URL for a local comparison, or leave it unset for routine checks. The filters show exact matches without printing stored URLs or settings. Keep raw stderr private too. In Bash or Zsh enable `pipefail` so a failed fft command fails the pipeline.
 
 ```sh
 set -o pipefail
-fft --json list | jq 'map({id, source, unread, failed: (.last_error != null)})'
+fft --json list | jq --arg site "${site:-}" 'map({id, source, unread, failed: (.last_error != null), matches: (.url == $site)})'
 ```
 
 Without jq, use Python 3.
 
 ```sh
 fft --json list | python3 -c 'import json, sys
-print(json.dumps([dict(id=f["id"], source=f["source"], unread=f["unread"], failed=f["last_error"] is not None) for f in json.load(sys.stdin)]))'
+print(json.dumps([dict(id=f["id"], source=f["source"], unread=f["unread"],
+    failed=f["last_error"] is not None, matches=f["url"] == sys.argv[1])
+    for f in json.load(sys.stdin)]))' "${site:-}"
 ```
 
 Apply the same allowlist approach to other results. Only expose config fields needed for diagnosis after redaction. Paths, query strings and error messages can also contain tokens.
 
 ## Follow this website
 
-1. Check the filtered subscription list for an existing subscription. For a follow request, try native discovery first. **A single match subscribes immediately.** For exploration only, use disposable config and data directories or ask before adding.
+1. Set `site='https://example.org/news'` using the requested URL. Check the filtered subscription list. If a match already covers the request, report it and stop. Different selectors or plugin options can create another subscription at the same URL. Clarify ambiguous matches before adding. An exact comparison can miss aliases and normalized URLs.
+
+   For a new subscription, try native discovery first. **A single match subscribes immediately.** For exploration only, use disposable config and data directories or ask before adding.
 
    ```sh
-   site='https://example.org/news'
    fft --json add "$site"
    ```
 
-2. On success check `created` (false means already followed), stored URL and ID. Skip fallback. On exit 2, stderr `choices` contains only URL strings. Present safe URLs without inventing titles or errors. Fetch more details only if requested. Ask which to follow and wait, even if only one looks healthy. Retry with the chosen URL, for example `fft --json add "$site" --select 'https://example.org/atom.xml'`. Recheck if choices change.
+2. On success check `created` (false means already followed), stored URL and ID. Skip fallback. On exit 2 with `choices`, that array contains only URL strings. Check the separate `error` message for candidate failures. Without `choices`, check command usage. Present safe URLs without inventing titles or errors. Fetch more details only if requested. Ask which to follow and wait, even if only one looks healthy. Retry with the chosen URL, for example `fft --json add "$site" --select 'https://example.org/atom.xml'`. Recheck if choices change.
 3. Exit 1 covers both missing feeds and fetch failures. Continue to selectors only when stderr JSON has `"error":"no feeds found"`. For other errors, such as `temporary HTTP failure: 404 Not Found`, diagnose the failure first. Inspect the original HTML for a site without a feed. Find a repeating item and a link within each item. For example, for articles with linked headings and summaries, preview without subscribing.
 
    ```sh
