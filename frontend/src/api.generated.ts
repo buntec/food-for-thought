@@ -53,6 +53,32 @@ export type StateChange = { ids: Array<number>, read?: boolean, starred?: boolea
 export type Updated = { updated: number, };
 export type EntryLookup = { ids: Array<number>, };
 export type MarkRead = { tag_id?: number, snapshot: number, feed_id?: number, folder_id?: number, starred?: boolean, };
+export type Transform = { name: string,
+/**
+ * The options for this assignment, checked against the plugin's declaration.
+ */
+config?: Record<string, unknown>, };
+export type PluginHook = "fetch" | "transform";
+export type PluginUsage = {
+/**
+ * Null for the global transform list.
+ */
+id: number | null, url: string | null, hook: PluginHook, global: boolean, };
+export type PluginInfo = { name: string,
+/**
+ * Null if the file can't be loaded.
+ */
+api_version: number | null, hooks: Array<PluginHook>, hosts: Array<string>,
+/**
+ * Declared options by name, with their type: `string`, `number` or
+ * `boolean`, and a trailing `?` if optional.
+ */
+config: { [key in string]: string }, feeds: Array<PluginUsage>,
+/**
+ * Broken files, missing files or hooks, invalid options and the last refresh errors of
+ * feeds that use it. Paths include the file and line.
+ */
+problems: Array<string>, };
 export type TailscaleProblemCode = "missing" | "outdated" | "stopped" | "signed_out" | "needs_approval" | "https_disabled" | "permission" | "no_owner" | "no_port" | "failed";
 export type TailscaleProblem = { code: TailscaleProblemCode,
 /**
@@ -83,7 +109,7 @@ logins: Array<string>,
  */
 problem: TailscaleProblem | null, };
 export type TailscaleSwitch = { enabled: boolean, };
-export type LibraryEvent = { "type": "reload" } | { "type": "feeds" } | { "type": "entries", added: number, } | { "type": "state" } | { "type": "fetch", feed_id: number, active: boolean, } | { "type": "refresh", completed: number, failed: number, };
+export type LibraryEvent = { "type": "reload" } | { "type": "feeds" } | { "type": "entries", added: number, } | { "type": "state" } | { "type": "transforms" } | { "type": "fetch", feed_id: number, active: boolean, } | { "type": "refresh", completed: number, failed: number, };
 export type Health = {
 /**
  * Whether this listener uses a password, so that the reader can sign out.

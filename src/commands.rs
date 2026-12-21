@@ -2,7 +2,7 @@ use crate::CliError;
 use fft_core::{
     feeds::{
         Discovery, FeedConfig, FeedSource, PluginSource, Refresh, Scheduler, Skip, Source,
-        Transform, discover,
+        TransformError, discover,
     },
     network::NetworkConfig,
     plugins::Plugins,
@@ -202,43 +202,13 @@ impl Command {
                         format!("{}  {}", step.name, step.config)
                     });
                 };
-                // Serde also accepts positional arrays for structs. Require named
-                // fields and keep each raw object intact for duplicate-key checks.
-                let raw: Vec<&serde_json::value::RawValue> = serde_json::from_str(&set)
-                    .map_err(|e| CliError::Message(format!("invalid transform list: {e}")))?;
-                let mut steps = Vec::with_capacity(raw.len());
-                for (index, assignment) in raw.into_iter().enumerate() {
-                    let position = index + 1;
-                    if !assignment.get().starts_with('{') {
-                        return Err(CliError::Message(format!(
-                            "transform {position} must be an object"
-                        )));
-                    }
-                    let step: Transform = serde_json::from_str(assignment.get()).map_err(|e| {
-                        CliError::Message(format!("invalid transform {position}: {e}"))
-                    })?;
-                    let manifest = plugins
-                        .load(&step.name)
-                        .await
-                        .map_err(|e| CliError::Message(plain(&e.to_string())))?;
-                    if !manifest.transform {
-                        return Err(CliError::Message(format!(
-                            "{} has no transform hook",
-                            step.name
-                        )));
-                    }
-                    if step.config.get("url").is_some() {
-                        return Err(CliError::Message("config.url is supplied by fft".into()));
-                    }
-                    manifest.check_config(&step.config).map_err(|e| {
-                        CliError::Message(format!("{}: {}", step.name, plain(&e.to_string())))
-                    })?;
-                    steps.push(step);
-                }
-                let count = steps.len();
-                db.set_transforms(id, steps)
+                let count = db
+                    .assign_transforms(Some(&plugins), id, &set)
                     .await
-                    .map_err(|e| feed_error(id, e))?;
+                    .map_err(|e| match e {
+                        TransformError::Invalid(message) => CliError::Message(plain(&message)),
+                        TransformError::Storage(e) => feed_error(id, e),
+                    })?;
                 if json {
                     writeln!(io::stdout(), "{}", json!({"feed_id":id,"transforms":count}))?;
                 } else {

@@ -196,6 +196,39 @@ IDs and fail atomically on missing entries. Missing IDs or removal of an
 unknown tag return 404. Duplicate names on rename return 409. See the
 [plugin interaction rules](ingestion.md#tag-edits).
 
+## Transforms and plugins
+
+| Request | Body | Result |
+| --- | --- | --- |
+| GET /transforms | | Transform[], the global list in order |
+| PUT /transforms | Transform[] | 204 after replacing the global list |
+| GET /feeds/{id}/transforms | | Transform[], the feed's own list in order |
+| PUT /feeds/{id}/transforms | Transform[] | 204 after replacing the feed's list |
+| GET /plugins | | PluginInfo[], the installed plugins and their assignments, in name order |
+
+These do what [`fft transforms`](cli.md#transforms) and [`fft plugin list`](cli.md#develop-a-plugin) do,
+through the same code. [Entry transforms](ingestion.md#entry-transforms-task-210) explains how the lists run:
+global transforms first, then the feed's own, on new and changed articles only.
+
+A PUT replaces the whole list. Send `[]` to clear it. Each Transform has the plugin's `name` and its options in
+`config`, which defaults to `{}`. fft loads each plugin file and checks that it has a transform hook and that
+the options match what it declares. `config.url` is supplied by fft. Repeated fields are errors. A rejected
+list returns `invalid_request` with a message that names the assignment at fault, the same as the CLI's, and
+leaves the stored list as it was. A missing feed returns 404. Changing the list leaves subscriptions and existing
+articles alone. Options can hold secrets, such as tokens.
+
+GET /plugins loads every `.lua` file in the config directory's `plugins` folder. `hooks` has `fetch` for a
+source and `transform` for a transform, or both. `config` declares the options by name, with type `string`,
+`number` or `boolean`, ending in `?` if optional. `feeds` lists where it is assigned: a source subscription has
+the hook `fetch`, a transform the hook `transform`, and the global list has `global: true` and a null `id`.
+`problems` has broken files, assignments to missing files or hooks, options that no longer match and the
+last refresh errors of the feeds that use the plugin. A broken file has a null `api_version`. Show problems as
+text. The API can't create, edit or run plugin files. Use the [CLI](cli.md#develop-a-plugin) on the machine
+running fft for that.
+
+Changes to either list send a `transforms` [live update](#live-updates), from the CLI too. Assignments and
+problems also change with `feeds` and `refresh` events. Plugin files can change at any time without an event.
+
 ## Tailscale
 
 GET /tailscale returns TailscaleStatus, which says whether the reader is available
@@ -275,6 +308,7 @@ through the reader API and coalesce invalidations arriving together.
 | `{"type":"feeds"}` | Refresh feeds, folders and counts. Invalidate lists affected by a move, rename or removal. Invalidate cached article details if the feed’s `url` or `site_url` changes. |
 | `{"type":"entries","added":3}` | Refresh lists, article details and counts. Offer a fresh first page for arrivals. Zero added can mean edits or deletions. |
 | `{"type":"state"}` | Refresh read and starred flags in lists and article details. Recheck filtered lists and unread counts. Covers bulk writes. |
+| `{"type":"transforms"}` | Refresh the global and feed transform lists and the plugin inventory. Articles change only with a later refresh. |
 | `{"type":"fetch","feed_id":42,"active":true}` | Show activity for this feed. False ends it, including on cancellation. Applies to scheduled and manual HTTP attempts in this server. |
 | `{"type":"refresh","completed":4,"failed":1}` | Four committed results include one failure. Check feeds for error details. Includes CLI refreshes and the first scheduled fetch after import. |
 
