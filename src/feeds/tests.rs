@@ -963,6 +963,27 @@ async fn feed_settings_change_together_or_not_at_all() {
 }
 
 #[tokio::test]
+async fn summaries_count_only_unread_articles_and_include_empty_folders() {
+    let (_dir, db, id) = setup().await;
+    db.ensure_folder("Empty".into()).await.unwrap();
+    fetch(&db, id, vec![item("one", "a"), item("two", "b")]).await;
+    db.write(|db| db.execute("UPDATE entry_state SET read_at=1 WHERE entry_id=1", []))
+        .await
+        .unwrap();
+    let feed = &db.feed_summaries().await.unwrap()[0];
+    assert_eq!(feed.folder.as_deref(), Some("News"));
+    assert_eq!(feed.site_url.as_deref(), Some("https://example.org"));
+    assert_eq!(feed.config, json!({"topic":"rust"}));
+    assert_eq!(feed.problem, None);
+    assert_eq!(feed.unread, 1);
+    let folders = db.folder_summaries().await.unwrap();
+    assert_eq!(folders[0].name, "Empty");
+    assert_eq!((folders[0].feeds, folders[0].unread), (0, 0));
+    assert_eq!(Some(folders[1].id), feed.folder_id);
+    assert_eq!((folders[1].feeds, folders[1].unread), (1, feed.unread));
+}
+
+#[tokio::test]
 async fn folder_feed_ids_tell_an_empty_folder_from_an_unknown_one() {
     let (_dir, db, id) = setup().await;
     let news = db.feeds().await.unwrap()[0].folder_id.unwrap();

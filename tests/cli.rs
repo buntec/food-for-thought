@@ -497,6 +497,7 @@ mod serve {
             "/atom",
             axum::routing::get(|| async {
                 r#"<feed xmlns="http://www.w3.org/2005/Atom"><title>Atom News</title>
+            <link rel="alternate" href="/site"/>
             <entry><title>Article</title><id>urn:test</id></entry></feed>"#
             }),
         );
@@ -512,10 +513,43 @@ mod serve {
             assert!(output.status.success(), "{output:?}");
             String::from_utf8(output.stdout).unwrap()
         };
-        assert!(run(&["add", &url]).await.contains("Added"));
+        run(&["folder", "create", "News"]).await;
+        assert!(run(&["add", &url, "--folder", "1"]).await.contains("Added"));
         assert!(run(&["refresh", "1"]).await.contains("0 new"));
         assert!(run(&["add", &url]).await.contains("already exists"));
         assert!(run(&["list"]).await.contains("1 unread  Atom News"));
+        // Compare the complete rows, allowing only the client-specific fields.
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let get = async |path: &str| {
+            let body = client
+                .get(format!("http://{addr}/api/{path}"))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            serde_json::from_str::<serde_json::Value>(&body).unwrap()
+        };
+        let mut feeds = get("feeds").await;
+        assert_eq!(feeds[0]["site_url"], url.replace("/atom", "/site"));
+        assert!(feeds[0].as_object_mut().unwrap().remove("icon").is_some());
+        feeds[0]["folder"] = "News".into();
+        assert_eq!(
+            super::subscriptions::run(tmp.path(), &["list"], 0).await,
+            feeds
+        );
+
+        let mut folders = get("folders").await;
+        assert_eq!(folders[0]["unread"], 1);
+        folders[0]["feeds"] = 1.into();
+        assert_eq!(
+            super::subscriptions::run(tmp.path(), &["folder", "list"], 0).await,
+            folders
+        );
+
         assert!(run(&["entries"]).await.contains("Article"));
         assert!(
             run(&["search", "article", "--unread", "--feed", "1"])
@@ -2242,6 +2276,16 @@ mod subscriptions {
         let message = rows[1]["error"].as_str().unwrap();
         assert!(message.starts_with("wait until ") && message.ends_with(" UTC"));
         assert!(text.contains(&format!("2  skipped: {message}")));
+        let list = run(root, &["list"], 0).await;
+        assert_eq!(list[1]["problem"], "rate_limited");
+        assert_eq!(list[1]["retry_after_until"], until);
+        let list_text = || super::success(super::fft(root).arg("list"));
+        assert!(list_text().contains(&format!("{message}  error: rate limited: 429")));
+        db.write(|db| db.execute("UPDATE feeds SET retry_after_until=1 WHERE id=2", []))
+            .await
+            .unwrap();
+        assert!(!list_text().contains("wait until"));
+        assert_eq!(run(root, &["list"], 0).await[1]["retry_after_until"], 1);
         assert_eq!(requests.load(Ordering::SeqCst), 1);
     }
 
@@ -2271,6 +2315,17 @@ mod subscriptions {
         let db = Storage::open(&root.join("data")).await.unwrap();
         let feed = db.feed(1).await.unwrap();
         assert!(feed.gone_at.is_some());
+        let row = &run(root, &["list"], 0).await[0];
+        assert_eq!(row["source"], "feed");
+        assert_eq!(row["site_url"], json!(feed.details.site_url));
+        assert_eq!(row["last_success_at"], json!(feed.last_success_at));
+        assert_eq!(row["gone_at"], json!(feed.gone_at));
+        assert_eq!(row["problem"], "gone");
+        assert_eq!(row["last_error"], rows[0]["error"]);
+        assert!(row.get("icon").is_none());
+        assert!(
+            super::success(super::fft(root).arg("list")).contains("  gone  error: feed gone: 410")
+        );
         assert!(feed.next_fetch_at.is_none());
         gone.store(false, Ordering::SeqCst);
         assert_eq!(run(root, &["refresh"], 0).await[0]["skipped"], "gone");
@@ -4461,6 +4516,13 @@ fn folders_are_managed_by_id_and_survive_export_and_import() {
     assert_eq!(
         success(fft(root).args(["folder", "list"])),
         "1  News  0 feeds  0 unread\n2  Science  1 feed  0 unread\n"
+    );
+    assert_eq!(
+        json(&["folder", "list"]),
+        serde_json::json!([
+            {"id":1,"name":"News","feeds":0,"unread":0},
+            {"id":2,"name":"Science","feeds":1,"unread":0}
+        ])
     );
     assert!(success(fft(root).arg("list")).contains("https://b.example/  folder: Science"));
 

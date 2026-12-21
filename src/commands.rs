@@ -462,33 +462,33 @@ impl Command {
                 Ok(())
             }
             Self::Folder(command) => command.run(db, json).await,
-            Self::List => print_rows(json, &db.feed_summaries().await?, |f| {
-                let title = f.display_title();
-                format!(
-                    "{}  {} unread  {}{}{}{}{}",
-                    f.id,
-                    f.unread,
-                    title,
-                    if title == f.url {
-                        String::new()
-                    } else {
-                        format!("  {}", f.url)
-                    },
-                    if f.source == "feed" {
-                        String::new()
-                    } else {
-                        format!("  {}", f.source)
-                    },
-                    f.folder
-                        .as_ref()
-                        .map(|name| format!("  folder: {name}"))
-                        .unwrap_or_default(),
-                    f.last_error
-                        .as_ref()
-                        .map(|e| format!("  error: {e}"))
-                        .unwrap_or_default()
-                )
-            }),
+            Self::List => {
+                let feeds = db.feed_summaries().await?;
+                let now = chrono::Utc::now().timestamp();
+                print_rows(json, &feeds, |f| {
+                    let title = f.display_title();
+                    let mut parts = vec![format!("{}  {} unread  {title}", f.id, f.unread)];
+                    if title != f.url {
+                        parts.push(f.url.clone());
+                    }
+                    if f.source != "feed" {
+                        parts.push(f.source.clone());
+                    }
+                    if let Some(folder) = &f.folder {
+                        parts.push(format!("folder: {folder}"));
+                    }
+                    if f.gone_at.is_some() {
+                        parts.push("gone".into());
+                    }
+                    if let Some(at) = f.retry_after_until.filter(|&at| at > now) {
+                        parts.push(format!("wait until {}", retry_deadline(at)));
+                    }
+                    if let Some(error) = &f.last_error {
+                        parts.push(format!("error: {error}"));
+                    }
+                    parts.join("  ")
+                })
+            }
             Self::Search {
                 query,
                 date,
@@ -1453,14 +1453,7 @@ impl Outcome {
                     Skip::Disabled => ("disabled", "feed is disabled".into()),
                     Skip::RetryAt(at) => {
                         row.retry_at = Some(at);
-                        let deadline = match at {
-                            0..=253_402_300_799 => {
-                                let time = std::time::UNIX_EPOCH
-                                    + std::time::Duration::from_secs(at as u64);
-                                httpdate::fmt_http_date(time).replace("GMT", "UTC")
-                            }
-                            _ => format!("Unix time {at}"),
-                        };
+                        let deadline = retry_deadline(at);
                         ("retry_at", format!("wait until {deadline}"))
                     }
                     Skip::Missing => ("missing", format!("unknown feed {id}")),
@@ -1540,6 +1533,16 @@ async fn refresh(
         return Err(CliError::Refresh);
     }
     output
+}
+
+fn retry_deadline(at: i64) -> String {
+    match at {
+        0..=253_402_300_799 => {
+            let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(at as u64);
+            httpdate::fmt_http_date(time).replace("GMT", "UTC")
+        }
+        _ => format!("Unix time {at}"),
+    }
 }
 
 #[cfg(test)]

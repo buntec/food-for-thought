@@ -4,6 +4,8 @@ See the [release and upgrade policy](docs/releases.md).
 
 ## Unreleased
 
+- `fft list` shows gone feeds and pending retry deadlines in UTC. Its JSON output adds
+  `site_url`, `last_success_at`, `retry_after_until`, `gone_at` and `problem`.
 - The reader API reads and replaces the global and per-feed transform lists and lists installed plugins,
   as `fft transforms` and `fft plugin list` do. Changes send a `transforms` live update.
   The library moves to schema 17, which counts transform changes. `fft plugin list --json` adds each plugin's `config`.

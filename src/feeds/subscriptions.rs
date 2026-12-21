@@ -1,4 +1,4 @@
-use super::{Discovery, FeedConfig, FetchResult, identity};
+use super::{Discovery, FeedConfig, FetchResult, Problem, identity};
 use crate::storage::{Storage, StorageError};
 use reqwest::Url;
 use rusqlite::{OptionalExtension, params};
@@ -13,10 +13,17 @@ pub struct FeedSummary {
     pub title: Option<String>,
     /// The name the user gave the feed instead.
     pub custom_title: Option<String>,
+    pub site_url: Option<String>,
+    #[serde(skip)]
+    pub icon: Option<String>,
     pub folder_id: Option<i64>,
     pub folder: Option<String>,
     pub unread: i64,
     pub last_error: Option<String>,
+    pub problem: Option<Problem>,
+    pub last_success_at: Option<i64>,
+    pub retry_after_until: Option<i64>,
+    pub gone_at: Option<i64>,
     /// None uses the default interval.
     pub fetch_interval_seconds: Option<u32>,
     /// CSS selectors or plugin options, null for built-in feeds.
@@ -144,24 +151,32 @@ impl Storage {
     pub async fn feed_summaries(&self) -> Result<Vec<FeedSummary>, StorageError> {
         self.read(|db| {
             db.prepare(
-                "SELECT f.id,f.url,f.title,f.last_error,
-            (SELECT count(*) FROM entries e JOIN entry_state s ON s.entry_id=e.id
-             WHERE e.feed_id=f.id AND s.read_at IS NULL), f.source,f.folder_id,d.name,
-             f.custom_title,f.fetch_interval_seconds,f.config
-             FROM feeds f LEFT JOIN folders d ON d.id=f.folder_id ORDER BY f.id",
+                "SELECT f.source,f.id,f.url,f.title,f.custom_title,f.site_url,f.folder_id,
+                    d.name AS folder,f.last_error,f.fetch_interval_seconds,f.last_success_at,
+                    f.retry_after_until,f.gone_at,f.config,
+                    (SELECT hash FROM feed_icons WHERE feed_id=f.id) AS icon,
+                    (SELECT count(*) FROM entry_state WHERE feed_id=f.id AND read_at IS NULL) AS unread
+                 FROM feeds f LEFT JOIN folders d ON d.id=f.folder_id ORDER BY f.id",
             )?
             .query_map([], |row| {
+                let last_error: Option<String> = row.get("last_error")?;
                 Ok(FeedSummary {
-                    source: row.get(5)?,
-                    id: row.get(0)?,
-                    url: row.get(1)?,
-                    title: row.get(2)?,
-                    last_error: row.get(3)?,
-                    unread: row.get(4)?,
-                    folder_id: row.get(6)?,
-                    folder: row.get(7)?,
-                    custom_title: row.get(8)?,
-                    fetch_interval_seconds: row.get(9)?,
+                    problem: last_error.as_deref().map(Problem::from_message),
+                    last_error,
+                    source: row.get("source")?,
+                    id: row.get("id")?,
+                    url: row.get("url")?,
+                    title: row.get("title")?,
+                    custom_title: row.get("custom_title")?,
+                    site_url: row.get("site_url")?,
+                    icon: row.get("icon")?,
+                    folder_id: row.get("folder_id")?,
+                    folder: row.get("folder")?,
+                    unread: row.get("unread")?,
+                    fetch_interval_seconds: row.get("fetch_interval_seconds")?,
+                    last_success_at: row.get("last_success_at")?,
+                    retry_after_until: row.get("retry_after_until")?,
+                    gone_at: row.get("gone_at")?,
                     config: super::json(row, "config")?,
                 })
             })?

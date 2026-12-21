@@ -372,7 +372,20 @@ async fn discovery_subscription_and_management() {
     );
     let feed = db.feed(1).await.unwrap();
     assert!(feed.next_fetch_at > feed.last_success_at);
-    assert_eq!(read(&app, "folders").await[0]["unread"], 1);
+    assert_eq!(
+        read(&app, "folders").await,
+        json!([{"id":1,"name":"News","unread":1}])
+    );
+    assert_eq!(
+        read(&app, "feeds").await,
+        json!([{
+            "id":1, "source":"feed", "url":feed.config.url, "title":"Sample",
+            "custom_title":null, "site_url":feed.details.site_url, "icon":null,
+            "folder_id":1, "unread":1, "last_error":null, "problem":null,
+            "fetch_interval_seconds":null, "last_success_at":feed.last_success_at,
+            "retry_after_until":null, "gone_at":null, "config":null
+        }])
+    );
     request(&app, "PUT", "folders/1", json!({"name":"Daily"}), 204).await;
     request(
         &app,
