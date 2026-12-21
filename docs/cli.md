@@ -7,7 +7,8 @@
 | `fft add` | Follow [a feed, site or page](#add-a-feed) |
 | `fft url` | [Correct a feed's address](#change-a-feeds-address), keeping its articles |
 | `fft list` | Show feeds with their IDs, unread counts and errors |
-| `fft refresh` | Fetch [now](#refresh), all feeds or some |
+| `fft rename`, `fft interval` | Name a feed and choose how often it is refreshed: [feed settings](#feed-settings) |
+| `fft refresh` | Fetch [now](#refresh), all feeds, a folder or some |
 | `fft remove` | [Unsubscribe](#remove-a-feed) and delete the articles |
 | `fft entries`, `fft search` | Show the [latest](#list-articles) articles, or [find](#search-articles) some |
 | `fft show` | Print [an article](#show-an-article) as text or HTML, without marking it read |
@@ -41,6 +42,8 @@ fft import subscriptions.opml
 fft export > subscriptions.opml
 fft folder create News
 fft folder move 1 3 --to 1
+fft rename 3 'City news'
+fft interval 3 30m
 fft list
 fft entries --limit 10
 fft entries --folder 2 --unread
@@ -69,6 +72,10 @@ in the choices with its error so another feed is never selected by accident.
 The first articles are available immediately. The next scheduled fetch is
 due one hour later. Adding the same subscription again leaves it unchanged.
 Both outcomes show the stored URL and title.
+
+`--folder ID` puts a new subscription in a [folder](#folders), in every way of adding a feed.
+An unknown folder fails before fft looks for feeds. A feed you already follow stays in
+its folder. Use `fft folder move` for that.
 
 ### Follow an HTML page with CSS selectors
 
@@ -223,6 +230,34 @@ on stdout. Exit 1 means a failed run or setup error and exit 2 means invalid
 command syntax. A valid empty result succeeds, so assert the expected entries
 in your tests.
 
+## Feed settings
+
+```sh
+fft rename 3 'City news'
+fft rename 3 --clear
+fft interval 3 30m
+fft interval 3
+fft interval 3 --default
+```
+
+`rename` gives a feed a name of your own, which the reader and `fft list` show instead
+of the publisher's title. Names are trimmed and can't be blank. `--clear` goes back to
+the publisher's title, also when it changes later.
+
+`interval` sets how often `fft serve` refreshes a feed. Give seconds, or a whole number
+of minutes, hours or days: `90`, `30m`, `2h` or `1d`. `--default` goes back to the
+default of one hour. Without either, it shows the current interval. A new interval
+applies at once, counted from the last successful fetch. Feeds with errors keep their
+retry time, and a publisher's Retry-After still applies.
+
+The reader has both under **Edit…** in a feed's menu. Open readers show changes from
+the CLI at once.
+
+With `--json`, `rename` returns `id`, `custom_title` (null after `--clear`) and the
+publisher's nullable `title`. `interval` returns `id` and `fetch_interval_seconds`,
+which is null for the default. An unknown feed or a blank name fails with exit 1,
+an invalid interval with exit 2.
+
 ## Folders
 
 `fft folder list` shows each folder's ID, name, feed count and unread count.
@@ -297,8 +332,8 @@ HTTP and HTTPS URLs remain distinct unless a permanent move connects them.
 
 ## Refresh
 
-Use the IDs from `list` to refresh specific feeds or omit IDs for all feeds.
-Both modes bypass the normal schedule and local error backoff. They respect
+Use the IDs from `list` to refresh specific feeds, `--folder ID` for the feeds in a
+folder, or omit both for all feeds. All modes bypass the normal schedule and local error backoff. They respect
 the publisher's Retry-After deadline and skip feeds already being fetched.
 HTTP 410 marks a feed gone. Name its ID to try again and restore scheduling
 on success. Refresh runs up to eight jobs at once and reports each distinct
@@ -308,7 +343,7 @@ Each JSON row has `id`, `added` (new article count or null) and `error`
 (message or null). Skipped rows also have `skipped`, with these possible values.
 
 - `busy` (another fetch holds the lock), `retry_at` (publisher deadline),
-  `disabled` and `gone` are normal skips when refreshing all feeds. So are
+  `disabled` and `gone` are normal skips when refreshing all feeds or a folder. So are
   `missing` (removed before fetching) and `changed` (changed or removed
   during the fetch). Both `added` and `error` are null for normal skips.
 - `unsupported` (source unavailable) and `cancelled` (scheduler shutdown)
@@ -420,7 +455,9 @@ as an object with `error`. These commands differ:
 - `fft set-password` prints nothing, and still asks for the password in a terminal. In scripts, pipe it in as one line, for example
   `fft set-password < password.txt`.
 
-`list`, `entries` and `refresh` return arrays. Feeds have a nullable `folder_id` and `folder`, the folder's name. `add` and `url` return an object with `id`,
+`list`, `entries` and `refresh` return arrays. Feeds have a nullable `folder_id` and `folder`, the folder's name,
+the publisher's nullable `title`, your nullable `custom_title` and `fetch_interval_seconds`, null for the default.
+Text output shows your name for a feed, else the publisher's title, else its address. `add` and `url` return an object with `id`,
 `created`, `url` and the nullable `title`. `remove` returns the deleted ID in `removed`.
 `read`, `unread`, `star` and `unstar` return the count of changed articles in `updated`.
 `show` returns [one article](#show-an-article) as an object.

@@ -438,6 +438,15 @@ mod serve {
         }
         db.ensure_folder("News".into()).await.unwrap();
         assert_eq!(next().await["type"], "feeds");
+        for args in [&["rename", "1", "Mine"][..], &["interval", "1", "2h"]] {
+            let output = Command::from(super::fft(tmp.path()))
+                .args(args)
+                .output()
+                .await
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(next().await["type"], "feeds");
+        }
         failing.store(true, Ordering::Relaxed);
         let output = Command::from(super::fft(tmp.path()))
             .args(["refresh", "1"])
@@ -2120,6 +2129,138 @@ mod subscriptions {
     }
 
     #[tokio::test]
+    async fn feed_names_intervals_and_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = hits.clone();
+        let site = serve_fixture(
+            Router::new()
+                .route(
+                    "/rss.xml",
+                    get(move || {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                        async { RSS }
+                    }),
+                )
+                .route("/notes", get(|| async { JSON })),
+        )
+        .await;
+        let rss = format!("{site}/rss.xml");
+        let notes = format!("{site}/notes");
+        let text = |args: &[&str]| super::success(super::fft(root).args(args));
+        async fn error(root: &Path, args: &[&str], code: i32) -> String {
+            let output = run(root, args, code).await;
+            output["error"].as_str().unwrap().to_owned()
+        }
+
+        assert_eq!(run(root, &["folder", "create", "News"], 0).await["id"], 1);
+        // An unknown folder fails before discovery, as in the API.
+        let unknown = error(root, &["add", &rss, "--folder", "9"], 1).await;
+        assert_eq!(unknown, "unknown folder 9");
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        assert_eq!(run(root, &["add", &rss, "--folder", "1"], 0).await["id"], 1);
+        assert_eq!(run(root, &["add", &notes], 0).await["id"], 2);
+        // An existing subscription keeps its folder.
+        let again = run(root, &["add", &rss, "--folder", "1"], 0).await;
+        assert_eq!(again["created"], false);
+        run(root, &["add", &notes, "--folder", "1"], 0).await;
+        assert_eq!(run(root, &["list"], 0).await[1]["folder_id"], Value::Null);
+
+        assert_eq!(
+            run(root, &["rename", "1", "  Mine \n"], 0).await,
+            json!({"id":1,"custom_title":"Mine","title":"News"})
+        );
+        let list = run(root, &["list"], 0).await;
+        assert_eq!(list[0]["title"], "News");
+        assert_eq!(list[0]["custom_title"], "Mine");
+        assert_eq!(list[0]["folder_id"], 1);
+        assert_eq!(list[0]["fetch_interval_seconds"], Value::Null);
+        assert_eq!(list[1]["custom_title"], Value::Null);
+        assert!(
+            text(&["list"]).starts_with(&format!("1  2 unread  Mine  {rss}  folder: News\n")),
+            "{}",
+            text(&["list"])
+        );
+        assert_eq!(text(&["rename", "2", "Jots"]), "Renamed feed 2  Jots\n");
+        assert_eq!(
+            text(&["rename", "1", "--clear"]),
+            "Feed 1 uses the publisher's title  News\n"
+        );
+        assert_eq!(
+            run(root, &["rename", "2", "--clear"], 0).await,
+            json!({"id":2,"custom_title":null,"title":"Notes"})
+        );
+        assert_eq!(
+            run(root, &["list"], 0).await[0]["custom_title"],
+            Value::Null
+        );
+        assert!(
+            error(root, &["rename", "1", " "], 1)
+                .await
+                .contains("blank")
+        );
+        assert_eq!(
+            error(root, &["rename", "9", "X"], 1).await,
+            "unknown feed 9"
+        );
+        error(root, &["rename", "1"], 2).await;
+        error(root, &["rename", "1", "X", "--clear"], 2).await;
+
+        assert_eq!(
+            run(root, &["interval", "1", "2h"], 0).await,
+            json!({"id":1,"fetch_interval_seconds":7200})
+        );
+        assert_eq!(text(&["interval", "1"]), "Feed 1 refreshes every 2h\n");
+        for (input, shown) in [("90", "90s"), ("30m", "30m"), ("1d", "1d"), ("120s", "2m")] {
+            assert_eq!(
+                text(&["interval", "1", input]),
+                format!("Feed 1 refreshes every {shown}\n")
+            );
+        }
+        assert_eq!(
+            run(root, &["list"], 0).await[0]["fetch_interval_seconds"],
+            120
+        );
+        assert_eq!(
+            text(&["interval", "1", "--default"]),
+            "Feed 1 refreshes every 1h, the default\n"
+        );
+        assert_eq!(
+            run(root, &["interval", "1"], 0).await,
+            json!({"id":1,"fetch_interval_seconds":null})
+        );
+        assert_eq!(
+            run(root, &["interval", "1", "61"], 0).await,
+            json!({"id":1,"fetch_interval_seconds":61})
+        );
+        assert_eq!(
+            run(root, &["interval", "1", "--default"], 0).await,
+            json!({"id":1,"fetch_interval_seconds":null})
+        );
+        for invalid in ["0", "5w", "1.5h", "-1", "h", "50000d"] {
+            error(root, &["interval", "1", invalid], 2).await;
+        }
+        error(root, &["interval", "1", "1h", "--default"], 2).await;
+        assert_eq!(
+            error(root, &["interval", "9", "1h"], 1).await,
+            "unknown feed 9"
+        );
+        assert_eq!(error(root, &["interval", "9"], 1).await, "unknown feed 9");
+
+        let before = hits.load(Ordering::SeqCst);
+        let rows = run(root, &["refresh", "--folder", "1"], 0).await;
+        assert_eq!(rows, json!([{"id":1,"added":0,"error":null}]));
+        assert_eq!(hits.load(Ordering::SeqCst), before + 1);
+        assert_eq!(run(root, &["folder", "create", "Empty"], 0).await["id"], 2);
+        assert_eq!(run(root, &["refresh", "--folder", "2"], 0).await, json!([]));
+        assert_eq!(hits.load(Ordering::SeqCst), before + 1);
+        let unknown = error(root, &["refresh", "--folder", "9"], 1).await;
+        assert_eq!(unknown, "unknown folder 9");
+        error(root, &["refresh", "1", "--folder", "1"], 2).await;
+    }
+
+    #[tokio::test]
     async fn articles_are_marked_read_and_starred_by_id_or_scope() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -2832,10 +2973,12 @@ mod subscriptions {
                 }}}
             end}"#;
         fs::write(&plugin, source).unwrap();
-        let args = ["add", &site, "--plugin", "news"];
+        assert_eq!(run(root, &["folder", "create", "News"], 0).await["id"], 1);
+        let args = ["add", &site, "--plugin", "news", "--folder", "1"];
         assert_eq!(run(root, &args, 0).await["created"], true);
         assert_eq!(run(root, &args, 0).await["created"], false);
         assert_eq!(run(root, &["list"], 0).await[0]["source"], "plugin:news");
+        assert_eq!(run(root, &["list"], 0).await[0]["folder_id"], 1);
         assert!(super::success(super::fft(root).arg("list")).contains("plugin:news"));
         let db = Storage::open(&root.join("data")).await.unwrap();
         let first = db.entries(1).await.unwrap().pop().unwrap();
@@ -3030,13 +3173,15 @@ mod subscriptions {
         const PAGE: &str =
             r#"<svg><title>Menu icon</title></svg><article><a href="/story">Story</a></article>"#;
         let site = serve_fixture(Router::new().route("/", get(|| async { PAGE }))).await;
-        let added = run(
-            tmp.path(),
-            &["add", &site, "--item", "article", "--link", "a"],
-            0,
-        )
-        .await;
+        run(tmp.path(), &["folder", "create", "Pages"], 0).await;
+        let add = [
+            "add", &site, "--item", "article", "--link", "a", "--folder", "1",
+        ];
+        let added = run(tmp.path(), &add, 0).await;
         assert_eq!(added["title"], Value::Null);
+        assert_eq!(run(tmp.path(), &["list"], 0).await[0]["folder_id"], 1);
+        let preview = [&add[..], &["--preview"]].concat();
+        run(tmp.path(), &preview, 2).await;
     }
 
     #[tokio::test]

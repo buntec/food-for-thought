@@ -25,6 +25,14 @@ pub(super) fn ensure_folder(db: &Connection, name: &str) -> rusqlite::Result<i64
     )
 }
 
+pub(super) fn folder_exists(db: &Connection, id: i64) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM folders WHERE id=?)",
+        [id],
+        |row| row.get(0),
+    )
+}
+
 pub(super) fn folders(db: &Connection) -> rusqlite::Result<Vec<Folder>> {
     let folder = |row: &Row<'_>| {
         Ok(Folder {
@@ -59,6 +67,24 @@ impl Storage {
                 })
             })?
             .collect()
+        })
+        .await
+    }
+
+    pub async fn folder_exists(&self, id: i64) -> Result<bool, StorageError> {
+        self.read(move |db| folder_exists(db, id)).await
+    }
+
+    /// The feeds in a folder, or None for an unknown folder.
+    pub async fn folder_feed_ids(&self, id: i64) -> Result<Option<Vec<i64>>, StorageError> {
+        self.read(move |db| {
+            if !folder_exists(db, id)? {
+                return Ok(None);
+            }
+            db.prepare("SELECT id FROM feeds WHERE folder_id=? ORDER BY id")?
+                .query_map([id], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()
+                .map(Some)
         })
         .await
     }
@@ -142,12 +168,7 @@ impl Storage {
     ) -> Result<bool, StorageError> {
         self.write(move |db| {
             let tx = db.transaction()?;
-            let exists: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM folders WHERE id=?)",
-                [id],
-                |row| row.get(0),
-            )?;
-            if !exists {
+            if !folder_exists(&tx, id)? {
                 return Ok(false);
             }
             for feed in remove {

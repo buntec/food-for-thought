@@ -1,10 +1,9 @@
 use crate::{
     feeds::{
-        AddressChange, AddressError, Candidate, Discovery, DiscoveryError, FeedConfig, FeedSource,
-        FetchError, Problem, Refresh, Scheduler, SelectorField, Skip, TemporaryError, discover,
-        find_address,
+        AddressChange, AddressError, Candidate, Discovery, DiscoveryError, FeedChange,
+        FeedChangeError, FeedConfig, FeedSource, FetchError, Problem, Refresh, Scheduler,
+        SelectorField, Skip, TemporaryError, clean_name, discover, find_address,
         opml::{ImportError, Report},
-        store_interval,
     },
     http::HttpClient,
     storage::{Storage, StorageError},
@@ -18,7 +17,6 @@ use axum::{
     routing::{get, patch, post, put},
 };
 use futures_util::{StreamExt, stream};
-use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 
@@ -436,19 +434,10 @@ enum Subscription {
 }
 
 async fn check_folder(db: &Storage, folder: Option<i64>) -> Result<(), Code> {
-    if let Some(id) = folder {
-        let exists: bool = db
-            .read(move |db| {
-                db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM folders WHERE id=?)",
-                    [id],
-                    |r| r.get(0),
-                )
-            })
-            .await?;
-        if !exists {
-            return Err(Code::NotFound);
-        }
+    if let Some(id) = folder
+        && !db.folder_exists(id).await?
+    {
+        return Err(Code::NotFound);
     }
     Ok(())
 }
@@ -571,23 +560,23 @@ fn changed(ok: bool) -> Result<Status, Code> {
     ok.then_some(Status::NO_CONTENT).ok_or(Code::NotFound)
 }
 async fn edit(
-    Extension(db): Db,
     Extension(scheduler): Extension<Scheduler>,
     Path(id): Path<i64>,
     Json(settings): Json<FeedSettings>,
 ) -> Result<Status, Code> {
-    let title = settings.custom_title.map(clean).transpose()?;
-    let default = scheduler.default_interval();
-    db.write(move |db| {
-        let tx = db.transaction()?;
-        store_interval(&tx, id, settings.fetch_interval_seconds, default)?;
-        tx.execute(
-            "UPDATE feeds SET custom_title=?,folder_id=? WHERE id=?",
-            params![title, settings.folder_id, id],
-        )?;
-        tx.commit()
-    })
-    .await?;
+    let change = FeedChange {
+        custom_title: Some(settings.custom_title),
+        folder_id: Some(settings.folder_id),
+        fetch_interval_seconds: Some(settings.fetch_interval_seconds),
+    };
+    scheduler
+        .change_feed(id, change)
+        .await
+        .map_err(|error| match error {
+            FeedChangeError::UnknownFeed(_) | FeedChangeError::UnknownFolder(_) => Code::NotFound,
+            FeedChangeError::InvalidName => Code::InvalidRequest,
+            FeedChangeError::Storage(error) => error.into(),
+        })?;
     Ok(Status::NO_CONTENT)
 }
 async fn remove(Extension(db): Db, Path(id): Path<i64>) -> Result<Status, Code> {
@@ -600,11 +589,7 @@ struct FolderName {
     name: String,
 }
 fn clean(s: String) -> Result<String, Code> {
-    let s = s.trim();
-    if s.is_empty() || s.contains('\0') {
-        return Err(Code::InvalidRequest);
-    }
-    Ok(s.to_owned())
+    clean_name(&s).ok_or(Code::InvalidRequest)
 }
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -740,16 +725,9 @@ async fn batch(
     scheduler: Scheduler,
     folder: Option<i64>,
 ) -> Reply<Vec<RefreshResult>> {
-    check_folder(&db, folder).await?;
-    let ids = if let Some(folder) = folder {
-        db.read(move |db| {
-            db.prepare("SELECT id FROM feeds WHERE folder_id=?")?
-                .query_map([folder], |r| r.get(0))?
-                .collect()
-        })
-        .await?
-    } else {
-        db.feed_ids().await?
+    let ids = match folder {
+        Some(folder) => db.folder_feed_ids(folder).await?.ok_or(Code::NotFound)?,
+        None => db.feed_ids().await?,
     };
 
     // Refill slots as soon as any feed finishes, even if the first is slow.

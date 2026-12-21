@@ -1,9 +1,9 @@
 use crate::CliError;
 use fft_core::{
     feeds::{
-        AddressChange, AddressError, Candidate, Discovery, EntryFilter, FeedConfig, FeedSource,
-        MarkRead, PluginSource, Refresh, Scheduler, Skip, Source, StateChange, TransformError,
-        discover, find_address,
+        AddressChange, AddressError, Candidate, DEFAULT_INTERVAL, Discovery, EntryFilter,
+        FeedChange, FeedChangeError, FeedConfig, FeedSource, MarkRead, PluginSource, Refresh,
+        Scheduler, Skip, Source, StateChange, TransformError, clean_name, discover, find_address,
     },
     network::NetworkConfig,
     plugins::Plugins,
@@ -15,6 +15,7 @@ use serde_json::json;
 use std::{
     collections::HashMap,
     io::{self, IsTerminal, Write},
+    num::NonZeroU32,
 };
 use tokio::task::JoinSet;
 
@@ -54,8 +55,30 @@ pub enum Command {
         /// JSON object of plugin options
         #[arg(long, requires = "plugin", value_name = "JSON")]
         config: Option<String>,
+        /// Put a new subscription in this folder
+        #[arg(long, value_name = "ID", conflicts_with = "preview")]
+        folder: Option<i64>,
         #[command(flatten)]
         css: Box<CssArgs>,
+    },
+    /// Give a feed a name of your own, or use the publisher's title again
+    Rename {
+        id: i64,
+        #[arg(required_unless_present = "clear")]
+        name: Option<String>,
+        /// Use the publisher's title again
+        #[arg(long, conflicts_with = "name")]
+        clear: bool,
+    },
+    /// Show or set how often a feed is refreshed
+    Interval {
+        id: i64,
+        /// Seconds, or a whole number of minutes, hours or days such as 30m, 2h or 1d
+        #[arg(value_parser = parse_interval, conflicts_with = "default")]
+        duration: Option<NonZeroU32>,
+        /// Use the default interval of one hour again
+        #[arg(long)]
+        default: bool,
     },
     /// Change a feed's address, keeping its articles and settings
     Url {
@@ -182,8 +205,14 @@ pub enum Command {
         #[arg(value_name = "ENTRY", required = true, num_args = 1..=1000)]
         ids: Vec<i64>,
     },
-    /// Refresh the given feed IDs, or all subscriptions
-    Refresh { ids: Vec<i64> },
+    /// Refresh the given feed IDs, the feeds in a folder, or all subscriptions
+    Refresh {
+        #[arg(conflicts_with = "folder")]
+        ids: Vec<i64>,
+        /// Refresh the feeds in this folder
+        #[arg(long, value_name = "ID")]
+        folder: Option<i64>,
+    },
     /// Delete a feed and its articles
     Remove {
         id: i64,
@@ -237,12 +266,60 @@ fn print_rows<T: Serialize>(json: bool, rows: &[T], line: impl Fn(&T) -> String)
     Ok(())
 }
 
+/// Whether to ask the user instead of failing.
+fn interactive(json: bool) -> bool {
+    !json && io::stdin().is_terminal() && io::stderr().is_terminal()
+}
+
 fn prompt(question: &str) -> Result<String> {
     write!(io::stderr(), "{question} ")?;
     io::stderr().flush()?;
     let mut answer = String::new();
     io::stdin().read_line(&mut answer)?;
     Ok(answer.trim().into())
+}
+
+fn unknown_folder(id: i64) -> CliError {
+    CliError::Message(format!("unknown folder {id}"))
+}
+
+fn change_error(error: FeedChangeError) -> CliError {
+    match error {
+        FeedChangeError::Storage(error) => error.into(),
+        error => CliError::Message(error.to_string()),
+    }
+}
+
+/// Seconds, or a whole number with s, m, h or d.
+fn parse_interval(input: &str) -> std::result::Result<NonZeroU32, String> {
+    let input = input.trim();
+    let (number, unit) = match input.find(|c: char| !c.is_ascii_digit()) {
+        Some(at) => input.split_at(at),
+        None => (input, "s"),
+    };
+    let unit = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86400,
+        _ => return Err("expected seconds, or a number with s, m, h or d such as 30m".into()),
+    };
+    number
+        .parse::<u32>()
+        .ok()
+        .and_then(|n| n.checked_mul(unit))
+        .and_then(NonZeroU32::new)
+        .ok_or_else(|| format!("expected 1 second to {} days", u32::MAX / 86400))
+}
+
+/// The largest unit that shows the interval exactly.
+fn interval_text(seconds: u32) -> String {
+    match seconds {
+        s if s % 86400 == 0 => format!("{}d", s / 86400),
+        s if s % 3600 == 0 => format!("{}h", s / 3600),
+        s if s % 60 == 0 => format!("{}m", s / 60),
+        s => format!("{s}s"),
+    }
 }
 
 fn feed_error(id: Option<i64>, error: StorageError) -> CliError {
@@ -294,7 +371,7 @@ impl Command {
         plugins: Plugins,
         network: &NetworkConfig,
     ) -> Result<()> {
-        let interactive = !json && io::stdin().is_terminal() && io::stderr().is_terminal();
+        let interactive = interactive(json);
         match self {
             Self::Transforms { id, set, .. } => {
                 let Some(set) = set else {
@@ -364,12 +441,17 @@ impl Command {
             }
             Self::Folder(command) => command.run(db, json).await,
             Self::List => print_rows(json, &db.feed_summaries().await?, |f| {
+                let title = f.display_title();
                 format!(
-                    "{}  {} unread  {}  {}{}{}{}",
+                    "{}  {} unread  {}{}{}{}{}",
                     f.id,
                     f.unread,
-                    f.title.as_deref().unwrap_or("(untitled)"),
-                    f.url,
+                    title,
+                    if title == f.url {
+                        String::new()
+                    } else {
+                        format!("  {}", f.url)
+                    },
                     if f.source == "feed" {
                         String::new()
                     } else {
@@ -533,7 +615,57 @@ impl Command {
                 })
             }
             Self::Show { id, html } => show(db, id, json, html, network).await,
-            Self::Refresh { ids } => refresh(db, ids, json, plugins, network).await,
+            Self::Refresh { ids, folder } => {
+                let (ids, batch) = match folder {
+                    Some(id) => {
+                        let ids = db.folder_feed_ids(id).await?;
+                        (ids.ok_or_else(|| unknown_folder(id))?, true)
+                    }
+                    None if ids.is_empty() => (db.feed_ids().await?, true),
+                    None => (ids, false),
+                };
+                refresh(db, ids, batch, json, plugins, network).await
+            }
+            Self::Rename { id, name, .. } => {
+                let change = FeedChange {
+                    custom_title: Some(name),
+                    ..Default::default()
+                };
+                let feed = db.change_feed(id, change).await.map_err(change_error)?;
+                let text = match &feed.custom_title {
+                    Some(name) => format!("Renamed feed {id}  {name}"),
+                    None => format!(
+                        "Feed {id} uses the publisher's title  {}",
+                        feed.title.as_deref().unwrap_or(&feed.url)
+                    ),
+                };
+                let result = json!({"id":id,"custom_title":feed.custom_title,"title":feed.title});
+                print_result(json, result, &text)
+            }
+            Self::Interval {
+                id,
+                duration,
+                default,
+            } => {
+                let seconds = if duration.is_some() || default {
+                    let change = FeedChange {
+                        fetch_interval_seconds: Some(duration),
+                        ..Default::default()
+                    };
+                    let feed = db.change_feed(id, change).await.map_err(change_error)?;
+                    feed.fetch_interval_seconds
+                } else {
+                    let feed = db.feed(id).await.map_err(|e| feed_error(Some(id), e))?;
+                    feed.fetch_interval_seconds
+                };
+                let every = interval_text(seconds.unwrap_or(DEFAULT_INTERVAL));
+                let text = match seconds {
+                    Some(_) => format!("Feed {id} refreshes every {every}"),
+                    None => format!("Feed {id} refreshes every {every}, the default"),
+                };
+                let result = json!({"id":id,"fetch_interval_seconds":seconds});
+                print_result(json, result, &text)
+            }
             Self::Read {
                 ids,
                 feed,
@@ -553,13 +685,19 @@ impl Command {
                 select,
                 plugin,
                 config,
+                folder,
                 css,
             } => {
+                if let Some(id) = folder
+                    && !db.folder_exists(id).await?
+                {
+                    return Err(unknown_folder(id));
+                }
                 if css.item.is_some() {
-                    return add_css(db, url, *css, json, plugins, network).await;
+                    return add_css(db, url, *css, folder, json, plugins, network).await;
                 }
                 let Some(name) = plugin else {
-                    return add(db, url, select, interactive, json, plugins, network).await;
+                    return add(db, url, select, folder, json, plugins, network).await;
                 };
                 let config = FeedConfig {
                     url: parse_url(&url)?.into(),
@@ -575,7 +713,10 @@ impl Command {
                     .fetch(&config, &Default::default())
                     .await
                     .map_err(|e| CliError::Message(plain(&e.to_string())))?;
-                let (id, created) = db.subscribe(config, result, &source).await?;
+                let (id, created) = db
+                    .subscribe(config, result, folder, &source)
+                    .await
+                    .map_err(|e| folder_error(folder, e))?;
                 added(&db, id, created, json, &[]).await
             }
             Self::Url { id, url, select } => {
@@ -607,6 +748,16 @@ impl Command {
             }
         }
     }
+}
+
+fn print_result(json: bool, result: serde_json::Value, text: &str) -> Result<()> {
+    let text = if json {
+        result.to_string()
+    } else {
+        plain(text)
+    };
+    writeln!(io::stdout(), "{text}")?;
+    Ok(())
 }
 
 /// Mark, unmark, star or unstar articles by ID, as `PATCH /entries/state`.
@@ -649,6 +800,23 @@ async fn change_state(
     }
     writeln!(io::stdout(), "{text}")?;
     Ok(())
+}
+
+fn sqlite_code(error: &StorageError) -> Option<std::ffi::c_int> {
+    match error {
+        StorageError::Sql(rusqlite::Error::SqliteFailure(e, _)) => Some(e.extended_code),
+        _ => None,
+    }
+}
+
+/// The folder can disappear between the check and the subscription.
+fn folder_error(folder: Option<i64>, error: StorageError) -> CliError {
+    match folder {
+        Some(id) if sqlite_code(&error) == Some(rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY) => {
+            unknown_folder(id)
+        }
+        _ => error.into(),
+    }
 }
 
 /// Mark every unread article in a scope read, as `POST /entries/mark-read`.
@@ -700,9 +868,9 @@ async fn check_filter(db: &Storage, filter: &EntryFilter) -> Result<()> {
         db.feed(id).await.map_err(|e| feed_error(Some(id), e))?;
     }
     if let Some(id) = filter.folder_id
-        && !db.folders().await?.iter().any(|f| f.id == id)
+        && !db.folder_exists(id).await?
     {
-        return Err(CliError::Message(format!("unknown folder {id}")));
+        return Err(unknown_folder(id));
     }
     if let Some(id) = filter.tag_id
         && !db.tags().await?.iter().any(|t| t.id == id)
@@ -786,20 +954,15 @@ fn count(n: i64, noun: &str) -> String {
 }
 
 fn folder_name(name: String) -> Result<String> {
-    let name = name.trim();
-    if name.is_empty() {
-        return Err(CliError::Message("folder names cannot be blank".into()));
-    }
-    Ok(name.into())
+    clean_name(&name).ok_or_else(|| {
+        CliError::Message("folder names cannot be blank or contain NUL characters".into())
+    })
 }
 
 impl FolderCommand {
     async fn run(self, db: Storage, json: bool) -> Result<()> {
-        let unknown = |id| CliError::Message(format!("unknown folder {id}"));
-        let code = |error: &StorageError| match error {
-            StorageError::Sql(rusqlite::Error::SqliteFailure(e, _)) => Some(e.extended_code),
-            _ => None,
-        };
+        let unknown = unknown_folder;
+        let code = sqlite_code;
         let (result, text) = match self {
             Self::List => {
                 return print_rows(json, &db.folder_summaries().await?, |f| {
@@ -871,13 +1034,7 @@ impl FolderCommand {
                 (json!({"feeds":feeds,"folder_id":to}), text)
             }
         };
-        let text = if json {
-            result.to_string()
-        } else {
-            plain(&text)
-        };
-        writeln!(io::stdout(), "{text}")?;
-        Ok(())
+        print_result(json, result, &text)
     }
 }
 
@@ -901,6 +1058,7 @@ async fn add_css(
     db: Storage,
     url: String,
     css: CssArgs,
+    folder: Option<i64>,
     json: bool,
     plugins: Plugins,
     network: &NetworkConfig,
@@ -956,7 +1114,10 @@ async fn add_css(
         return Ok(());
     }
     let source = PluginSource::new(plugins, http, db.clone());
-    let (id, created) = db.subscribe(config, result, &source).await?;
+    let (id, created) = db
+        .subscribe(config, result, folder, &source)
+        .await
+        .map_err(|e| folder_error(folder, e))?;
     added(&db, id, created, json, &warnings).await
 }
 
@@ -996,7 +1157,7 @@ async fn add(
     db: Storage,
     url: String,
     select: Option<String>,
-    interactive: bool,
+    folder: Option<i64>,
     json: bool,
     plugins: Plugins,
     network: &NetworkConfig,
@@ -1008,13 +1169,14 @@ async fn add(
     if feeds.is_empty() {
         return Err(CliError::Message("no feeds found".into()));
     }
-    let candidate = pick(feeds, select, interactive, None)?;
+    let candidate = pick(feeds, select, interactive(json), None)?;
     let result = candidate
         .result
         .map_err(|e| CliError::Message(format!("{}: {e}", candidate.config.url)))?;
     let (id, created) = db
-        .subscribe_discovered(candidate.config, result, None, Some(&source))
-        .await?;
+        .subscribe_discovered(candidate.config, result, folder, Some(&source))
+        .await
+        .map_err(|e| folder_error(folder, e))?;
     added(&db, id, created, json, &[]).await
 }
 
@@ -1206,20 +1368,17 @@ impl Outcome {
     }
 }
 
+/// A batch, of all feeds or a folder, skips gone feeds and others that can wait.
 async fn refresh(
     db: Storage,
     mut ids: Vec<i64>,
+    batch: bool,
     json: bool,
     plugins: Plugins,
     network: &NetworkConfig,
 ) -> Result<()> {
-    let batch = ids.is_empty();
-    if batch {
-        ids = db.feed_ids().await?;
-    } else {
-        ids.sort_unstable();
-        ids.dedup();
-    }
+    ids.sort_unstable();
+    ids.dedup();
     let http = network.client()?;
     let source = PluginSource::new(plugins, http.clone(), db.clone());
     let scheduler = Scheduler::new(db, FeedSource::new(http)).with_plugins(source);
