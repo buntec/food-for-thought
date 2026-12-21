@@ -52,6 +52,7 @@ rustPlatform.buildRustPackage {
       ../build.rs
       ../frontend/public/icon-192.png
       ../migrations
+      ../skills/fft
       ../src
     ];
   };

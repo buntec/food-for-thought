@@ -1,0 +1,133 @@
+use std::{
+    fs,
+    io::{self, Write},
+    path::Path,
+};
+
+use sha2::{Digest, Sha256};
+use tempfile::NamedTempFile;
+
+use super::CliError;
+
+#[derive(clap::Subcommand)]
+pub enum Action {
+    /// Install or update the shortcut in ~/.agents/skills/fft
+    Install,
+    /// Print the full guide and its references from this executable
+    Show,
+    /// Remove the shortcut if it is still unmodified
+    Remove,
+}
+
+const GUIDE: &str = include_str!("../skills/fft/SKILL.md");
+
+pub fn run(action: Action) -> Result<(), CliError> {
+    let mut out = io::stdout().lock();
+    if matches!(action, Action::Show) {
+        write!(
+            out,
+            "{GUIDE}\n## references/source.md\n\n{}\n## references/maintenance.md\n\n{}",
+            include_str!("../skills/fft/references/source.md"),
+            include_str!("../skills/fft/references/maintenance.md"),
+        )?;
+        return Ok(());
+    }
+
+    let home = dirs::home_dir()
+        .filter(|p| p.is_absolute())
+        .ok_or_else(|| CliError::Message("skill: set HOME to an absolute directory".into()))?;
+    let path = home.join(".agents/skills/fft/SKILL.md");
+    let status = manage(&path, matches!(action, Action::Install))
+        .map_err(|e| CliError::Message(format!("skill: {}: {e}", path.display())))?;
+    writeln!(out, "{status}: {}", path.display())?;
+    Ok(())
+}
+
+// Cover the whole body, including discovery metadata, so a new release can
+// update an older shortcut without mistaking an edited file for its own.
+fn managed(body: &str) -> String {
+    let digest: String = Sha256::digest(body.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("{body}\n<!-- fft skill install sha256:{digest} -->\n")
+}
+
+fn stub() -> String {
+    let (metadata, _) = GUIDE.split_once("\n---\n").expect("skill front matter");
+    managed(&format!(
+        "{metadata}\n---\n\n\
+         Run `fft skill show` and follow the guide it prints, including the references appended below it.\n\
+         If the command is unavailable, ask the user to install or upgrade fft and put it on the agent's PATH, then retry.\n"
+    ))
+}
+
+fn conflict() -> io::Error {
+    io::Error::other(
+        "manual installation, link or edited skill. Move it aside before installing, or remove it manually",
+    )
+}
+
+fn manage(path: &Path, install: bool) -> io::Result<&'static str> {
+    let dir = path.parent().unwrap();
+    if let Ok(meta) = dir.symlink_metadata()
+        && !meta.is_dir()
+    {
+        return Err(conflict());
+    }
+    let current = stub();
+    let exists = match path.symlink_metadata() {
+        Ok(meta) => {
+            if !meta.is_file() || meta.len() > 8192 {
+                return Err(conflict());
+            }
+            let contents = fs::read(path)?;
+            let text = std::str::from_utf8(&contents).map_err(|_| conflict())?;
+            let (body, _) = text
+                .rsplit_once("\n<!-- fft skill install sha256:")
+                .ok_or_else(conflict)?;
+            if managed(body) != text {
+                return Err(conflict());
+            }
+            if install && text == current {
+                return Ok("Already installed");
+            }
+            true
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e),
+    };
+
+    if !install {
+        if !exists {
+            return Ok("Already absent");
+        }
+        fs::remove_file(path)?;
+        return Ok("Removed");
+    }
+
+    fs::create_dir_all(dir)?;
+    let mut file = NamedTempFile::new_in(dir)?;
+    file.write_all(current.as_bytes())?;
+    if exists {
+        file.persist(path)?;
+        Ok("Updated")
+    } else {
+        file.persist_noclobber(path)?;
+        Ok("Installed")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn updates_an_unedited_older_stub() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("SKILL.md");
+        fs::write(&path, managed("Earlier instructions")).unwrap();
+        manage(&path, true).unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), stub());
+    }
+}

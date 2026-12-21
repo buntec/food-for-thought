@@ -4540,3 +4540,96 @@ fn folders_are_managed_by_id_and_survive_export_and_import() {
     assert_eq!(feeds.as_array().unwrap().len(), 2);
     assert_eq!(feeds[1]["folder"], serde_json::Value::Null);
 }
+
+fn skill(home: &Path, action: &str) -> Command {
+    let mut cmd = fft(home);
+    cmd.current_dir(home)
+        .env("HOME", home)
+        .env("FFT_CONFIG_DIR", "invalid-relative-path")
+        .args(["skill", action]);
+    cmd
+}
+
+#[test]
+fn skill_show_includes_every_reference_outside_the_checkout() {
+    let home = tempdir().unwrap();
+    let guide = success(&mut skill(home.path(), "show"));
+    assert!(guide.starts_with(include_str!("../skills/fft/SKILL.md")));
+    for file in fs::read_dir("skills/fft/references").unwrap() {
+        let file = file.unwrap();
+        assert!(guide.contains(&format!(
+            "references/{}",
+            file.file_name().to_string_lossy()
+        )));
+        assert!(guide.contains(&fs::read_to_string(file.path()).unwrap()));
+    }
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn skill_install_and_remove_preserve_neighbors_and_refuse_edits() {
+    let home = tempdir().unwrap();
+    let dir = home.path().join(".agents/skills/fft");
+    let file = dir.join("SKILL.md");
+    fs::create_dir_all(&dir).unwrap();
+    let notes = dir.join("notes");
+    fs::write(&notes, "keep").unwrap();
+    let run = |action| success(&mut skill(home.path(), action));
+    run("remove");
+    run("install");
+    let stub = fs::read_to_string(&file).unwrap();
+    assert!(stub.starts_with("---\nname: fft\ndescription: "));
+    assert!(stub.contains("\n---\n"));
+    assert!(stub.contains("fft skill show") && stub.contains("PATH"));
+    assert!(stub.len() < 1024);
+    run("install");
+    assert_eq!(fs::read_to_string(&file).unwrap(), stub);
+    run("remove");
+    run("remove");
+    assert!(!file.exists());
+
+    for content in [
+        include_str!("../skills/fft/SKILL.md"),
+        &stub.replace("Run ", "Never run "),
+    ] {
+        fs::write(&file, content).unwrap();
+        for action in ["install", "remove"] {
+            let result = skill(home.path(), action).arg("--json").output().unwrap();
+            assert_eq!(result.status.code(), Some(1));
+            assert!(result.stdout.is_empty());
+            let error: serde_json::Value = serde_json::from_slice(&result.stderr).unwrap();
+            let message = error["error"].as_str().unwrap();
+            assert!(message.contains("SKILL.md") && message.contains("Move"));
+            assert_eq!(fs::read_to_string(&file).unwrap(), content);
+        }
+    }
+    assert_eq!(fs::read_to_string(notes).unwrap(), "keep");
+    assert!(!home.path().join("data").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn skill_does_not_follow_links_to_managed_files() {
+    use std::os::unix::fs::symlink;
+    let home = tempdir().unwrap();
+    success(&mut skill(home.path(), "install"));
+    let dir = home.path().join(".agents/skills/fft");
+    let other = home.path().join("other");
+    fs::rename(&dir, &other).unwrap();
+    symlink(&other, &dir).unwrap();
+    for path in [&dir, &dir.join("SKILL.md")] {
+        for action in ["install", "remove"] {
+            assert_eq!(
+                skill(home.path(), action).output().unwrap().status.code(),
+                Some(1)
+            );
+            assert!(path.is_symlink());
+            assert!(other.join("SKILL.md").exists());
+        }
+        fs::remove_file(path).unwrap();
+        if path == &dir {
+            fs::create_dir(&dir).unwrap();
+            symlink(other.join("SKILL.md"), dir.join("SKILL.md")).unwrap();
+        }
+    }
+}

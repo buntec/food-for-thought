@@ -4,6 +4,7 @@
 | --- | --- |
 | `fft serve` | Run the [reader](getting-started.md) and refresh feeds. `--port` overrides the [port](configuration.md#server), `--tailscale` adds [your other devices](remote-access.md#tailscale) |
 | `fft service install`, `fft service remove` | Run it [in the background](deployment.md#native-service), from login, or stop that. `--tailscale` as above |
+| `fft skill install`, `fft skill show`, `fft skill remove` | [Set up an agent](#agent-skill), print its guide or remove the shortcut |
 | `fft add` | Follow [a feed, site or page](#add-a-feed) |
 | `fft url` | [Correct a feed's address](#change-a-feeds-address), keeping its articles |
 | `fft source` | Show or change a page's [CSS selectors or a plugin's options](#change-selectors-or-options), keeping its articles |
@@ -31,7 +32,7 @@ Every command accepts these options:
 | `--config-dir`, `--data-dir` | Use [other directories](configuration.md#config-file-and-directories) |
 | `--help` | Explain a command and its options. `fft --version` prints the version |
 
-Run these commands with or without `fft serve`. They use the same local database.
+Run these commands with or without `fft serve`. Library commands use the same local database.
 While running, `fft serve` automatically refreshes due feeds and streams
 [live updates](api.md#live-updates) for changes made through the API or CLI.
 
@@ -57,6 +58,33 @@ fft refresh 1 3
 fft refresh --json
 fft remove 1
 ```
+
+## Agent skill
+
+Put fft on the shell-capable agent's PATH and run `fft skill install` once as
+that user. Reload the agent's skills and try “Summarize five unread articles
+with links and leave them unread.”
+
+The shortcut at `~/.agents/skills/fft/SKILL.md` tells the agent to run
+`fft skill show`. This prints the complete guide and both plugin references
+offline, even without a checkout. Upgrading the executable updates the guidance
+automatically. If the agent can't run that command, check `fft --version` in
+its shell, install or upgrade fft and check its PATH.
+
+Repeat `fft skill install` to refresh the shortcut itself. Run `fft skill remove`
+to remove just the shortcut. Both are safe to repeat and leave other files alone.
+Move a manual installation or edited shortcut aside before installing.
+These commands need no configuration, database or running server.
+
+### Standalone copy
+
+For a project or an agent with a different skills directory, run
+`npx skills add buntec/food-for-thought --skill fft` and select the agent and
+scope. Choose a destination separate from the managed shortcut. You can also
+copy [skills/fft](../skills/fft/SKILL.md) with its entire `references/` directory
+from a source archive matching your executable. The agent still needs fft on
+PATH. Update this copy separately when upgrading fft and remove it with the
+installer you used or by hand.
 
 ## Add a feed
 
@@ -479,7 +507,7 @@ With `--json`, commands for feeds, articles and plugins and `fft config` print J
 as an object with `error`. These commands differ:
 
 - `fft export` still prints OPML.
-- `fft service` prints text, and `fft serve` prints its log as JSON lines on stderr anyway.
+- `fft service` and `fft skill` print text, and `fft serve` prints its log as JSON lines on stderr anyway.
 - `fft set-password` prints nothing, and still asks for the password in a terminal. In scripts, pipe it in as one line, for example
   `fft set-password < password.txt`.
 

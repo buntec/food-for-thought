@@ -7,7 +7,9 @@ description: Use the installed Food for Thought (fft) CLI to follow websites, di
 
 Use an fft on the agent's PATH that supports `fft show`. The 0.1.0 release lacks this command. Check `fft show --help` because development builds can share the same version number.
 
-In [Food for Thought on GitHub](https://github.com/buntec/food-for-thought), select the tag matching `fft --version` (or the printed commit for a development build). Download the source ZIP and copy `skills/fft/`, including `references/`, to `~/.agents/skills/fft/` or `~/.claude/skills/fft/`. Reload skills and ask in plain language.
+Only for a standalone installation, in [Food for Thought on GitHub](https://github.com/buntec/food-for-thought), select the tag matching `fft --version` (or the printed commit for a development build). Download the source ZIP and copy `skills/fft/`, including `references/`, to `~/.agents/skills/fft/` or `~/.claude/skills/fft/`. Update this copy separately when upgrading fft.
+
+When reading `fft skill show`, find the linked references appended to the guide. Ask in plain language.
 
 - “Follow this website in fft https://example.org/news”
 - “Summarize five unread articles about ferries with links. Leave them unread.”

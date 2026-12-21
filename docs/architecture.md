@@ -4,7 +4,7 @@ Every food-for-thought epic holds a copy of this file. Epic E26 commits it to th
 
 ## Product
 - food-for-thought is a feed reader; its CLI and only binary is `fft`.
-- The [portable agent skill](../skills/fft/SKILL.md) documents the installed CLI for shell-capable agents. It ships separately from the binary and release archives. Embedding, skill installation commands and MCP are future work.
+- The [portable agent skill](../skills/fft/SKILL.md) documents the installed CLI for shell-capable agents. Rust embeds the same Markdown and references at compile time for `fft skill show`. The [installed shortcut](cli.md#agent-skill) uses the guide’s discovery metadata and calls the binary for current instructions. A checksum distinguishes unchanged shortcuts from user edits. Skill commands run before configuration or database access.
 - Single user, running locally or self-hosted. No accounts and no per-user tables.
 - Rust backend; React/Vite frontend in TypeScript, fully embedded in the binary.
 - [Release archives](releases.md#supported-systems) contain one native executable and notices. Test the extracted binary on each supported platform before preparing a draft. Publishing is manual.
