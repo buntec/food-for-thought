@@ -2,6 +2,11 @@
 
 See the [release and upgrade policy](docs/releases.md).
 
+## Unreleased
+
+- Install with `brew install buntec/tap/fft`, and upgrade with `brew upgrade`. See [upgrading](docs/upgrading.md#homebrew) if you
+  installed 0.1.0 from a tap of your own.
+
 ## 0.1.0 (2026-12-20)
 
 The first release.

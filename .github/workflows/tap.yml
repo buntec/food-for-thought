@@ -1,0 +1,61 @@
+name: Homebrew tap
+# Copies the formula of a published release into buntec/homebrew-tap. Releases start as drafts that the maintainer
+# publishes, so this runs on publishing, not on the tag. Run it by hand with a tag to repeat it.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag of a published release, for example v0.1.0
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: homebrew-tap
+
+jobs:
+  tap:
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-latest
+    # Holds the deploy key, and only main and v* tags can use it.
+    environment: release
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - name: Download and check the formula
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          latest=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          if [[ $TAG != "$latest" ]]; then
+            echo "::error::$TAG isn't the latest release ($latest), so the tap keeps its formula."
+            exit 1
+          fi
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern fft.rb --pattern SHA256SUMS --dir release
+          cd release
+          grep '  fft[.]rb$' SHA256SUMS | sha256sum -c -
+          grep -qx "  version \"${TAG#v}\"" fft.rb
+          ruby -c fft.rb
+      - uses: actions/checkout@v7
+        with:
+          repository: buntec/homebrew-tap
+          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+          path: tap
+      - name: Commit and push the formula
+        working-directory: tap
+        run: |
+          mkdir -p Formula
+          cp ../release/fft.rb Formula/fft.rb
+          git add Formula/fft.rb
+          if git diff --cached --quiet; then
+            echo "The tap already has this formula."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "fft ${TAG#v}"
+          git push origin HEAD

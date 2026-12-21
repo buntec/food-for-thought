@@ -46,18 +46,13 @@ and open a new terminal.
 
 ## Homebrew
 
-Each release has a formula for the same binaries, `fft.rb`. Download it and `SHA256SUMS`, then create a tap of your own for it, as
-there is no public one:
-
 ```sh
-grep '  fft[.]rb$' SHA256SUMS | shasum -a 256 -c - &&
-  brew tap-new --no-git local/fft &&
-  cp fft.rb "$(brew --repository local/fft)/Formula/fft.rb" &&
-  brew install local/fft/fft
+brew install buntec/tap/fft
 fft --version
 ```
 
-Homebrew can't see new versions in this tap. [Upgrading](upgrading.md#homebrew) has the steps.
+The formula in [buntec/homebrew-tap](https://github.com/buntec/homebrew-tap) installs the same binaries as the downloads.
+[Upgrading](upgrading.md#homebrew) has the steps for new versions.
 
 ## From source
 

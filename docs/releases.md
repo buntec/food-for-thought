@@ -56,6 +56,9 @@ Before 23 March move both Linux jobs to native Ubuntu 24.04 runners with
 3. A new tag matching the package version (for example `v0.1.0`) triggers
    the same checks and prepares a GitHub draft. Review the notes, commit,
    archives and checksums. Only the maintainer publishes the draft.
+4. Publishing runs **Homebrew tap**, which copies `fft.rb` into [buntec/homebrew-tap](https://github.com/buntec/homebrew-tap).
+   It leaves pre-releases out, and fails for a release that isn't the latest, so that an older version doesn't replace a newer one.
+   If it fails, run it by hand with the tag. Then check `brew update && brew upgrade buntec/tap/fft`.
 
 For a local dry run, run `just build-frontend`, `cargo test --locked --release`,
 then `just build` to replace the test build with the production binary. On Intel
@@ -75,7 +78,7 @@ After the builds, the `sign` job runs `scripts/sign.sh` on both macOS archives. 
 runtime, has Apple notarize it, checks that it still runs and replaces the archive. If any of this fails, there is no draft release.
 Pull requests can't use the certificate, so their archives stay unsigned. Try changes to signing with a manual run on `main`.
 
-The job uses the secrets of the `release` environment on GitHub, which only `main` and `v*` tags can use:
+The `sign` job and the **Homebrew tap** workflow use the secrets of the `release` environment on GitHub, which only `main` and `v*` tags can use:
 
 | Secret | Content |
 |---|---|
@@ -83,6 +86,7 @@ The job uses the secrets of the `release` environment on GitHub, which only `mai
 | `MACOS_CERTIFICATE_PASSWORD` | Password of the `.p12` file |
 | `APPLE_API_KEY_P8` | App Store Connect API key, the content of the `.p8` file |
 | `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID` | IDs of that key and its issuer |
+| `HOMEBREW_TAP_DEPLOY_KEY` | Private SSH key that can push to buntec/homebrew-tap, where it is a deploy key with write access. Only the **Homebrew tap** workflow uses it |
 
 The certificate expires on 6 December 2027. Replace the first two secrets before then. Earlier releases keep working, as their
 signatures have a timestamp. A program on its own can't carry Apple's ticket, so macOS looks it up online when fft first starts.

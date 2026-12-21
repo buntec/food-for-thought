@@ -20,12 +20,14 @@ install -m 755 "${archive%.tar.gz}/fft" ~/.local/bin/fft
 
 ## Homebrew
 
-Download the new `fft.rb` and `SHA256SUMS`, then:
+```sh
+brew update && brew upgrade buntec/tap/fft
+```
+
+If you installed 0.1.0 from a tap of your own (`local/fft`), as its guide said, move to the public one:
 
 ```sh
-grep '  fft[.]rb$' SHA256SUMS | shasum -a 256 -c - &&
-  cp fft.rb "$(brew --repository local/fft)/Formula/fft.rb" &&
-  brew upgrade local/fft/fft
+brew uninstall local/fft/fft && brew untap local/fft && brew install buntec/tap/fft
 ```
 
 ## Docker
