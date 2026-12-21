@@ -47,6 +47,10 @@ fn bindings() -> String {
         Updated,
         EntryLookup,
         crate::feeds::MarkRead,
+        crate::feeds::Transform,
+        crate::plugins::PluginHook,
+        crate::plugins::PluginUsage,
+        crate::plugins::PluginInfo,
         crate::tailscale::ProblemCode,
         crate::tailscale::Problem,
         crate::server::tailscale::State,
@@ -1222,4 +1226,40 @@ async fn css_preview_stores_nothing_and_subscribing_keeps_the_selectors() {
     let other = json!({"url": origin, "selectors": good});
     assert_eq!(request(&app, "POST", "feeds", other, 200).await["id"], 2);
     server.abort();
+}
+
+#[tokio::test]
+async fn transform_lists_count_as_changes_and_need_a_plugin_runtime() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Storage::open(dir.path()).await.unwrap();
+    let app = app(&db);
+    let changes = async || {
+        db.read(|c| c.query_row("SELECT transforms FROM library_changes", [], |r| r.get(0)))
+            .await
+            .unwrap()
+    };
+    let id = db
+        .add_feed(FeedConfig::builtin("https://a/".into()), None)
+        .await
+        .unwrap();
+    assert_eq!(read(&app, "transforms").await, json!([]));
+    assert_eq!(
+        read(&app, &format!("feeds/{id}/transforms")).await,
+        json!([])
+    );
+    let error = request(&app, "PUT", "transforms", json!([1]), 400).await;
+    assert_eq!(error["message"], "transform 1 must be an object");
+    // This router has no plugins to check the list against.
+    let list = json!([{"name":"label"}]);
+    request(&app, "PUT", "transforms", list.clone(), 500).await;
+    request(&app, "GET", "plugins", Value::Null, 500).await;
+    assert_eq!(changes().await, 0);
+
+    let steps = serde_json::from_value(list).unwrap();
+    db.set_transforms(Some(id), steps).await.unwrap();
+    let added: i64 = changes().await;
+    assert!(added > 0);
+    request(&app, "DELETE", &format!("feeds/{id}"), Value::Null, 204).await;
+    assert!(changes().await > added);
+    request(&app, "PUT", "transforms", json!([]), 204).await;
 }

@@ -5,6 +5,7 @@
 | `fft serve` | Run the [reader](getting-started.md) and refresh feeds. `--port` overrides the [port](configuration.md#server), `--tailscale` adds [your other devices](remote-access.md#tailscale) |
 | `fft service install`, `fft service remove` | Run it [in the background](deployment.md#native-service), from login, or stop that. `--tailscale` as above |
 | `fft add` | Follow [a feed, site or page](#add-a-feed) |
+| `fft url` | [Correct a feed's address](#change-a-feeds-address), keeping its articles |
 | `fft list` | Show feeds with their IDs, unread counts and errors |
 | `fft refresh` | Fetch [now](#refresh), all feeds or some |
 | `fft remove` | [Unsubscribe](#remove-a-feed) and delete the articles |
@@ -35,6 +36,7 @@ While running, `fft serve` automatically refreshes due feeds and streams
 ```sh
 fft add https://example.org/
 fft add https://example.org/ --select https://example.org/atom.xml
+fft url 1 https://example.org/new-feed.xml
 fft import subscriptions.opml
 fft export > subscriptions.opml
 fft folder create News
@@ -115,6 +117,28 @@ fft add https://example.org/ --plugin news --config '{"topic":"arts"}'
 your articles stay available. Restore the file and run `fft refresh` to try again.
 The [tutorial](plugins.md) shows how to write one.
 
+## Change a feed's address
+
+When a feed has moved without a redirect, give it its new feed or site URL with
+`fft url ID URL`. Discovery works as for [`add`](#add-a-feed), including the prompt,
+`--select` and exit 2 with `choices`. The address changes only together with a
+successful fetch of the new one, so a failure leaves the feed as it was. Articles,
+their read, starred and tag state, the folder, interval and a name you gave the feed
+stay. The publisher's title comes from the new address, as on any refresh. Articles
+the publisher still has are matched as on any refresh, so they don't come back unread.
+
+```sh
+fft url 3 https://example.org/
+fft url 3 https://example.org/ --select 2
+```
+
+The old address is forgotten, so another subscription can use it. Another feed's
+address fails. So do feeds made with CSS selectors or a plugin, whose address is part
+of their settings. If discovery leads to the feed's current address, this refreshes it,
+including the publisher's retry deadline, and says so. If the feed's address changes
+while you choose, for example from another `fft url`, nothing changes and you can run
+it again. The JSON output is that of `add`, with `created` always false. In the reader, use “Change address” next to a feed with an error.
+
 ## Transforms
 
 Run `fft transforms --all` to view the global list or `fft transforms 12` to view
@@ -127,6 +151,7 @@ Global transforms run first, including on the first fetch of future subscription
 Use `--set '[]'` to clear the selected list. fft checks the files and options before replacing
 the list. Assignments leave subscription identity and existing articles intact.
 See the [examples](../examples/README.md) and the [API reference](plugin-api.md#transform).
+The reader API has [the same lists](api.md#transforms-and-plugins), and `fft plugin list` as GET /api/plugins.
 
 ## Develop a plugin
 
@@ -177,7 +202,8 @@ a new path to record again.
 
 With `--json`, `new` prints `name`, `file` and `types`, the path
 of the definitions. `types` prints only the latter. `list` returns an array with
-`name`, `api_version`, `hooks`, `hosts`, `feeds` and `problems`. Global transforms
+`name`, `api_version`, `hooks`, `hosts`, `config`, `feeds` and `problems`. `config` has the declared
+options and their types. Global transforms
 have `global: true` and a null feed ID. Broken files and missing assignments
 appear alongside healthy files and the listing still succeeds. Problems
 marked “last refresh” come from the library. A successful refresh without
@@ -394,7 +420,7 @@ as an object with `error`. These commands differ:
 - `fft set-password` prints nothing, and still asks for the password in a terminal. In scripts, pipe it in as one line, for example
   `fft set-password < password.txt`.
 
-`list`, `entries` and `refresh` return arrays. Feeds have a nullable `folder_id` and `folder`, the folder's name. `add` returns an object with `id`,
+`list`, `entries` and `refresh` return arrays. Feeds have a nullable `folder_id` and `folder`, the folder's name. `add` and `url` return an object with `id`,
 `created`, `url` and the nullable `title`. `remove` returns the deleted ID in `removed`.
 `read`, `unread`, `star` and `unstar` return the count of changed articles in `updated`.
 `show` returns [one article](#show-an-article) as an object.

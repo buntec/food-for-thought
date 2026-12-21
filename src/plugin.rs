@@ -3,13 +3,11 @@ use fft_core::{
     Paths,
     feeds::{Entry, FeedConfig, FeedDetails, FetchState, PluginSource, Source, preview},
     network::NetworkConfig,
-    plugins::{Manifest, Plugins, Trial, valid_name},
+    plugins::{PluginHook, PluginInfo, Plugins, Trial, valid_name},
     storage::StorageError,
 };
-use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -172,107 +170,28 @@ impl Command {
     }
 }
 
-#[derive(Serialize)]
-struct Usage {
-    id: Option<i64>,
-    url: Option<String>,
-    hook: &'static str,
-    global: bool,
-}
-
-#[derive(Serialize, Default)]
-struct Listing {
-    name: String,
-    api_version: Option<u32>,
-    hooks: Vec<&'static str>,
-    hosts: Vec<String>,
-    feeds: Vec<Usage>,
-    problems: Vec<String>,
-    #[serde(skip)]
-    manifest: Option<Manifest>,
-}
-
 async fn list(paths: &Paths, plugins: Plugins, dir: &Path, json: bool) -> Result<()> {
-    let mut rows = BTreeMap::new();
-    for result in plugins.discover().await.map_err(|e| file_error(dir, e))? {
-        let mut row = Listing::default();
-        match result {
-            Ok(m) => {
-                row.name = m.name.clone();
-                row.api_version = Some(m.api_version);
-                if m.fetch {
-                    row.hooks.push("fetch");
-                }
-                if m.transform {
-                    row.hooks.push("transform");
-                }
-                row.hosts = m.hosts.clone();
-                row.manifest = Some(m);
-            }
-            Err(e) => {
-                row.name = e
-                    .path
-                    .file_stem()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned();
-                row.problems.push(e.to_string());
-            }
-        }
-        rows.insert(row.name.clone(), row);
-    }
     // File discovery is still useful if assignment data is unavailable.
     let (inventory, status) = match preview::inventory(&paths.data_dir) {
         Ok(inventory) => (inventory, Ok(())),
         Err(error) => (preview::Inventory::default(), Err(CliError::Storage(error))),
     };
-    for a in inventory.assignments {
-        let file = dir.join(format!("{}.lua", a.name));
-        let row = rows.entry(a.name.clone()).or_insert_with(|| Listing {
-            name: a.name.clone(),
-            problems: vec![format!(
-                "{}:1: missing plugin; restore the file or remove the assignment",
-                file.display()
-            )],
-            ..Default::default()
-        });
-        let hook = if a.source { "fetch" } else { "transform" };
-        row.feeds.push(Usage {
-            id: a.feed,
-            url: a.url,
-            hook,
-            global: a.feed.is_none(),
-        });
-        let scope = a
-            .feed
-            .map_or("global".to_owned(), |id| format!("feed {id}"));
-        if let Some(m) = &row.manifest {
-            let problem = if !row.hooks.contains(&hook) {
-                Some(format!("missing {hook} hook"))
-            } else {
-                m.check_config(&a.config).err().map(|e| e.to_string())
-            };
-            if let Some(problem) = problem {
-                row.problems
-                    .push(format!("{}:1: {scope}: {problem}", file.display()));
-            }
-        }
-    }
-    // Global transform failures are recorded on individual feeds too.
-    for (id, error) in inventory.errors {
-        if let Some((path, _)) = error.split_once(".lua:")
-            && let Some(name) = Path::new(path).file_name().and_then(|s| s.to_str())
-            && let Some(row) = rows.get_mut(name)
-        {
-            row.problems
-                .push(format!("feed {id}, last refresh: {error}"));
-        }
-    }
+    let rows = plugins
+        .inventory(inventory)
+        .await
+        .map_err(|e| file_error(dir, e))?;
     // A closed stdout is normally success. Preserve a library error even then.
-    status.and(print_list(rows.into_values().collect(), dir, json))
+    status.and(print_list(rows, dir, json))
 }
 
-fn print_list(rows: Vec<Listing>, dir: &Path, json: bool) -> Result<()> {
+fn hook(hook: PluginHook) -> &'static str {
+    match hook {
+        PluginHook::Fetch => "fetch",
+        PluginHook::Transform => "transform",
+    }
+}
+
+fn print_list(rows: Vec<PluginInfo>, dir: &Path, json: bool) -> Result<()> {
     let mut out = io::stdout().lock();
     if json {
         writeln!(out, "{}", json!(rows))?;
@@ -285,7 +204,11 @@ fn print_list(rows: Vec<Listing>, dir: &Path, json: bool) -> Result<()> {
                 "{}  API {}  hooks [{}]  hosts [{}]",
                 row.name.escape_debug(),
                 row.api_version.map_or("?".into(), |v| v.to_string()),
-                row.hooks.join(", "),
+                row.hooks
+                    .into_iter()
+                    .map(hook)
+                    .collect::<Vec<_>>()
+                    .join(", "),
                 row.hosts.join(", ")
             )?;
             for feed in row.feeds {
@@ -293,10 +216,10 @@ fn print_list(rows: Vec<Listing>, dir: &Path, json: bool) -> Result<()> {
                     Some(id) => writeln!(
                         out,
                         "  {} feed {id} {}",
-                        feed.hook,
+                        hook(feed.hook),
                         feed.url.unwrap_or_default().escape_debug()
                     )?,
-                    None => writeln!(out, "  {} all feeds", feed.hook)?,
+                    None => writeln!(out, "  {} all feeds", hook(feed.hook))?,
                 }
             }
             for problem in row.problems {

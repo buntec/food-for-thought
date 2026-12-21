@@ -1,7 +1,8 @@
 use crate::{
     feeds::{
-        Candidate, Discovery, DiscoveryError, FeedConfig, FeedSource, FetchError, Problem, Refresh,
-        Scheduler, SelectorField, Skip, TemporaryError, discover, discover_replacement,
+        AddressChange, AddressError, Candidate, Discovery, DiscoveryError, FeedConfig, FeedSource,
+        FetchError, Problem, Refresh, Scheduler, SelectorField, Skip, TemporaryError, discover,
+        find_address,
         opml::{ImportError, Report},
         store_interval,
     },
@@ -75,6 +76,7 @@ async fn change_tags(Extension(db): Db, Json(change): Json<TagChange>) -> Result
 mod article;
 mod css;
 mod entries;
+mod plugins;
 #[cfg(test)]
 mod tests;
 
@@ -86,6 +88,10 @@ pub(super) fn routes() -> Router {
         .route("/feeds/{id}", put(edit).delete(remove))
         .route("/feeds/{id}/url", put(change_url))
         .route("/feeds/{id}/refresh", post(refresh))
+        .route(
+            "/feeds/{id}/transforms",
+            get(plugins::feed).put(plugins::replace_feed),
+        )
         .route("/feeds/refresh", post(refresh_all))
         .route("/feeds/preview", post(css::preview))
         .route(
@@ -99,9 +105,14 @@ pub(super) fn routes() -> Router {
         .route("/folders/{id}/feeds", post(change_folder))
         .route("/folders/{id}/refresh", post(refresh_folder))
         .route("/icons/{hash}", get(icon))
+        .route("/plugins", get(plugins::list))
         .route("/retention", post(retention))
         .route("/tailscale", get(tailscale::status).put(tailscale::switch))
         .route("/tags", get(tags).patch(change_tags))
+        .route(
+            "/transforms",
+            get(plugins::global).put(plugins::replace_global),
+        )
         .route("/entries", get(entries::list))
         .route("/entries/{id}", get(article::detail))
         .route("/entries/state", patch(entries::update))
@@ -285,6 +296,18 @@ impl From<ImportError> for ApiError {
                 message: err.to_string(),
                 ..Code::InvalidOpml.into()
             },
+        }
+    }
+}
+impl From<AddressError> for ApiError {
+    fn from(err: AddressError) -> Self {
+        match err {
+            AddressError::Unsupported(_) => Code::Unsupported.into(),
+            AddressError::NotFeed => Code::NotFeed.into(),
+            AddressError::Taken(_) | AddressError::Conflict => Code::Conflict.into(),
+            AddressError::Cancelled => Code::Busy.into(),
+            AddressError::Fetch(err) => err.into(),
+            AddressError::Storage(err) => err.into(),
         }
     }
 }
@@ -507,48 +530,27 @@ async fn change_url(
     Json(input): Json<FeedUrl>,
 ) -> Result<Json<Subscription>, ApiError> {
     let url = FeedConfig::parse_url(&input.url).map_err(|_| Code::InvalidUrl)?;
-    let config = FeedConfig::builtin(url.into());
-    let current = db.feed(id).await?;
-    if current.config.source != config.source {
-        return Err(Code::Unsupported.into());
-    }
-    let mut candidates = tokio::select! {
+    let mut found = tokio::select! {
         biased;
         _ = scheduler.cancelled() => return Err(Code::Busy.into()),
-        result = discover_replacement(&db, http, config, &current) => result?,
+        result = find_address(&db, http, id, url) => result?,
     };
-    if candidates.is_empty() {
-        return Err(Code::NotFeed.into());
+    if found.candidates.len() > 1 {
+        return choices(&db, found.candidates).await;
     }
-    if candidates.len() > 1 {
-        return choices(&db, candidates).await;
-    }
-    let found = candidates.pop().unwrap();
-    let feed = match found.result? {
-        Discovery::Fetched(feed) => feed,
-        // Still the same address, so this is a named retry.
-        Discovery::Existing { id: owner, .. } if owner == id => {
-            let result = outcome(id, scheduler.refresh(id).await?);
-            if let Some(mut error) = result.error {
-                if let Some(at) = result.retry_at {
-                    let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
-                    error.retry_after_seconds = Some((at as u64).saturating_sub(now.as_secs()));
-                }
-                return Err(error);
+    let candidate = found.candidates.pop().unwrap();
+    let change = scheduler
+        .replace_address(id, &found.from, candidate)
+        .await?;
+    if let AddressChange::Refreshed(refresh) = change {
+        let result = outcome(id, refresh);
+        if let Some(mut error) = result.error {
+            if let Some(at) = result.retry_at {
+                let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
+                error.retry_after_seconds = Some((at as u64).saturating_sub(now.as_secs()));
             }
-            return Ok(Json(Subscription::Subscribed { id, created: false }));
+            return Err(error);
         }
-        Discovery::Existing { .. } => return Err(Code::Conflict.into()),
-    };
-    let replaced = tokio::select! {
-        biased;
-        _ = scheduler.cancelled() => return Err(Code::Busy.into()),
-        result = db.replace_url(
-            id, found.config, *feed, scheduler.default_interval(), scheduler.plugins.as_ref(),
-        ) => result?,
-    };
-    if !replaced {
-        return Err(Code::Conflict.into());
     }
     Ok(Json(Subscription::Subscribed { id, created: false }))
 }

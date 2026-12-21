@@ -93,6 +93,11 @@ impl Drop for DeferOnPanic<'_> {
 }
 
 impl Scheduler {
+    /// The installed plugins, if this scheduler runs them.
+    pub fn plugin_files(&self) -> Option<&crate::plugins::Plugins> {
+        self.plugins.as_ref().map(|source| &source.plugins)
+    }
+
     /// Schedules subscriptions with source "feed" or "css".
     pub fn new(db: Storage, source: impl Source<Error = FetchError> + 'static) -> Self {
         Self {
@@ -164,6 +169,10 @@ impl Scheduler {
             .await
     }
 
+    pub(super) fn db(&self) -> &Storage {
+        &self.db
+    }
+
     pub(crate) fn default_interval(&self) -> u32 {
         self.interval
     }
@@ -171,22 +180,32 @@ impl Scheduler {
     /// Explicit refresh bypasses local backoff and can revive a gone feed.
     /// Both manual modes honor publisher Retry-After deadlines.
     pub async fn refresh(&self, id: i64) -> Result<Refresh, StorageError> {
-        self.manual(id, Mode::Explicit).await
+        self.manual(id, Mode::Explicit, None).await
+    }
+
+    /// An explicit refresh that skips as `Changed` unless the feed still has `url`.
+    pub(super) async fn refresh_at(&self, id: i64, url: &str) -> Result<Refresh, StorageError> {
+        self.manual(id, Mode::Explicit, Some(url)).await
     }
 
     /// Use for refresh-all. Never probe a gone feed in a batch.
     pub async fn refresh_in_batch(&self, id: i64) -> Result<Refresh, StorageError> {
-        self.manual(id, Mode::Batch).await
+        self.manual(id, Mode::Batch, None).await
     }
 
-    async fn manual(&self, id: i64, mode: Mode) -> Result<Refresh, StorageError> {
+    async fn manual(
+        &self,
+        id: i64,
+        mode: Mode,
+        expected_url: Option<&str>,
+    ) -> Result<Refresh, StorageError> {
         // A batch may still be filling slots while the server drains.
         let stop = self.cancelled();
         tokio::pin!(stop);
         let claim = tokio::select! {
             biased;
             _ = &mut stop => return Ok(Refresh::Skipped(Skip::Cancelled)),
-            claim = self.claim(id, mode) => claim?,
+            claim = self.claim(id, mode, expected_url) => claim?,
         };
         match claim {
             Claim::Skipped(reason) => Ok(Refresh::Skipped(reason)),
@@ -260,7 +279,7 @@ impl Scheduler {
                     scheduler: self,
                     id,
                 };
-                match self.claim(id, Mode::Scheduled).await {
+                match self.claim(id, Mode::Scheduled, None).await {
                     Ok(Claim::Skipped(_)) => continue,
                     Err(error) => self.defer(id, error),
                     Ok(Claim::Ready(feed, lock)) => {
@@ -288,7 +307,12 @@ impl Scheduler {
             .insert(id, Instant::now() + Duration::from_secs(60));
     }
 
-    async fn claim(&self, id: i64, mode: Mode) -> Result<Claim, StorageError> {
+    async fn claim(
+        &self,
+        id: i64,
+        mode: Mode,
+        expected_url: Option<&str>,
+    ) -> Result<Claim, StorageError> {
         // Never create a permanent lock file for a typo or a stale client's ID.
         // Scheduled IDs just came from the database. Recheck every mode under lock.
         if mode != Mode::Scheduled
@@ -338,6 +362,10 @@ impl Scheduler {
         else {
             return Ok(Claim::Skipped(Skip::Missing));
         };
+        // A choice made before another process moved the feed is stale.
+        if expected_url.is_some_and(|url| url != current.config.url) {
+            return Ok(Claim::Skipped(Skip::Changed));
+        }
         if self.adapter(&current.config.source).is_none() {
             return Ok(Claim::Skipped(Skip::Unsupported(current.config.source)));
         }
