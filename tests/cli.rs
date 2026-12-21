@@ -3784,6 +3784,10 @@ mod subscriptions {
                 page.as_str().unwrap()
             )
         );
+        // The same selectors again refresh, and print the feed as with a change.
+        let refreshed = run(root, &[&change[..6], &["--content", "p"]].concat(), 0).await;
+        assert_eq!(refreshed, run(root, &["source", "1"], 0).await);
+        assert_eq!(refreshed["config"], changed["config"]);
 
         // Plugin options, checked as `fft add --plugin` checks them.
         let dir = root.join("config/plugins");

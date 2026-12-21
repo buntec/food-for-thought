@@ -162,7 +162,7 @@ find on the feed's page, as with `add`, and changes nothing.
 The change takes effect only together with a successful fetch with the new selectors or options, so a failure,
 such as a selector that finds nothing, leaves the feed as it was. Articles they still find keep their read, starred
 and tag state, the others stay, and articles they find anew arrive unread. The feed keeps its ID, name, folder,
-interval and transforms. Another feed with the same address and settings fails, as do built-in feeds, whose
+interval and transforms. Another feed with the same settings and the same address, current or former, fails, as do built-in feeds, whose
 address is [changed with `url`](#change-a-feeds-address). Options are checked as with `add --plugin`. A publisher's
 retry deadline still applies, and the current settings again refresh the feed.
 
