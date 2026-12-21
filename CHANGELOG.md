@@ -8,6 +8,8 @@ See the [release and upgrade policy](docs/releases.md).
   installed 0.1.0 from a tap of your own.
 - `fft url ID URL` corrects a feed's address and keeps its articles, as the reader's
   “Change address” does. See [changing a feed's address](docs/cli.md#change-a-feeds-address).
+- [Mark articles read or unread and star them](docs/cli.md#read-and-star-articles) from the command line
+  with `fft read`, `fft unread`, `fft star` and `fft unstar`, by ID or all in a feed, folder or tag.
 
 ## 0.1.0 (2026-12-20)
 
