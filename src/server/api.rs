@@ -382,12 +382,13 @@ async fn feeds(Extension(db): Db) -> Reply<Vec<Feed>> {
             db.prepare(SQL)?
                 .query_map([], |r| {
                     let last_error: Option<String> = r.get("last_error")?;
-                    let config: String = r.get("config")?;
+                    let index = r.as_ref().column_index("config")?;
+                    let config: String = r.get(index)?;
                     Ok(Feed {
                         // Literal keys, as plugin options may have any name.
                         config: crate::feeds::decode(&config).map_err(|e| {
                             rusqlite::Error::FromSqlConversionFailure(
-                                0,
+                                index,
                                 rusqlite::types::Type::Text,
                                 Box::new(e),
                             )
