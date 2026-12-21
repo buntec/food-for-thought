@@ -35,11 +35,11 @@ pub fn run(action: Action) -> Result<(), CliError> {
     let home = dirs::home_dir()
         .filter(|p| p.is_absolute())
         .ok_or_else(|| CliError::Message("skill: set HOME to an absolute directory".into()))?;
-    let dir = home.join(".agents/skills/fft");
-    let path = dir.join("SKILL.md");
-    let status = manage(&path, matches!(action, Action::Install))
+    let skills = home.join(".agents/skills");
+    let dir = skills.join("fft");
+    let status = manage(&skills, matches!(action, Action::Install))
         .map_err(|e| CliError::Message(format!("skill: {}: {e}", dir.display())))?;
-    writeln!(out, "{status}: {}", path.display())?;
+    writeln!(out, "{status}: {}", dir.join("SKILL.md").display())?;
     Ok(())
 }
 
@@ -66,8 +66,26 @@ fn stub(guide: &str) -> io::Result<String> {
     )))
 }
 
-fn manage(path: &Path, install: bool) -> io::Result<&'static str> {
-    let dir = path.parent().unwrap();
+fn manage(skills: &Path, install: bool) -> io::Result<&'static str> {
+    // Serialize fft invocations on a stable directory. The shortcut and its
+    // immediate parent can both disappear during removal.
+    if install {
+        fs::create_dir_all(skills)?;
+    }
+    let mut options = fs::File::options();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_DIRECTORY);
+    }
+    let parent = match options.read(true).open(skills) {
+        Err(e) if !install && e.kind() == io::ErrorKind::NotFound => return Ok("Already absent"),
+        result => result?,
+    };
+    parent.lock()?;
+
+    let dir = skills.join("fft");
+    let path = dir.join("SKILL.md");
     let conflict = |reason: &str| {
         let advice = if install {
             "Move it aside, then run fft skill install again."
@@ -99,7 +117,7 @@ fn manage(path: &Path, install: bool) -> io::Result<&'static str> {
             if meta.len() > 8192 {
                 return Err(manual());
             }
-            let contents = fs::read(path)?;
+            let contents = fs::read(&path)?;
             let text = std::str::from_utf8(&contents).map_err(|_| manual())?;
             let (body, _) = text
                 .rsplit_once("\n<!-- fft skill install sha256:")
@@ -126,7 +144,7 @@ fn manage(path: &Path, install: bool) -> io::Result<&'static str> {
         return Ok("Removed");
     }
 
-    fs::create_dir_all(dir)?;
+    fs::create_dir_all(&dir)?;
     let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
     {
@@ -157,11 +175,29 @@ mod tests {
     }
 
     #[test]
+    fn simultaneous_installs_and_removals_are_idempotent() {
+        let home = tempfile::tempdir().unwrap();
+        for install in [true, false] {
+            let start = std::sync::Barrier::new(8);
+            std::thread::scope(|scope| {
+                for _ in 0..8 {
+                    scope.spawn(|| {
+                        start.wait();
+                        manage(home.path(), install).unwrap();
+                    });
+                }
+            });
+            assert_eq!(home.path().join("fft/SKILL.md").is_file(), install);
+        }
+    }
+
+    #[test]
     fn updates_an_unedited_older_stub() {
         let home = tempfile::tempdir().unwrap();
-        let path = home.path().join("SKILL.md");
+        let path = home.path().join("fft/SKILL.md");
+        fs::create_dir(home.path().join("fft")).unwrap();
         fs::write(&path, managed("Earlier instructions")).unwrap();
-        manage(&path, true).unwrap();
+        manage(home.path(), true).unwrap();
         assert_eq!(fs::read_to_string(path).unwrap(), stub(GUIDE).unwrap());
     }
 }
