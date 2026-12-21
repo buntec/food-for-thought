@@ -1,17 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect id="ground" width="512" height="512" rx="112" fill="#1b1b1b"/>
-  <g id="mark">
-    <g fill="#fff">
-      <circle cx="256" cy="204" r="110"/>
-      <circle cx="152" cy="236" r="78"/>
-      <circle cx="360" cy="236" r="78"/>
-      <rect x="152" y="214" width="208" height="100"/>
-      <circle cx="170" cy="368" r="30"/>
-      <circle cx="122" cy="424" r="18"/>
-    </g>
-    <g fill="none" stroke="#1b1b1b" stroke-width="18" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M220 128v46a36 36 0 0 0 72 0v-46"/>
-      <path d="M256 128v152"/>
-    </g>
-  </g>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><style>#ground{fill:#fff}#mark{color:#000}@media (prefers-color-scheme:dark){#ground{fill:#000}#mark{color:#fff}}</style><rect id="ground" width="512" height="512" rx="112"/><g id="mark" transform="translate(256 256) scale(.78) translate(-263 -248)"><mask id="fft-icon-behind" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512"><rect width="512" height="512" fill="#fff"/><path d="M296 118Q432 140 446 318" stroke="#000" stroke-width="76" stroke-linecap="round" fill="none"/></mask><g fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"><g mask="url(#fft-icon-behind)"><path d="M300 150L50 384L140.3 367.4Q158 364.2 158 382.2C158 391.1 162.8 379.7 156.3 386.4A27.7 27.7 0 0 0 203.7 386.4C197.2 377.3 202 386.2 202 374.1Q202 356.1 219.7 352.8L311.3 336Q329 332.7 329 350.7C329 369.5 334.1 365.6 327.2 379.7A29 29 0 0 0 376.8 379.7C369.9 363.1 375 364.5 375 342.3Q375 324.3 392.7 321L420 316"/><mask id="fft-icon-drips" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512"><rect width="512" height="512" fill="#fff"/><path d="M140.3 367.4Q158 364.2 158 382.2C158 391.1 162.8 379.7 156.3 386.4A27.7 27.7 0 0 0 203.7 386.4C197.2 377.3 202 386.2 202 374.1Q202 356.1 219.7 352.8ZM311.3 336Q329 332.7 329 350.7C329 369.5 334.1 365.6 327.2 379.7A29 29 0 0 0 376.8 379.7C369.9 363.1 375 364.5 375 342.3Q375 324.3 392.7 321Z" fill="#000"/></mask><path d="M50 384Q46 403.6 60 406.4L420 344" mask="url(#fft-icon-drips)"/><ellipse cx="252" cy="252" rx="36" ry="23" transform="rotate(-18 252 252)"/><ellipse cx="346" cy="262" rx="26" ry="17" transform="rotate(-18 346 262)"/><ellipse cx="168" cy="324" rx="24" ry="15" transform="rotate(-18 168 324)"/><ellipse cx="286" cy="310" rx="17" ry="11" transform="rotate(-18 286 310)"/></g><mask id="fft-icon-inside" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512"><rect width="512" height="512" fill="#fff"/><path d="M296 118Q432 140 446 318" stroke="#000" stroke-width="44" stroke-linecap="round" fill="none"/></mask><path d="M296 118Q432 140 446 318" stroke-width="76" mask="url(#fft-icon-inside)"/><path d="M430.4 319.2A15.6 15.6 0 0 1 461 313.7"/><path d="M336.8 124.6Q427 145 438.3 220.1" transform="translate(-10.8 -1.2)" stroke-width="12.8"/></g></g></svg>
