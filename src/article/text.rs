@@ -162,7 +162,7 @@ fn text_within(html: &str, limit: usize) -> String {
                     }
                 }
             }
-            ("br", true) if !w.out.text.is_empty() => w.breaks = (w.breaks + 1).min(2),
+            ("br", true) if !w.out.text.is_empty() => w.break_lines((w.breaks + 1).min(2)),
             ("hr", true) => {
                 w.block();
                 w.write("---");
@@ -499,6 +499,14 @@ mod tests {
         );
         assert!(out.ends_with(super::TRUNCATED), "{out}");
         assert!(!super::text(&html).ends_with(super::TRUNCATED));
+    }
+
+    #[test]
+    fn line_breaks_keep_quote_markers() {
+        assert_eq!(
+            text("<blockquote>a<br><br>b</blockquote><ul><li><br>c</li></ul>"),
+            "> a\n>\n> b\n\n- c"
+        );
     }
 
     #[test]
