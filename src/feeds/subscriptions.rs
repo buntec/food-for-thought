@@ -170,43 +170,46 @@ impl Storage {
         .await
     }
 
-    pub async fn recent_entries(&self, limit: u32) -> Result<Vec<EntrySummary>, StorageError> {
-        self.entries_by_tag(limit, None).await
-    }
-
-    pub async fn entries_by_tag(
+    /// The newest articles by publication time, with update and fetch time as
+    /// fallbacks, narrowed by the same filters as the reader's lists.
+    pub async fn recent_entries(
         &self,
         limit: u32,
-        tag: Option<i64>,
+        filter: super::EntryFilter,
     ) -> Result<Vec<EntrySummary>, StorageError> {
-        self.read(move |db| {
-            db.prepare(
-                "SELECT e.id,e.feed_id,e.title,e.url,
+        let mut sql = String::from(
+            "SELECT e.id,e.feed_id,e.title,e.url,
             coalesce(e.published_at,e.updated_at,e.fetched_at) AS date,
             s.read_at IS NOT NULL,s.starred_at IS NOT NULL,
             coalesce(f.custom_title,f.title),f.url,datetime(coalesce(e.published_at,e.updated_at,e.fetched_at),'unixepoch'),
             (SELECT json_group_array(DISTINCT t.name ORDER BY t.name)
              FROM entry_tags et JOIN tags t ON t.id=et.tag_id WHERE et.entry_id=e.id)
             FROM entries e JOIN entry_state s ON s.entry_id=e.id JOIN feeds f ON f.id=e.feed_id
-            WHERE ?1 IS NULL OR e.id IN (SELECT entry_id FROM entry_tags WHERE tag_id=?1) ORDER BY date DESC,e.id DESC LIMIT ?2",
-            )?
-            .query_map((tag, limit), |row| {
-                Ok(EntrySummary {
-                    id: row.get(0)?,
-                    feed_id: row.get(1)?,
-                    title: row.get(2)?,
-                    url: row.get(3)?,
-                    date: row.get(4)?,
-                    read: row.get(5)?,
-                    starred: row.get(6)?,
-                    feed_title: row.get(7)?,
-                    feed_url: row.get(8)?,
-                    date_utc: row.get(9)?,
-                    tags: serde_json::from_str(&row.get::<_, String>(10)?)
-                        .expect("SQLite text array"),
-                })
-            })?
-            .collect()
+            WHERE 1",
+        );
+        let mut args = Vec::new();
+        filter.narrow(&mut sql, &mut args);
+        sql.push_str(" ORDER BY date DESC,e.id DESC LIMIT ?");
+        args.push(i64::from(limit));
+        self.read(move |db| {
+            db.prepare(&sql)?
+                .query_map(rusqlite::params_from_iter(args), |row| {
+                    Ok(EntrySummary {
+                        id: row.get(0)?,
+                        feed_id: row.get(1)?,
+                        title: row.get(2)?,
+                        url: row.get(3)?,
+                        date: row.get(4)?,
+                        read: row.get(5)?,
+                        starred: row.get(6)?,
+                        feed_title: row.get(7)?,
+                        feed_url: row.get(8)?,
+                        date_utc: row.get(9)?,
+                        tags: serde_json::from_str(&row.get::<_, String>(10)?)
+                            .expect("SQLite text array"),
+                    })
+                })?
+                .collect()
         })
         .await
     }

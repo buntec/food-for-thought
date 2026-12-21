@@ -76,7 +76,7 @@ Pass the entire stored state back on refresh. The opaque JSON records the URL th
 
 For both site and article links, the adapter prefers untyped, HTML or XHTML alternates over explicitly typed alternatives such as PDF or JSON. A PDF alone is still a usable article link. JSON Feed attachments do not count as article links. Numeric JSON Feed IDs are converted to strings before parsing with feed-rs, preserving integers beyond the 64-bit range.
 
-E28 should render titles as plain text. Ingestion keeps publisher HTML and converts Atom and JSON Feed plain-text bodies and summaries to escaped HTML with line breaks. **Sanitize article HTML when serving.** Resolve relative URLs in attributes such as href and src against the first available absolute HTTP(S) URL from the entry URL, then the site URL, then the stored feed URL. Validate resolved URLs as part of sanitization. The stored body has no separate base URL. In particular, xml:base and the final URL of a temporary redirect are unavailable at serving time, so some relative links may resolve differently from the publisher's intent.
+E28 should render titles as plain text. Ingestion keeps publisher HTML and converts Atom and JSON Feed plain-text bodies and summaries to escaped HTML with line breaks. **Sanitize article HTML when serving.** `Storage::article` and `Article::content_html` in `src/article.rs` do it for both `GET /entries/{id}` and `fft show`. Resolve relative URLs in attributes such as href and src against the first available absolute HTTP(S) URL from the entry URL, then the site URL, then the stored feed URL. Validate resolved URLs as part of sanitization. The stored body has no separate base URL. In particular, xml:base and the final URL of a temporary redirect are unavailable at serving time, so some relative links may resolve differently from the publisher's intent.
 
 The scheduler matches `feeds::FetchError` directly.
 
@@ -180,7 +180,7 @@ Adapters should pass only explicit publisher IDs in `Entry.source_id`. Watch for
 
 ## State and retention
 
-`entry_state` has one row per live entry. NULL read_at or starred_at means false. Change flags with `change_entry_state` and `mark_read` in `src/feeds/state.rs`, which the API and CLI share. None leaves a flag alone. Fetches create state once and never rewrite it.
+`entry_state` has one row per live entry. NULL read_at or starred_at means false. Change flags with `change_entry_state` and `mark_read` in `src/feeds/state.rs`, which the API and CLI share. `EntryFilter` there narrows lists, searches and bulk marking by feed, folder, tag, unread and starred. None leaves a flag alone. Fetches create state once and never rewrite it.
 
 Retention starts off on new and upgraded libraries. A feed can inherit the
 default, keep everything, keep entries for N days since first fetch, or keep

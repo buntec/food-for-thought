@@ -147,6 +147,7 @@ pub fn init_server_logging(
     Ok(())
 }
 
+pub mod article;
 pub mod feeds;
 mod fragment;
 pub mod http;
