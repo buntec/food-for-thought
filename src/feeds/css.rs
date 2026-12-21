@@ -84,6 +84,45 @@ struct Selectors {
     content: Option<Field>,
 }
 
+/// The selectors of a `css` subscription, in the shape of its stored config.
+#[derive(serde::Deserialize, Serialize, Clone, Debug)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct CssSelectors {
+    pub item: String,
+    pub link: String,
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub title: Option<String>,
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub date: Option<String>,
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub content: Option<String>,
+}
+
+impl CssSelectors {
+    /// Parse a JSON object, rejecting unknown and repeated fields.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        // Serde also accepts positional arrays for structs.
+        let raw: &serde_json::value::RawValue =
+            serde_json::from_str(text).map_err(|e| format!("invalid selectors: {e}"))?;
+        if !raw.get().starts_with('{') {
+            return Err("selectors must be a JSON object".into());
+        }
+        serde_json::from_str(raw.get()).map_err(|e| format!("invalid selectors: {e}"))
+    }
+
+    pub fn config(&self, url: reqwest::Url) -> FeedConfig {
+        FeedConfig::css(
+            url,
+            &self.item,
+            &self.link,
+            self.title.as_deref(),
+            self.date.as_deref(),
+            self.content.as_deref(),
+        )
+    }
+}
+
 impl FeedConfig {
     pub fn css(
         url: reqwest::Url,

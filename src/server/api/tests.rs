@@ -20,7 +20,7 @@ fn bindings() -> String {
         Feed,
         Folder,
         AddFeed,
-        css::CssSelectors,
+        crate::feeds::CssSelectors,
         css::CssPage,
         css::CssMatch,
         css::CssPreview,

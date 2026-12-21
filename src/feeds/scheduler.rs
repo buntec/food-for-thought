@@ -34,20 +34,20 @@ pub enum Skip {
 }
 
 #[derive(PartialEq)]
-enum Mode {
+pub(super) enum Mode {
     Scheduled,
     Batch,
     Explicit,
 }
 
-enum Claim {
+pub(super) enum Claim {
     Ready(Box<Feed>, FetchLock),
     Skipped(Skip),
 }
 
 type Progress = Arc<dyn Fn(i64, bool) + Send + Sync>;
 
-struct FetchLock {
+pub(super) struct FetchLock {
     file: File,
     progress: Option<(i64, Progress)>,
 }
@@ -73,9 +73,9 @@ pub struct Scheduler {
     pub(super) db: Storage,
     pub(crate) plugins: Option<super::PluginSource>,
     source: Arc<dyn Source<Error = FetchError>>,
-    interval: u32,
+    pub(super) interval: u32,
     cooldowns: Arc<Mutex<HashMap<i64, Instant>>>,
-    now: Arc<dyn Fn() -> i64 + Send + Sync>,
+    pub(super) now: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
 // JoinSet observes panics after the job has lost its feed ID. Remember
@@ -123,7 +123,7 @@ impl Scheduler {
         self
     }
 
-    fn adapter(&self, source: &str) -> Option<&dyn Source<Error = FetchError>> {
+    pub(super) fn adapter(&self, source: &str) -> Option<&dyn Source<Error = FetchError>> {
         match source {
             "feed" | "css" => Some(self.source.as_ref()),
             s if s.starts_with("plugin:") => Some(self.plugins.as_ref()?),
@@ -184,9 +184,14 @@ impl Scheduler {
         self.manual(id, Mode::Explicit, None).await
     }
 
-    /// An explicit refresh that skips as `Changed` unless the feed still has `url`.
-    pub(super) async fn refresh_at(&self, id: i64, url: &str) -> Result<Refresh, StorageError> {
-        self.manual(id, Mode::Explicit, Some(url)).await
+    /// An explicit refresh that skips as `Changed` unless the feed still has
+    /// the address, source and config `expected`.
+    pub(super) async fn refresh_at(
+        &self,
+        id: i64,
+        expected: &super::FeedConfig,
+    ) -> Result<Refresh, StorageError> {
+        self.manual(id, Mode::Explicit, Some(expected)).await
     }
 
     /// Use for refresh-all. Never probe a gone feed in a batch.
@@ -198,7 +203,7 @@ impl Scheduler {
         &self,
         id: i64,
         mode: Mode,
-        expected_url: Option<&str>,
+        expected: Option<&super::FeedConfig>,
     ) -> Result<Refresh, StorageError> {
         // A batch may still be filling slots while the server drains.
         let stop = self.cancelled();
@@ -206,7 +211,7 @@ impl Scheduler {
         let claim = tokio::select! {
             biased;
             _ = &mut stop => return Ok(Refresh::Skipped(Skip::Cancelled)),
-            claim = self.claim(id, mode, expected_url) => claim?,
+            claim = self.claim(id, mode, expected) => claim?,
         };
         match claim {
             Claim::Skipped(reason) => Ok(Refresh::Skipped(reason)),
@@ -308,11 +313,11 @@ impl Scheduler {
             .insert(id, Instant::now() + Duration::from_secs(60));
     }
 
-    async fn claim(
+    pub(super) async fn claim(
         &self,
         id: i64,
         mode: Mode,
-        expected_url: Option<&str>,
+        expected: Option<&super::FeedConfig>,
     ) -> Result<Claim, StorageError> {
         // Never create a permanent lock file for a typo or a stale client's ID.
         // Scheduled IDs just came from the database. Recheck every mode under lock.
@@ -363,8 +368,8 @@ impl Scheduler {
         else {
             return Ok(Claim::Skipped(Skip::Missing));
         };
-        // A choice made before another process moved the feed is stale.
-        if expected_url.is_some_and(|url| url != current.config.url) {
+        // A choice made before another process moved or changed the feed is stale.
+        if expected.is_some_and(|config| *config != current.config) {
             return Ok(Claim::Skipped(Skip::Changed));
         }
         if self.adapter(&current.config.source).is_none() {
@@ -388,6 +393,14 @@ impl Scheduler {
         Ok(Claim::Ready(Box::new(current), lock))
     }
 
+    /// Report a fetch as active until the lock is released.
+    pub(super) fn announce(&self, lock: &mut FetchLock, id: i64) {
+        if let Some(notify) = &self.progress {
+            lock.progress = Some((id, notify.clone()));
+            notify(id, true);
+        }
+    }
+
     async fn fetch(
         &self,
         current: Box<Feed>,
@@ -398,10 +411,7 @@ impl Scheduler {
         let source = self
             .adapter(&current.config.source)
             .expect("checked at claim");
-        if let Some(notify) = &self.progress {
-            lock.progress = Some((id, notify.clone()));
-            notify(id, true);
-        }
+        self.announce(&mut lock, id);
         let result = tokio::select! {
             biased;
             _ = stop => return Ok(Refresh::Skipped(Skip::Cancelled)),
@@ -475,7 +485,7 @@ pub(crate) fn store_interval(
     Ok(())
 }
 
-fn unchanged(before: &Feed, after: &Feed) -> bool {
+pub(super) fn unchanged(before: &Feed, after: &Feed) -> bool {
     before.config == after.config
         && before.state == after.state
         && before.last_success_at == after.last_success_at

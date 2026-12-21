@@ -701,6 +701,232 @@ mod serve {
     }
 
     #[tokio::test]
+    async fn api_subscribes_with_plugins_and_changes_sources_like_the_cli() {
+        use reqwest::Method;
+        use serde_json::{Value, json};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let (mut child, _logs, addr) = start(root).await;
+        let dir = root.join("config/plugins");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("topics.lua"),
+            r#"return {api_version=1,name="topics",hosts={},config={topic="string",n="number?"},
+            fetch=function(ctx) return {title="Topics",
+                entries={{id="a",title=ctx.config.topic}}} end}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("label.lua"),
+            r#"return {api_version=1,name="label",hosts={},transform=function(ctx,e) return e end}"#,
+        )
+        .unwrap();
+        const PAGE: &str = r#"<title>Page</title>
+            <article><h2><a href="/one">One</a></h2><p>First</p></article>"#;
+        let site = super::subscriptions::serve_fixture(axum::Router::new().route(
+            "/",
+            axum::routing::get(|| async { axum::response::Html(PAGE) }),
+        ))
+        .await;
+        let cli = async |args: &[&str], code| super::subscriptions::run(root, args, code).await;
+        let origin = format!("http://{addr}");
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let call = async |method: Method, path: &str, body: &str| {
+            let response = client
+                .request(method, format!("{origin}/api/{path}"))
+                .header("origin", &origin)
+                .header("content-type", "application/json")
+                .body(body.to_owned())
+                .send()
+                .await
+                .unwrap();
+            let status = response.status().as_u16();
+            let text = response.text().await.unwrap();
+            (
+                status,
+                serde_json::from_str::<Value>(&text).unwrap_or(Value::Null),
+            )
+        };
+        let add = |config: &str| {
+            format!(r#"{{"url":"example.org","plugin":"topics","config":{config}}}"#)
+        };
+
+        let (status, added) = call(Method::POST, "feeds", &add(r#"{"topic":"arts"}"#)).await;
+        assert_eq!(
+            (status, added),
+            (200, json!({"kind":"subscribed","id":1,"created":true}))
+        );
+        // Options are normalized as the CLI does.
+        let again = call(Method::POST, "feeds", &add(r#"{"n":3.0,"topic":"arts"}"#)).await;
+        assert_eq!(again.1["created"], true);
+        let again = call(Method::POST, "feeds", &add(r#"{"topic":"arts","n":3}"#)).await;
+        assert_eq!(again.1, json!({"kind":"subscribed","id":2,"created":false}));
+        assert_eq!(
+            cli(
+                &[
+                    "add",
+                    "example.org",
+                    "--plugin",
+                    "topics",
+                    "--config",
+                    r#"{"topic":"arts"}"#
+                ],
+                0
+            )
+            .await["id"],
+            1
+        );
+
+        // The API rejects what the CLI rejects, with the same message, and adds nothing.
+        for (plugin, config) in [
+            ("topics", "{}"),
+            ("topics", r#"{"topic":"a","topic":"b"}"#),
+            ("topics", r#"{"topic":"a","url":"x"}"#),
+            ("topics", r#"{"topic":5}"#),
+            ("topics", r#"{"topic":"a","n":1e999}"#),
+            ("topics", "[]"),
+            ("label", "{}"),
+            ("missing", "{}"),
+            ("../topics", "{}"),
+        ] {
+            let body = format!(r#"{{"url":"example.org","plugin":"{plugin}","config":{config}}}"#);
+            let (status, error) = call(Method::POST, "feeds", &body).await;
+            assert_eq!(status, 400, "{body}: {error}");
+            assert_eq!(error["code"], "invalid_request");
+            let args = ["add", "example.org", "--plugin", plugin, "--config", config];
+            assert_eq!(error["message"], cli(&args, 1).await["error"], "{body}");
+        }
+        for body in [
+            r#"{"url":"example.org","config":{}}"#,
+            r#"{"url":"example.org","plugin":"topics","selectors":{"item":"a","link":"a"}}"#,
+        ] {
+            assert_eq!(
+                call(Method::POST, "feeds", body).await.1["code"],
+                "invalid_request"
+            );
+        }
+        let body =
+            r#"{"url":"example.org","plugin":"topics","config":{"topic":"x"},"folder_id":9}"#;
+        assert_eq!(call(Method::POST, "feeds", body).await.0, 404);
+        let (status, null) = call(
+            Method::POST,
+            "feeds",
+            r#"{"url":"example.org","plugin":"topics","config":null}"#,
+        )
+        .await;
+        assert_eq!(status, 400);
+        assert!(
+            null["message"]
+                .as_str()
+                .unwrap()
+                .contains("missing required config.topic")
+        );
+
+        // Feeds have their config, as in `fft list --json`.
+        let (_, feeds) = call(Method::GET, "feeds", "").await;
+        let list = cli(&["list"], 0).await;
+        assert_eq!(feeds.as_array().unwrap().len(), 2);
+        for (feed, row) in feeds
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(list.as_array().unwrap())
+        {
+            assert_eq!(feed["config"], row["config"]);
+        }
+        assert_eq!(feeds[0]["config"], json!({"topic":"arts"}));
+        assert_eq!(feeds[1]["config"], json!({"topic":"arts","n":3}));
+
+        // Changing options keeps the articles and their state.
+        let article = cli(&["entries"], 0)
+            .await
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["feed_id"] == 1)
+            .unwrap()["id"]
+            .to_string();
+        cli(&["star", &article], 0).await;
+        assert_eq!(
+            call(Method::PUT, "feeds/1/config", r#"{"topic":"tech"}"#)
+                .await
+                .0,
+            204
+        );
+        let entry = call(Method::GET, &format!("entries/{article}"), "").await.1;
+        assert_eq!(entry["entry"]["title"], "tech");
+        assert_eq!(entry["entry"]["starred"], true);
+        assert_eq!(
+            call(Method::GET, "feeds", "").await.1[0]["config"],
+            json!({"topic":"tech"})
+        );
+        for config in [
+            "{}",
+            r#"{"topic":"a","url":"x"}"#,
+            r#"{"topic":"a","topic":"b"}"#,
+            "{",
+        ] {
+            let (status, error) = call(Method::PUT, "feeds/1/config", config).await;
+            assert_eq!(
+                (status, &error["code"]),
+                (400, &json!("invalid_request")),
+                "{config}"
+            );
+            let expected = cli(&["source", "1", "--config", config], 1).await;
+            assert_eq!(error["message"], expected["error"], "{config}");
+        }
+        let (status, error) =
+            call(Method::PUT, "feeds/1/config", r#"{"n":3,"topic":"arts"}"#).await;
+        assert_eq!((status, &error["code"]), (409, &json!("conflict")));
+        assert_eq!(call(Method::PUT, "feeds/9/config", "{}").await.0, 404);
+        // The same options again are a refresh.
+        assert_eq!(
+            call(Method::PUT, "feeds/1/config", r#"{"topic":"tech"}"#)
+                .await
+                .0,
+            204
+        );
+
+        // CSS selectors, and a feed without either.
+        let css = format!(r#"{{"url":"{site}","selectors":{{"item":"article","link":"a"}}}}"#);
+        assert_eq!(call(Method::POST, "feeds", &css).await.1["id"], 3);
+        let selectors = r#"{"item":" article","link":"h2 a","title":"p","date":null}"#;
+        assert_eq!(call(Method::PUT, "feeds/3/config", selectors).await.0, 204);
+        assert_eq!(
+            call(Method::GET, "feeds", "").await.1[2]["config"],
+            json!({"item":"article","link":"h2 a","title":"p","date":null,"content":null})
+        );
+        assert_eq!(cli(&["entries"], 0).await[0]["title"], "First");
+        let (status, error) = call(
+            Method::PUT,
+            "feeds/3/config",
+            r#"{"item":"article","link":".none"}"#,
+        )
+        .await;
+        assert_eq!(
+            (status, &error["code"], &error["selector"]),
+            (422, &json!("bad_selector"), &json!("link"))
+        );
+        for bad in [
+            r#"{"item":"article"}"#,
+            r#"["article","a"]"#,
+            r#"{"item":"a","link":"a","x":1}"#,
+        ] {
+            assert_eq!(
+                call(Method::PUT, "feeds/3/config", bad).await.0,
+                400,
+                "{bad}"
+            );
+        }
+        let opml = tmp.path().join("feeds.opml");
+        std::fs::write(&opml, r#"<opml version="2.0"><body><outline xmlUrl="https://example.org/feed"/></body></opml>"#).unwrap();
+        cli(&["import", opml.to_str().unwrap()], 0).await;
+        let (status, error) = call(Method::PUT, "feeds/4/config", "{}").await;
+        assert_eq!((status, &error["code"]), (422, &json!("unsupported")));
+        child.kill().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn replacing_a_feed_address_applies_its_transforms_to_the_new_response() {
         let tmp = tempfile::tempdir().unwrap();
         let (mut child, _logs, addr) = start(tmp.path()).await;
@@ -932,7 +1158,7 @@ mod serve {
         use reqwest::Method;
         let feeds = call(Method::GET, "").await;
         assert_eq!(feeds[0]["source"], "plugin:example");
-        assert!(feeds[0].get("config").is_none());
+        assert_eq!(feeds[0]["config"], serde_json::json!({}));
         std::fs::remove_file(&plugin).unwrap();
         assert!(call(Method::POST, "/1/refresh").await["error"].is_object());
         let feeds = call(Method::GET, "").await;
@@ -3374,6 +3600,214 @@ mod subscriptions {
         assert_eq!(
             run(root, &["search", "New", "--feed", "1"], 0).await[0]["id"].to_string(),
             kept
+        );
+    }
+
+    #[tokio::test]
+    async fn source_changes_selectors_and_options_and_keeps_articles() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        const PAGE: &str = r#"<title>Page</title>
+            <article><h2><a href="/one">One</a></h2><p>First</p></article>
+            <article><h2><a href="/two">Two</a></h2><p>Second</p></article>"#;
+        let site = serve_fixture(
+            Router::new()
+                .route("/", get(|| async { axum::response::Html(PAGE) }))
+                .route("/feed", get(|| async { RSS })),
+        )
+        .await;
+        let css = ["add", &site, "--item", "article", "--link", "h2 a"];
+        assert_eq!(run(root, &css, 0).await["id"], 1);
+        assert_eq!(
+            run(root, &[&css[..], &["--title", "p"]].concat(), 0).await["id"],
+            2
+        );
+        assert_eq!(
+            run(root, &["add", &format!("{site}/feed")], 0).await["id"],
+            3
+        );
+        let page = run(root, &["list"], 0).await[0]["url"].clone();
+        // `fft entries --feed` comes with another change.
+        let feed_entries = async |feed: i64| {
+            let all = run(root, &["entries"], 0).await;
+            let rows = all
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|e| e["feed_id"] == feed);
+            Value::from(rows.cloned().collect::<Vec<_>>())
+        };
+        let selectors =
+            json!({"item":"article","link":"h2 a","title":null,"date":null,"content":null});
+        assert_eq!(run(root, &["list"], 0).await[0]["config"], selectors);
+        assert_eq!(
+            run(root, &["source", "1"], 0).await,
+            json!({"id":1,"source":"css","url":page,"title":"Page","config":selectors})
+        );
+        assert_eq!(run(root, &["source", "3"], 0).await["config"], Value::Null);
+        let entries = feed_entries(1).await;
+        let one = entries
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["title"] == "One")
+            .unwrap()["id"]
+            .to_string();
+        run(root, &["star", &one], 0).await;
+        let list = run(root, &["list"], 0).await;
+
+        // A preview stores nothing.
+        let change = [
+            "source", "1", "--item", "article", "--link", "h2 a", "--title", "p",
+        ];
+        let preview = run(root, &[&change[..], &["--preview"]].concat(), 0).await;
+        assert_eq!(preview["entries"][0]["title"], "First");
+        assert_eq!(preview["warnings"], json!([]));
+        // Failures change nothing either.
+        let taken = run(root, &[&change[..6], &["--title", " p "]].concat(), 1).await;
+        assert_eq!(taken["error"], "feed 2 already has these settings");
+        let missing = ["source", "1", "--item", "article", "--link", ".missing"];
+        let error = run(root, &missing, 1).await;
+        assert!(
+            error["error"].as_str().unwrap().contains("link selector"),
+            "{error}"
+        );
+        for (args, message) in [
+            (
+                &["source", "1", "--config", "{}"][..],
+                "feed 1 has no plugin options, it is a css subscription",
+            ),
+            (
+                &["source", "3", "--item", "a", "--link", "a"],
+                "feed 3 has no CSS selectors, it is a feed subscription",
+            ),
+            (&["source", "9"], "unknown feed 9"),
+            (
+                &["source", "9", "--item", "a", "--link", "a"],
+                "unknown feed 9",
+            ),
+        ] {
+            assert_eq!(run(root, args, 1).await["error"], message, "{args:?}");
+        }
+        run(root, &["source", "1", "--item", "a", "--config", "{}"], 2).await;
+        run(root, &["source", "1", "--config", "{}", "--preview"], 2).await;
+        assert_eq!(run(root, &["list"], 0).await, list);
+
+        let changed = run(root, &[&change[..6], &["--content", "p"]].concat(), 0).await;
+        assert_eq!(changed["config"]["content"], "p");
+        assert_eq!(changed["config"]["title"], Value::Null);
+        let after = feed_entries(1).await;
+        assert_eq!(after.as_array().unwrap().len(), 2);
+        let kept = after
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"].to_string().as_str() == one.as_str())
+            .unwrap();
+        assert_eq!(kept["title"], "One");
+        assert_eq!(kept["starred"], true);
+        let shown = Command::from(super::fft(root))
+            .args(["source", "1"])
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(shown.stdout).unwrap(),
+            format!(
+                "Feed 1  css  {}\n  item: article\n  link: h2 a\n  content: p\n",
+                page.as_str().unwrap()
+            )
+        );
+        let again = Command::from(super::fft(root))
+            .args([&change[..6], &["--content", "p"]].concat())
+            .output()
+            .await
+            .unwrap();
+        assert!(again.status.success(), "{again:?}");
+        assert_eq!(
+            String::from_utf8(again.stdout).unwrap(),
+            format!(
+                "Refreshed feed 1, its selectors are unchanged  Page  {}\n",
+                page.as_str().unwrap()
+            )
+        );
+
+        // Plugin options, checked as `fft add --plugin` checks them.
+        let dir = root.join("config/plugins");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("topics.lua"),
+            r#"return {api_version=1,name="topics",hosts={},config={topic="string"},
+            fetch=function(ctx) return {title="Topics",
+                entries={{id="a",title=ctx.config.topic}}} end}"#,
+        )
+        .unwrap();
+        let add = async |topic: &str| {
+            let config = format!(r#"{{"topic":"{topic}"}}"#);
+            run(
+                root,
+                &[
+                    "add",
+                    "example.org",
+                    "--plugin",
+                    "topics",
+                    "--config",
+                    &config,
+                ],
+                0,
+            )
+            .await["id"]
+                .clone()
+        };
+        assert_eq!(add("arts").await, 4);
+        assert_eq!(add("music").await, 5);
+        let article = feed_entries(4).await[0]["id"].to_string();
+        run(root, &["star", &article], 0).await;
+        for (config, message) in [
+            (
+                "{}",
+                "topics: runtime error: missing required config.topic (string)",
+            ),
+            (
+                r#"{"topic":"a","url":"x"}"#,
+                "config.url is supplied by fft",
+            ),
+            (r#"{"topic":"a","topic":"b"}"#, "duplicate config field"),
+            (r#"{"topic":"music"}"#, "feed 5 already has these settings"),
+        ] {
+            let error = run(root, &["source", "4", "--config", config], 1).await;
+            assert!(
+                error["error"].as_str().unwrap().contains(message),
+                "{error}"
+            );
+            if !message.starts_with("feed 5") {
+                let add = [
+                    "add",
+                    "example.org",
+                    "--plugin",
+                    "topics",
+                    "--config",
+                    config,
+                ];
+                assert_eq!(run(root, &add, 1).await["error"], error["error"]);
+            }
+        }
+        let changed = run(root, &["source", "4", "--config", r#"{"topic":"tech"}"#], 0).await;
+        assert_eq!(changed["config"], json!({"topic":"tech"}));
+        assert_eq!(changed["source"], "plugin:topics");
+        let entries = feed_entries(4).await;
+        assert_eq!(entries.as_array().unwrap().len(), 1);
+        assert_eq!(entries[0]["id"].to_string(), article);
+        assert_eq!(entries[0]["title"], "tech");
+        assert_eq!(entries[0]["starred"], true);
+        let shown = Command::from(super::fft(root))
+            .args(["source", "4"])
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(shown.stdout).unwrap(),
+            "Feed 4  plugin:topics  https://example.org/\n  topic: tech\n"
         );
     }
 

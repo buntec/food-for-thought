@@ -34,10 +34,11 @@ Other listeners have neither /login nor /logout and return 404.
 | DELETE /folders/{id} | | 204, moves feeds out of the folder |
 | GET /opml | | The library as an OPML file, as from [`fft export`](cli.md#export-opml) |
 | POST /opml | The file's bytes, up to 16 MiB | ImportReport, as from [`fft import`](cli.md#import-opml) |
-| POST /feeds | AddFeed | Subscription. With `selectors`, follows the page itself |
+| POST /feeds | AddFeed | Subscription. With `selectors`, follows the page itself. With `plugin`, uses a source plugin |
 | POST /feeds/preview | CssPage | CssPreview of what CSS selectors find on a page. Stores nothing |
 | PUT /feeds/{id} | FeedSettings | 204, supply custom_title, folder_id and fetch_interval_seconds. Null clears a field |
 | PUT /feeds/{id}/url | FeedUrl | Subscription, after finding a working feed there |
+| PUT /feeds/{id}/config | CssSelectors, or a plugin's options | 204, after a successful fetch with them |
 | DELETE /feeds/{id} | | 204, also deletes articles and their state |
 | POST /feeds/{id}/refresh | | RefreshResult. Takes RefreshQuery parameters |
 | POST /folders/{id}/feeds | FolderFeeds | 204, adds and removes feeds in one transaction. Leaves unknown feeds alone, and feeds to remove that are no longer in this folder |
@@ -49,8 +50,8 @@ The CLI uses the same preference for list and entry summaries.
 A null `icon` means that no usable [site icon](ingestion.md#site-icons-task-232) is known. Show a placeholder of the same size.
 The `source` field is `feed` for built-in feeds, `css` for pages followed through CSS selectors or `plugin:NAME` for Luau feeds.
 The same URL can have several subscriptions with different sources or options.
-Add plugin subscriptions through the CLI. The API supports listing, organizing,
-refreshing and deleting them. Only an OPML export includes plugin options.
+`config` has a `css` feed's CssSelectors with null for those not used, a plugin feed's options, or null for
+built-in feeds. Options can hold secrets, such as tokens.
 
 Import reports invalid feeds in the result. A file that isn't well-formed OPML returns `invalid_opml`
 with the line in its message, and imports nothing. New feeds have no articles until the scheduler
@@ -81,6 +82,17 @@ finds no usable link. The error's `selector` names the one to correct and is mis
 for a page that is nested too deeply. `message` has the details. Refreshing such a feed returns the same code.
 The same page with other selectors is another subscription.
 
+### Source plugins
+
+Send `plugin` with the name of an installed [source plugin](plugins.md) and its options in `config`, which
+defaults to `{}`, to POST /feeds, as `fft add URL --plugin NAME --config JSON` does. This skips discovery and never
+returns `choices`. The same URL and options, compared after rounding numbers as the CLI does, return the
+existing subscription with `created: false`. Otherwise the options are checked against the plugin's declaration before
+its `fetch` hook runs, and a mistake returns `invalid_request` with the CLI's message: a missing file or `fetch` hook,
+repeated, undeclared or missing options, wrong types and `config.url`, which fft supplies. A failed first fetch
+returns the error codes of any fetch and subscribes to nothing. `selectors` together with `plugin`, or `config`
+without it, is `invalid_request`. GET /plugins lists the plugins and their options.
+
 ### Changing and refreshing feeds
 
 To correct a feed's address, PUT a feed or site URL to /feeds/{id}/url. Discovery works as
@@ -90,6 +102,15 @@ Articles, their state and the feed's settings stay. Another subscription's URL r
 `conflict`, as does a change of the feed's address by another client during the request.
 Plugin and CSS feeds return `unsupported`. If discovery leads to the feed's current
 address, this acts as a refresh of that feed, including its publisher's retry deadline. The old address can be followed again.
+
+To change a `css` feed's selectors or a plugin feed's options, PUT the whole new `config` to /feeds/{id}/config:
+CssSelectors, or the options object. It is checked as when subscribing, with the same messages. Try selectors with
+POST /feeds/preview and the feed's `url` first. The change takes effect only together with a successful fetch with
+the new config, so a failure leaves the feed as it was and isn't recorded as its error. Articles that the new
+config still finds keep their state, the others stay, and the feed's name, folder, interval and transforms stay.
+Another subscription with the same source, URL and config returns `conflict`, as does a change of the feed by
+another client during the request. A built-in feed returns `unsupported`. The publisher's retry deadline still
+applies (`rate_limited`), and the current config again acts as a refresh. `fft source` does the same.
 
 A null fetch_interval_seconds uses the default of one hour. Changing it reschedules healthy feeds.
 

@@ -1,37 +1,11 @@
 //! Subscriptions to pages without a feed, described by CSS selectors.
 use super::*;
+use crate::feeds::CssSelectors;
 
 /// How many matches a preview shows.
 const MATCHES: usize = 10;
 /// Characters of a title or text shown for each.
 const TEXT: usize = 300;
-
-#[derive(Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[serde(deny_unknown_fields)]
-pub(super) struct CssSelectors {
-    item: String,
-    link: String,
-    #[cfg_attr(test, ts(optional = nullable))]
-    title: Option<String>,
-    #[cfg_attr(test, ts(optional = nullable))]
-    date: Option<String>,
-    #[cfg_attr(test, ts(optional = nullable))]
-    content: Option<String>,
-}
-
-impl CssSelectors {
-    pub(super) fn config(&self, url: reqwest::Url) -> FeedConfig {
-        FeedConfig::css(
-            url,
-            &self.item,
-            &self.link,
-            self.title.as_deref(),
-            self.date.as_deref(),
-            self.content.as_deref(),
-        )
-    }
-}
 
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]

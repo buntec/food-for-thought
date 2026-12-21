@@ -120,10 +120,11 @@ validators when the page yields no usable entries.
 
 The [API reference](plugin-api.md) is the contract for plugin authors. This section covers the host side.
 
-Use `fft add URL --plugin NAME [--config JSON]`. This skips discovery. The normalized
+Use `fft add URL --plugin NAME [--config JSON]` or [POST /api/feeds](api.md#source-plugins) with `plugin`,
+which share `feeds::subscribe_plugin`. This skips discovery. The normalized
 URL, source `plugin:NAME` and serialized options object (default `{}`) identify the
-subscription. fft supplies the URL as `ctx.config.url`. The CLI checks for duplicates
-before calling the hook and uses the same atomic first fetch and insert as built-in
+subscription. fft supplies the URL as `ctx.config.url`. Both check for duplicates, then
+the options against the plugin's declaration, before calling the hook, and use the same atomic first fetch and insert as built-in
 feeds. A failed initial fetch creates no subscription.
 
 Declare options in the plugin table, for example
@@ -270,7 +271,38 @@ Use `FeedConfig::builtin(url)` for source `feed` and JSON null. The CLI and API 
 
 ## Changing a feed's address (task 203)
 
-`fft url` and `PUT /api/feeds/{id}/url` share `feeds::find_address` and `Scheduler::replace_address` in `src/feeds/address.rs`. `find_address` rejects CSS and plugin subscriptions as `Unsupported`, then runs `discover_replacement`: discovery that treats the subscription's former URLs as new, so they are fetched. Its current URL comes back as `Existing`. Each client lets the user choose among several candidates and passes one to `replace_address`, with the subscription's URL at discovery (`Addresses::from`), as the CLI's prompt can wait for a long time. A stale choice is a `Conflict`: `replace_url` checks `from` in its transaction, and for the current URL the scheduler checks it under the feed's lock (`refresh_at`, skipping as `Changed`). Otherwise a choice could commit an older fetch over a newer address, or clear a retry deadline. It hands the current URL to `scheduler.refresh_at`, which holds the lock, respects Retry-After and keeps former URLs, and returns that `Refresh` for the client to report. Another subscription's feed is `Taken`. A fetched feed is committed with `Storage::replace_url`, which the server's shutdown may cancel; the refresh handles shutdown itself and is never dropped while it holds the lock. Run global and per-feed transforms with the replacement URL. Recheck publisher matches at commit and report a conflict if a concurrent refresh invalidated the plan. One transaction changes the URL and stores the fetch as a success, which clears errors, a gone mark and any retry deadline. Entries match as on any refresh, so existing articles and their state stay. A fetch of the old URL still in flight is discarded as Changed. Unlike a permanent redirect, this forgets former URLs in `feed_urls`, because the user said the address was wrong.
+`fft url` and `PUT /api/feeds/{id}/url` share `feeds::find_address` and `Scheduler::replace_address` in `src/feeds/address.rs`. `find_address` rejects CSS and plugin subscriptions as `Unsupported` (their settings change as [below](#changing-a-subscriptions-selectors-or-options-t271)), then runs `discover_replacement`: discovery that treats the subscription's former URLs as new, so they are fetched. Its current URL comes back as `Existing`. Each client lets the user choose among several candidates and passes one to `replace_address`, with the subscription's URL at discovery (`Addresses::from`), as the CLI's prompt can wait for a long time. A stale choice is a `Conflict`: `replace_url` checks `from` in its transaction, and for the current URL the scheduler checks it under the feed's lock (`refresh_at`, skipping as `Changed`). Otherwise a choice could commit an older fetch over a newer address, or clear a retry deadline. It hands the current URL to `scheduler.refresh_at`, which holds the lock, respects Retry-After and keeps former URLs, and returns that `Refresh` for the client to report. Another subscription's feed is `Taken`. A fetched feed is committed with `Storage::replace_url`, which the server's shutdown may cancel; the refresh handles shutdown itself and is never dropped while it holds the lock. Run global and per-feed transforms with the replacement URL. Recheck publisher matches at commit and report a conflict if a concurrent refresh invalidated the plan. One transaction changes the URL and stores the fetch as a success, which clears errors, a gone mark and any retry deadline. Entries match as on any refresh, so existing articles and their state stay. A fetch of the old URL still in flight is discarded as Changed. Unlike a permanent redirect, this forgets former URLs in `feed_urls`, because the user said the address was wrong.
+
+## Changing a subscription's selectors or options (T271)
+
+A `css` or `plugin:NAME` subscription is identified by its source, URL and serialized config, so its selectors and
+options can't be edited like a name. `fft source ID` and `PUT /api/feeds/{id}/config` change them in place and keep
+the subscription's ID, articles and their state, folder, name, interval and transforms. They share
+`feeds::find_config` and `Scheduler::replace_config` in `src/feeds/source_config.rs`, following the address change above.
+
+- **Input.** The new config replaces the whole stored one, in its stored shape: for `css` the object of `item`, `link`
+  and the optional `title`, `date` and `content`, for a plugin the options object. `find_config` loads the feed and
+  normalizes the input as `fft add` does (`FeedConfig::css` trims selectors, `PluginSource::parse_config` rounds numbers),
+  so that the duplicate check compares the same text. A plugin's options are checked against its declaration first,
+  with the same function and messages as subscribing. Source `feed` has nothing to change, `Unsupported`.
+- **Identity.** The source and URL stay. If another subscription has the same source, URL (current or former) and new
+  config, the change fails with `Taken(id)`, before fetching and again at commit, as two subscriptions may not share a
+  key. The subscription keeps its former URLs in `feed_urls`, as its address didn't change.
+- **Same config.** If the normalized config equals the current one, this is a named refresh (`refresh_at`), as when
+  `fft url` leads to the current address.
+- **Commit.** `replace_config(id, &from, to)` claims the feed's lock as an explicit refresh does, expecting the config
+  `from` that `find_config` read. So a concurrent change is a `Conflict` (`refresh_at` also compares the whole config now), a publisher's Retry-After still applies
+  (`Skipped(RetryAt)`), and no scheduled refresh with the old config runs at the same time. It fetches with the new
+  config and an empty fetch state, so no validators from the old config can turn the check into a 304. Global and
+  per-feed transforms run as on any refresh. One transaction then rechecks the feed and the duplicate, stores the new
+  config and the fetch as a success (clearing errors, a gone mark and the retry deadline). A failed fetch changes
+  nothing and isn't recorded on the feed.
+- **Articles.** Entries match as on any refresh. Articles the new config still finds keep their ID and state, and
+  those it doesn't find stay, as missing items always do, until retention removes them. Articles it finds anew
+  arrive unread.
+- **Preview.** CSS selectors can be tried first: `fft source ID … --preview` and `POST /api/feeds/preview` with the
+  feed's URL, which call `FeedSource::fetch_css` like `fft add --preview`. They store nothing and don't look at the feed's
+  retry deadline.
 
 `feeds::Problem` classifies the stored `last_error` text for clients. When changing the wording of a `FetchError`, update its prefixes too. A test covers them.
 

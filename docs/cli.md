@@ -6,6 +6,7 @@
 | `fft service install`, `fft service remove` | Run it [in the background](deployment.md#native-service), from login, or stop that. `--tailscale` as above |
 | `fft add` | Follow [a feed, site or page](#add-a-feed) |
 | `fft url` | [Correct a feed's address](#change-a-feeds-address), keeping its articles |
+| `fft source` | Show or change a page's [CSS selectors or a plugin's options](#change-selectors-or-options), keeping its articles |
 | `fft list` | Show feeds with their IDs, unread counts and errors |
 | `fft rename`, `fft interval` | Name a feed and choose how often it is refreshed: [feed settings](#feed-settings) |
 | `fft refresh` | Fetch [now](#refresh), all feeds, a folder or some |
@@ -37,6 +38,7 @@ While running, `fft serve` automatically refreshes due feeds and streams
 fft add https://example.org/
 fft add https://example.org/ --select https://example.org/atom.xml
 fft url 1 https://example.org/new-feed.xml
+fft source 2 --item article --link 'h2 a' --title h2
 fft import subscriptions.opml
 fft export > subscriptions.opml
 fft folder create News
@@ -119,7 +121,7 @@ fft add https://example.org/ --plugin news --config '{"topic":"arts"}'
 `--plugin` skips discovery. Omit `--config` when the plugin has no required options.
 `fft list` shows the source as `plugin:news`. If the plugin breaks or goes missing,
 your articles stay available. Restore the file and run `fft refresh` to try again.
-The [tutorial](plugins.md) shows how to write one.
+The [tutorial](plugins.md) shows how to write one. The reader API subscribes [the same way](api.md#source-plugins).
 
 ## Change a feed's address
 
@@ -142,6 +144,32 @@ of their settings. If discovery leads to the feed's current address, this refres
 including the publisher's retry deadline, and says so. If the feed's address changes
 while you choose, for example from another `fft url`, nothing changes and you can run
 it again. The JSON output is that of `add`, with `created` always false. In the reader, use “Change address” next to a feed with an error.
+
+## Change selectors or options
+
+```sh
+fft source 2
+fft source 2 --item article --link 'h2 a' --title h2 --preview
+fft source 2 --item article --link 'h2 a' --title h2
+fft source 4 --config '{"topic":"science"}'
+```
+
+Without other options, `source` shows a feed's source, address and its CSS selectors or plugin options. Give a page
+new selectors with the options of [`add`](#follow-an-html-page-with-css-selectors), or a plugin feed new options
+with `--config`. They replace all the current ones, so repeat those you keep. `--preview` shows what the selectors
+find on the feed's page, as with `add`, and changes nothing.
+
+The change takes effect only together with a successful fetch with the new selectors or options, so a failure,
+such as a selector that finds nothing, leaves the feed as it was. Articles they still find keep their read, starred
+and tag state, the others stay, and articles they find anew arrive unread. The feed keeps its ID, name, folder,
+interval and transforms. Another feed with the same address and settings fails, as do built-in feeds, whose
+address is [changed with `url`](#change-a-feeds-address). Options are checked as with `add --plugin`. A publisher's
+retry deadline still applies, and the current settings again refresh the feed.
+
+With `--json`, `source` returns `id`, `source`, `url`, the publisher's nullable `title` and `config`: the selectors,
+with null for those not given, the options, or null. A change prints the same with the new settings. The text
+output says "Changed the selectors of feed 2" or "Changed the options of feed 4". The reader API has
+[the same change](api.md#changing-and-refreshing-feeds).
 
 ## Transforms
 
@@ -413,7 +441,8 @@ as an object with `error`. These commands differ:
   `fft set-password < password.txt`.
 
 `list`, `entries` and `refresh` return arrays. Feeds have a nullable `folder_id` and `folder`, the folder's name,
-the publisher's nullable `title`, your nullable `custom_title` and `fetch_interval_seconds`, null for the default.
+the publisher's nullable `title`, your nullable `custom_title`, `fetch_interval_seconds`, null for the default, and
+`config`, a page's CSS selectors or a plugin's options, null for other feeds.
 Text output shows your name for a feed, else the publisher's title, else its address. `add` and `url` return an object with `id`,
 `created`, `url` and the nullable `title`. `remove` returns the deleted ID in `removed`.
 `read`, `unread`, `star` and `unstar` return the count of changed articles in `updated`.

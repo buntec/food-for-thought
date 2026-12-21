@@ -1,6 +1,6 @@
 //! Feed ingestion. All dates are Unix seconds.
 mod css;
-pub use css::{SelectorError, SelectorField};
+pub use css::{CssSelectors, SelectorError, SelectorField};
 mod folders;
 use folders::ensure_folder;
 pub use folders::{Folder, FolderSummary};
@@ -11,6 +11,8 @@ mod discovery;
 pub use discovery::{Candidate, Discovery, DiscoveryError, discover};
 mod address;
 pub use address::{AddressChange, AddressError, Addresses, find_address};
+mod source_config;
+pub use source_config::{ConfigChange, ConfigError, Configs, find_config, subscribe_plugin};
 pub(crate) mod transform;
 pub use transform::{Transform, TransformError};
 pub(crate) mod plugin;

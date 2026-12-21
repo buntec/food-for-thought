@@ -15,6 +15,11 @@ See the [release and upgrade policy](docs/releases.md).
   Before, `title` was your name for the feed if you had given it one.
 - `fft url ID URL` corrects a feed's address and keeps its articles, as the reader's
   “Change address” does. See [changing a feed's address](docs/cli.md#change-a-feeds-address).
+- `fft source ID` shows a page's CSS selectors or a plugin feed's options and changes them in place, keeping the
+  feed's articles and their state, after a successful fetch with the new ones. See
+  [changing selectors or options](docs/cli.md#change-selectors-or-options). The reader API does the same with
+  `PUT /api/feeds/{id}/config`, subscribes with a source plugin through `POST /api/feeds`, and has each feed's
+  `config`, which `fft list --json` now has too.
 - [Mark articles read or unread and star them](docs/cli.md#read-and-star-articles) from the command line
   with `fft read`, `fft unread`, `fft star` and `fft unstar`, by ID or all in a feed, folder or tag.
 

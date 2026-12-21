@@ -101,7 +101,9 @@ impl Scheduler {
             // Still the same address, so this is a named retry. The scheduler checks
             // the address under the feed's lock.
             Discovery::Existing { id: owner, .. } if owner == id => {
-                return match self.refresh_at(id, from).await? {
+                // Only built-in feeds change their address, and their config is null.
+                let expected = FeedConfig::builtin(from.into());
+                return match self.refresh_at(id, &expected).await? {
                     Refresh::Skipped(Skip::Changed) => Err(AddressError::Conflict),
                     refresh => Ok(AddressChange::Refreshed(refresh)),
                 };
