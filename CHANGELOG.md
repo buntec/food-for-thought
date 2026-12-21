@@ -6,6 +6,8 @@ See the [release and upgrade policy](docs/releases.md).
 
 - Install with `brew install buntec/tap/fft`, and upgrade with `brew upgrade`. See [upgrading](docs/upgrading.md#homebrew) if you
   installed 0.1.0 from a tap of your own.
+- `fft url ID URL` corrects a feed's address and keeps its articles, as the reader's
+  “Change address” does. See [changing a feed's address](docs/cli.md#change-a-feeds-address).
 
 ## 0.1.0 (2026-12-20)
 
