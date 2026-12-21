@@ -497,6 +497,7 @@ mod serve {
             "/atom",
             axum::routing::get(|| async {
                 r#"<feed xmlns="http://www.w3.org/2005/Atom"><title>Atom News</title>
+            <link rel="alternate" href="/site"/>
             <entry><title>Article</title><id>urn:test</id></entry></feed>"#
             }),
         );
@@ -512,10 +513,43 @@ mod serve {
             assert!(output.status.success(), "{output:?}");
             String::from_utf8(output.stdout).unwrap()
         };
-        assert!(run(&["add", &url]).await.contains("Added"));
+        run(&["folder", "create", "News"]).await;
+        assert!(run(&["add", &url, "--folder", "1"]).await.contains("Added"));
         assert!(run(&["refresh", "1"]).await.contains("0 new"));
         assert!(run(&["add", &url]).await.contains("already exists"));
         assert!(run(&["list"]).await.contains("1 unread  Atom News"));
+        // Compare the complete rows, allowing only the client-specific fields.
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let get = async |path: &str| {
+            let body = client
+                .get(format!("http://{addr}/api/{path}"))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            serde_json::from_str::<serde_json::Value>(&body).unwrap()
+        };
+        let mut feeds = get("feeds").await;
+        assert_eq!(feeds[0]["site_url"], url.replace("/atom", "/site"));
+        assert!(feeds[0].as_object_mut().unwrap().remove("icon").is_some());
+        feeds[0]["folder"] = "News".into();
+        assert_eq!(
+            super::subscriptions::run(tmp.path(), &["list"], 0).await,
+            feeds
+        );
+
+        let mut folders = get("folders").await;
+        assert_eq!(folders[0]["unread"], 1);
+        folders[0]["feeds"] = 1.into();
+        assert_eq!(
+            super::subscriptions::run(tmp.path(), &["folder", "list"], 0).await,
+            folders
+        );
+
         assert!(run(&["entries"]).await.contains("Article"));
         assert!(
             run(&["search", "article", "--unread", "--feed", "1"])
