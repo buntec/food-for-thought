@@ -537,22 +537,18 @@ impl Command {
             }
             Self::Rename { id, name, .. } => {
                 let change = FeedChange {
-                    custom_title: Some(name.clone()),
+                    custom_title: Some(name),
                     ..Default::default()
                 };
-                db.change_feed(id, change).await.map_err(change_error)?;
-                let feed = db.feed(id).await.map_err(|e| feed_error(Some(id), e))?;
-                // As stored, after a successful change.
-                let custom_title = name.as_deref().and_then(clean_name);
-                let title = feed.details.title;
-                let text = match &custom_title {
+                let feed = db.change_feed(id, change).await.map_err(change_error)?;
+                let text = match &feed.custom_title {
                     Some(name) => format!("Renamed feed {id}  {name}"),
                     None => format!(
                         "Feed {id} uses the publisher's title  {}",
-                        title.as_deref().unwrap_or(&feed.config.url)
+                        feed.title.as_deref().unwrap_or(&feed.url)
                     ),
                 };
-                let result = json!({"id":id,"custom_title":custom_title,"title":title});
+                let result = json!({"id":id,"custom_title":feed.custom_title,"title":feed.title});
                 print_result(json, result, &text)
             }
             Self::Interval {
@@ -560,15 +556,17 @@ impl Command {
                 duration,
                 default,
             } => {
-                if duration.is_some() || default {
+                let seconds = if duration.is_some() || default {
                     let change = FeedChange {
                         fetch_interval_seconds: Some(duration),
                         ..Default::default()
                     };
-                    db.change_feed(id, change).await.map_err(change_error)?;
-                }
-                let feed = db.feed(id).await.map_err(|e| feed_error(Some(id), e))?;
-                let seconds = feed.fetch_interval_seconds;
+                    let feed = db.change_feed(id, change).await.map_err(change_error)?;
+                    feed.fetch_interval_seconds
+                } else {
+                    let feed = db.feed(id).await.map_err(|e| feed_error(Some(id), e))?;
+                    feed.fetch_interval_seconds
+                };
                 let every = interval_text(seconds.unwrap_or(DEFAULT_INTERVAL));
                 let text = match seconds {
                     Some(_) => format!("Feed {id} refreshes every {every}"),

@@ -24,7 +24,7 @@ mod scheduler;
 pub(crate) use scheduler::store_interval;
 pub use scheduler::{DEFAULT_INTERVAL, Refresh, Scheduler, Skip};
 mod settings;
-pub use settings::{FeedChange, FeedChangeError, clean_name};
+pub use settings::{FeedChange, FeedChangeError, FeedSettings, clean_name};
 #[cfg(test)]
 mod tests;
 

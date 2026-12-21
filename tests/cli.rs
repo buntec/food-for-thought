@@ -1992,6 +1992,10 @@ mod subscriptions {
             "Feed 1 uses the publisher's title  News\n"
         );
         assert_eq!(
+            run(root, &["rename", "2", "--clear"], 0).await,
+            json!({"id":2,"custom_title":null,"title":"Notes"})
+        );
+        assert_eq!(
             run(root, &["list"], 0).await[0]["custom_title"],
             Value::Null
         );
@@ -2028,6 +2032,14 @@ mod subscriptions {
         );
         assert_eq!(
             run(root, &["interval", "1"], 0).await,
+            json!({"id":1,"fetch_interval_seconds":null})
+        );
+        assert_eq!(
+            run(root, &["interval", "1", "61"], 0).await,
+            json!({"id":1,"fetch_interval_seconds":61})
+        );
+        assert_eq!(
+            run(root, &["interval", "1", "--default"], 0).await,
             json!({"id":1,"fetch_interval_seconds":null})
         );
         for invalid in ["0", "5w", "1.5h", "-1", "h", "50000d"] {

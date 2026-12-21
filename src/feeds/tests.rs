@@ -915,12 +915,26 @@ async fn feed_settings_change_together_or_not_at_all() {
     assert_eq!(settings().await, before);
     assert_eq!(changes().await, start);
 
-    db.change_feed(id, title("  Mine \n")).await.unwrap();
+    let stored = |custom_title: Option<&str>, folder_id, fetch_interval_seconds| FeedSettings {
+        id,
+        url: "https://example.org".into(),
+        title: None,
+        custom_title: custom_title.map(Into::into),
+        folder_id,
+        fetch_interval_seconds,
+    };
+    assert_eq!(
+        db.change_feed(id, title("  Mine \n")).await.unwrap(),
+        stored(Some("Mine"), folder, None)
+    );
     let interval = FeedChange {
         fetch_interval_seconds: Some(NonZeroU32::new(7200)),
         ..Default::default()
     };
-    db.change_feed(id, interval).await.unwrap();
+    assert_eq!(
+        db.change_feed(id, interval).await.unwrap(),
+        stored(Some("Mine"), folder, Some(7200))
+    );
     assert_eq!(
         settings().await,
         (Some("Mine".into()), folder, Some(7200), Some(8200))
@@ -937,7 +951,10 @@ async fn feed_settings_change_together_or_not_at_all() {
         folder_id: Some(None),
         fetch_interval_seconds: Some(None),
     };
-    db.change_feed(id, reset).await.unwrap();
+    assert_eq!(
+        db.change_feed(id, reset).await.unwrap(),
+        stored(None, None, None)
+    );
     assert_eq!(settings().await, (None, None, None, Some(4600)));
     let summary = &db.feed_summaries().await.unwrap()[0];
     assert_eq!(summary.display_title(), "https://example.org");
