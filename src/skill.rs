@@ -53,14 +53,17 @@ fn managed(body: &str) -> String {
     format!("{body}\n<!-- fft skill install sha256:{digest} -->\n")
 }
 
-fn stub() -> String {
-    let (metadata, _) = GUIDE.split_once("\n---\n").expect("skill front matter");
-    managed(&format!(
+fn stub(guide: &str) -> io::Result<String> {
+    let normalized = guide.replace("\r\n", "\n");
+    let (metadata, _) = normalized
+        .split_once("\n---\n")
+        .ok_or_else(|| io::Error::other("missing embedded skill metadata"))?;
+    Ok(managed(&format!(
         "{metadata}\n---\n\n\
          <!-- Managed by `fft skill install`. Remove with `fft skill remove`. Editing this file prevents both updates and removal by fft. -->\n\n\
          Run `fft skill show` and follow the guide it prints, including the references appended below it.\n\
          If the command is unavailable, ask the user to install or upgrade fft and put it on the agent's PATH, then retry.\n"
-    ))
+    )))
 }
 
 fn manage(path: &Path, install: bool) -> io::Result<&'static str> {
@@ -80,7 +83,7 @@ fn manage(path: &Path, install: bool) -> io::Result<&'static str> {
             "The skill directory is a symbolic link or not a directory",
         ));
     }
-    let current = stub();
+    let current = stub(GUIDE)?;
     let exists = match path.symlink_metadata() {
         Ok(meta) => {
             if !meta.is_file() {
@@ -147,11 +150,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn checkout_line_endings_do_not_change_the_shortcut() {
+        let lf = GUIDE.replace("\r\n", "\n");
+        let crlf = lf.replace('\n', "\r\n");
+        assert_eq!(stub(&lf).unwrap(), stub(&crlf).unwrap());
+    }
+
+    #[test]
     fn updates_an_unedited_older_stub() {
         let home = tempfile::tempdir().unwrap();
         let path = home.path().join("SKILL.md");
         fs::write(&path, managed("Earlier instructions")).unwrap();
         manage(&path, true).unwrap();
-        assert_eq!(fs::read_to_string(path).unwrap(), stub());
+        assert_eq!(fs::read_to_string(path).unwrap(), stub(GUIDE).unwrap());
     }
 }
