@@ -1,5 +1,8 @@
 use super::*;
-use crate::feeds::{MarkRead, StateChange, state::scope};
+use crate::feeds::{
+    MarkRead, StateChange,
+    state::{self, scope},
+};
 use axum::extract::{Query, RawQuery};
 use rusqlite::params_from_iter;
 
@@ -139,9 +142,7 @@ pub(super) async fn list(Extension(db): Db, Query(mut q): Query<EntryQuery>) -> 
     Ok(Json(
         db.read(move |db| {
             let tx = db.unchecked_transaction()?;
-            let latest = tx.query_row("SELECT coalesce(max(id),0) FROM entries", [], |r| {
-                r.get::<_, i64>(0)
-            })?;
+            let latest = state::snapshot(&tx)?;
             let snapshot = q.snapshot.unwrap_or(latest).min(latest);
             if let Some(query) = q.q.take() {
                 return search_page(&tx, q, query, snapshot, limit);

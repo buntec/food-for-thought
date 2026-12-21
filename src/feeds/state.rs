@@ -85,11 +85,16 @@ pub(crate) fn scope(
     }
 }
 
+/// The highest entry ID so far. Later arrivals get higher IDs. Pass the
+/// transaction that reads the page, so that both see the same library.
+pub(crate) fn snapshot(db: &rusqlite::Connection) -> rusqlite::Result<i64> {
+    db.query_row("SELECT coalesce(max(id),0) FROM entries", [], |r| r.get(0))
+}
+
 impl Storage {
-    /// The highest entry ID so far. Later arrivals get higher IDs.
+    /// The highest entry ID so far, as a bound for [`Storage::mark_read`].
     pub async fn entry_snapshot(&self) -> Result<i64, StorageError> {
-        self.read(|db| db.query_row("SELECT coalesce(max(id),0) FROM entries", [], |r| r.get(0)))
-            .await
+        self.read(snapshot).await
     }
 
     /// None leaves the corresponding flag alone.
