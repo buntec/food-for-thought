@@ -282,7 +282,7 @@ pub async fn discover(
 /// Look for a new address for a subscription. Its former URLs count as new and are
 /// fetched. Its current URL is reported as `Existing` without a request, so that the
 /// caller can leave fetching it to the scheduler, with its lock and deadlines.
-pub async fn discover_replacement(
+pub(super) async fn discover_replacement(
     db: &Storage,
     http: HttpClient,
     config: FeedConfig,

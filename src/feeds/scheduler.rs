@@ -164,6 +164,10 @@ impl Scheduler {
             .await
     }
 
+    pub(super) fn db(&self) -> &Storage {
+        &self.db
+    }
+
     pub(crate) fn default_interval(&self) -> u32 {
         self.interval
     }
