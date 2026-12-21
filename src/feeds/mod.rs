@@ -21,10 +21,12 @@ pub(crate) use identity::digest_hex;
 mod problem;
 pub use problem::Problem;
 mod scheduler;
+pub(crate) mod state;
 pub(crate) use scheduler::store_interval;
 pub use scheduler::{DEFAULT_INTERVAL, Refresh, Scheduler, Skip};
 mod settings;
 pub use settings::{FeedChange, FeedChangeError, FeedSettings, clean_name};
+pub use state::{MarkRead, StateChange};
 #[cfg(test)]
 mod tests;
 
@@ -241,44 +243,6 @@ impl Storage {
     pub async fn remove_feed(&self, id: i64) -> Result<bool, StorageError> {
         self.write(move |db| Ok(db.execute("DELETE FROM feeds WHERE id=?", [id])? != 0))
             .await
-    }
-
-    /// None leaves the corresponding flag alone.
-    pub async fn set_entry_state(
-        &self,
-        id: i64,
-        read: Option<bool>,
-        starred: Option<bool>,
-    ) -> Result<(), StorageError> {
-        if self.set_entries_state(vec![id], read, starred).await? == 0 {
-            return Err(rusqlite::Error::QueryReturnedNoRows.into());
-        }
-        Ok(())
-    }
-
-    pub(crate) async fn set_entries_state(
-        &self,
-        ids: Vec<i64>,
-        read: Option<bool>,
-        starred: Option<bool>,
-    ) -> Result<usize, StorageError> {
-        const UPDATE: &str = "UPDATE entry_state SET
-                read_at=CASE ?1 WHEN 1 THEN coalesce(read_at,unixepoch()) WHEN 0 THEN NULL ELSE read_at END,
-                starred_at=CASE ?2 WHEN 1 THEN coalesce(starred_at,unixepoch()) WHEN 0 THEN NULL ELSE starred_at END
-                WHERE entry_id=?3";
-        self.write(move |db| {
-            let tx = db.transaction()?;
-            let mut updated = 0;
-            {
-                let mut stmt = tx.prepare_cached(UPDATE)?;
-                for id in &ids {
-                    updated += stmt.execute(params![read, starred, id])?;
-                }
-            }
-            tx.commit()?;
-            Ok(updated)
-        })
-        .await
     }
 
     #[cfg(test)]

@@ -420,9 +420,20 @@ mod serve {
         let db = fft_core::storage::Storage::open(tmp.path().join("data"))
             .await
             .unwrap();
-        let id = db.entries(1).await.unwrap()[0].id;
-        for (read, starred) in [(Some(true), None), (None, Some(true))] {
-            db.set_entry_state(id, read, starred).await.unwrap();
+        let id = db.entries(1).await.unwrap()[0].id.to_string();
+        // Changes made with the CLI reach open readers.
+        for command in [
+            &["read", &id][..],
+            &["star", &id],
+            &["unread", &id],
+            &["read", "--all"],
+        ] {
+            let output = Command::from(super::fft(tmp.path()))
+                .args(command)
+                .output()
+                .await
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
             assert_eq!(next().await["type"], "state");
         }
         db.ensure_folder("News".into()).await.unwrap();
@@ -2062,6 +2073,122 @@ mod subscriptions {
         let unknown = error(root, &["refresh", "--folder", "9"], 1).await;
         assert_eq!(unknown, "unknown folder 9");
         error(root, &["refresh", "1", "--folder", "1"], 2).await;
+    }
+
+    #[tokio::test]
+    async fn articles_are_marked_read_and_starred_by_id_or_scope() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let site = serve_fixture(
+            Router::new()
+                .route("/rss", get(|| async { RSS }))
+                .route("/json", get(|| async { JSON })),
+        )
+        .await;
+        // Feed 1 has entries 1 (Old) and 2 (New), feed 2 has entry 3.
+        assert_eq!(
+            run(root, &["add", &format!("{site}/rss")], 0).await["id"],
+            1
+        );
+        assert_eq!(
+            run(root, &["add", &format!("{site}/json")], 0).await["id"],
+            2
+        );
+        let unread = async || {
+            run(root, &["list"], 0)
+                .await
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|feed| feed["unread"].as_i64().unwrap())
+                .collect::<Vec<_>>()
+        };
+        let updated = async |args: &[&str]| run(root, args, 0).await["updated"].clone();
+
+        let text = super::success(super::fft(root).args(["star", "2", "2", "9"]));
+        assert_eq!(text, "Starred 1 article, skipped 1 unknown ID\n");
+        assert_eq!(updated(&["read", "1", "3"]).await, 2);
+        assert_eq!(unread().await, [1, 0]);
+        assert_eq!(updated(&["read", "1"]).await, 1);
+        assert_eq!(updated(&["unread", "3", "99"]).await, 1);
+        assert_eq!(updated(&["unstar", "2"]).await, 1);
+        assert_eq!(updated(&["star", "2"]).await, 1);
+        let entries = run(root, &["entries"], 0).await;
+        let flags = |e: &Value| (e["id"].clone(), e["read"].clone(), e["starred"].clone());
+        assert_eq!(
+            entries
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(flags)
+                .collect::<Vec<_>>(),
+            [
+                (json!(2), json!(false), json!(true)),
+                (json!(1), json!(true), json!(false)),
+                (json!(3), json!(false), json!(false)),
+            ]
+        );
+
+        // Bulk marking counts only newly read articles.
+        assert_eq!(updated(&["read", "--starred", "--feed", "2"]).await, 0);
+        assert_eq!(updated(&["read", "--starred"]).await, 1);
+        assert_eq!(unread().await, [0, 1]);
+        run(root, &["folder", "create", "News"], 0).await;
+        run(root, &["folder", "move", "2", "--to", "1"], 0).await;
+        assert_eq!(updated(&["read", "--folder", "1"]).await, 1);
+        assert_eq!(updated(&["unread", "1", "2", "3"]).await, 3);
+        run(root, &["tag", "add", "Local", "3"], 0).await;
+        assert_eq!(updated(&["read", "--tag", "1"]).await, 1);
+        assert_eq!(updated(&["read", "--feed", "1"]).await, 2);
+        assert_eq!(unread().await, [0, 0]);
+        assert_eq!(updated(&["unread", "1", "3"]).await, 2);
+        let text = super::success(super::fft(root).args(["read", "--all"]));
+        assert_eq!(text, "Marked 2 articles read\n");
+
+        for (args, message) in [
+            (&["read", "--feed", "9"][..], "unknown feed 9"),
+            (&["read", "--folder", "9"], "unknown folder 9"),
+            (&["read", "--tag", "9"], "unknown tag 9"),
+        ] {
+            assert_eq!(run(root, args, 1).await["error"], message);
+        }
+        // The whole library needs --all, and IDs don't mix with a scope.
+        for args in [
+            &["read"][..],
+            &["read", "1", "--feed", "1"],
+            &["read", "--all", "--tag", "1"],
+            &["star"],
+        ] {
+            run(root, args, 2).await;
+        }
+        let many = (1..=1001).map(|id| id.to_string()).collect::<Vec<_>>();
+        let mut args = vec!["star"];
+        args.extend(many.iter().map(String::as_str));
+        run(root, &args, 2).await;
+        assert_eq!(updated(&args[..1001]).await, 3);
+        // Clap checks each group of IDs on its own, fft checks them together,
+        // before it opens the library.
+        let (first, rest) = args.split_at(501);
+        for command in ["read", "unread", "star", "unstar"] {
+            for (rest, code) in [(&rest[..500], 0), (rest, 2)] {
+                let output = super::fft(root)
+                    .arg(command)
+                    .args(&first[1..])
+                    .arg("--json")
+                    .args(rest)
+                    .output()
+                    .unwrap();
+                assert_eq!(output.status.code(), Some(code), "{command}: {output:?}");
+                if code == 2 {
+                    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+                    assert!(error["error"].as_str().unwrap().contains("at most 1000"));
+                }
+            }
+        }
+        let empty = tempfile::tempdir().unwrap();
+        let output = super::fft(empty.path()).args(&args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(!empty.path().join("data").exists());
     }
 
     #[tokio::test]

@@ -1,8 +1,9 @@
 use crate::CliError;
 use fft_core::{
     feeds::{
-        DEFAULT_INTERVAL, Discovery, FeedChange, FeedChangeError, FeedConfig, FeedSource,
-        PluginSource, Refresh, Scheduler, Skip, Source, Transform, clean_name, discover,
+        DEFAULT_INTERVAL, Discovery, FeedChange, FeedChangeError, FeedConfig, FeedSource, MarkRead,
+        PluginSource, Refresh, Scheduler, Skip, Source, StateChange, Transform, clean_name,
+        discover,
     },
     network::NetworkConfig,
     plugins::Plugins,
@@ -132,6 +133,45 @@ pub enum Command {
         limit: u32,
         #[arg(long, value_name = "ID")]
         tag: Option<i64>,
+    },
+    /// Mark articles read by ID, or every unread one in a feed, folder, tag or the library
+    #[command(group = clap::ArgGroup::new("target").required(true).multiple(true)
+        .args(["ids", "feed", "folder", "tag", "starred", "all"]))]
+    Read {
+        /// Entry IDs from fft entries or fft search
+        #[arg(value_name = "ENTRY", num_args = 1..=1000,
+              conflicts_with_all = ["feed", "folder", "tag", "starred", "all"])]
+        ids: Vec<i64>,
+        /// Mark every unread article in this feed
+        #[arg(long, value_name = "ID")]
+        feed: Option<i64>,
+        /// Mark every unread article in the feeds of this folder
+        #[arg(long, value_name = "ID")]
+        folder: Option<i64>,
+        /// Mark every unread article with this tag
+        #[arg(long, value_name = "ID")]
+        tag: Option<i64>,
+        /// Mark every unread starred article, or only those within --feed, --folder or --tag
+        #[arg(long)]
+        starred: bool,
+        /// Mark every unread article in the library
+        #[arg(long, conflicts_with_all = ["feed", "folder", "tag", "starred"])]
+        all: bool,
+    },
+    /// Mark articles unread by ID
+    Unread {
+        #[arg(value_name = "ENTRY", required = true, num_args = 1..=1000)]
+        ids: Vec<i64>,
+    },
+    /// Star articles by ID
+    Star {
+        #[arg(value_name = "ENTRY", required = true, num_args = 1..=1000)]
+        ids: Vec<i64>,
+    },
+    /// Remove the star from articles by ID
+    Unstar {
+        #[arg(value_name = "ENTRY", required = true, num_args = 1..=1000)]
+        ids: Vec<i64>,
     },
     /// Refresh the given feed IDs, the feeds in a folder, or all subscriptions
     Refresh {
@@ -263,6 +303,27 @@ fn feed_error(id: Option<i64>, error: StorageError) -> CliError {
 }
 
 impl Command {
+    /// Checks that clap can't make: IDs given in several groups, for example
+    /// around a global option, count together. Runs before storage opens.
+    pub fn validate(&self) -> std::result::Result<(), clap::Error> {
+        if let Self::Read { ids, .. }
+        | Self::Unread { ids }
+        | Self::Star { ids }
+        | Self::Unstar { ids } = self
+            && ids.len() > StateChange::MAX_IDS
+        {
+            return Err(clap::Error::raw(
+                clap::error::ErrorKind::TooManyValues,
+                format!(
+                    "expected at most {} entry IDs, got {}\n",
+                    StateChange::MAX_IDS,
+                    ids.len()
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     pub async fn run(
         self,
         db: Storage,
@@ -575,6 +636,20 @@ impl Command {
                 let result = json!({"id":id,"fetch_interval_seconds":seconds});
                 print_result(json, result, &text)
             }
+            Self::Read {
+                ids,
+                feed,
+                folder,
+                tag,
+                starred,
+                all: _,
+            } if ids.is_empty() => {
+                mark_read(db, json, feed, folder, tag, starred.then_some(true)).await
+            }
+            Self::Read { ids, .. } => change_state(db, json, ids, Some(true), None).await,
+            Self::Unread { ids } => change_state(db, json, ids, Some(false), None).await,
+            Self::Star { ids } => change_state(db, json, ids, None, Some(true)).await,
+            Self::Unstar { ids } => change_state(db, json, ids, None, Some(false)).await,
             Self::Add {
                 url,
                 select,
@@ -652,6 +727,48 @@ fn print_result(json: bool, result: serde_json::Value, text: &str) -> Result<()>
     Ok(())
 }
 
+/// Mark, unmark, star or unstar articles by ID, as `PATCH /entries/state`.
+async fn change_state(
+    db: Storage,
+    json: bool,
+    ids: Vec<i64>,
+    read: Option<bool>,
+    starred: Option<bool>,
+) -> Result<()> {
+    let change = StateChange { ids, read, starred };
+    if !change.valid() {
+        return Err(CliError::Message(format!(
+            "expected 1–{} entry IDs",
+            StateChange::MAX_IDS
+        )));
+    }
+    let distinct = change
+        .ids
+        .iter()
+        .collect::<std::collections::BTreeSet<_>>()
+        .len();
+    let updated = db.change_entry_state(change).await?;
+    if json {
+        writeln!(io::stdout(), "{}", json!({ "updated": updated }))?;
+        return Ok(());
+    }
+    let articles = count(updated as i64, "article");
+    let mut text = match (read, starred) {
+        (Some(true), _) => format!("Marked {articles} read"),
+        (Some(false), _) => format!("Marked {articles} unread"),
+        (_, Some(true)) => format!("Starred {articles}"),
+        _ => format!("Unstarred {articles}"),
+    };
+    if distinct > updated {
+        text.push_str(&format!(
+            ", skipped {}",
+            count((distinct - updated) as i64, "unknown ID")
+        ));
+    }
+    writeln!(io::stdout(), "{text}")?;
+    Ok(())
+}
+
 fn sqlite_code(error: &StorageError) -> Option<std::ffi::c_int> {
     match error {
         StorageError::Sql(rusqlite::Error::SqliteFailure(e, _)) => Some(e.extended_code),
@@ -667,6 +784,51 @@ fn folder_error(folder: Option<i64>, error: StorageError) -> CliError {
         }
         _ => error.into(),
     }
+}
+
+/// Mark every unread article in a scope read, as `POST /entries/mark-read`.
+/// Articles that arrive while this runs stay unread.
+async fn mark_read(
+    db: Storage,
+    json: bool,
+    feed: Option<i64>,
+    folder: Option<i64>,
+    tag: Option<i64>,
+    starred: Option<bool>,
+) -> Result<()> {
+    let snapshot = db.entry_snapshot().await?;
+    if let Some(id) = feed {
+        db.feed(id).await.map_err(|e| feed_error(Some(id), e))?;
+    }
+    if let Some(id) = folder
+        && !db.folder_exists(id).await?
+    {
+        return Err(unknown_folder(id));
+    }
+    if let Some(id) = tag
+        && !db.tags().await?.iter().any(|t| t.id == id)
+    {
+        return Err(CliError::Message(format!("unknown tag {id}")));
+    }
+    let updated = db
+        .mark_read(MarkRead {
+            snapshot,
+            feed_id: feed,
+            folder_id: folder,
+            tag_id: tag,
+            starred,
+        })
+        .await?;
+    if json {
+        writeln!(io::stdout(), "{}", json!({ "updated": updated }))?;
+    } else {
+        writeln!(
+            io::stdout(),
+            "Marked {} read",
+            count(updated as i64, "article")
+        )?;
+    }
+    Ok(())
 }
 
 fn count(n: i64, noun: &str) -> String {

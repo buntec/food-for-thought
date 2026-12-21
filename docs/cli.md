@@ -10,6 +10,7 @@
 | `fft refresh` | Fetch [now](#refresh), all feeds, a folder or some |
 | `fft remove` | [Unsubscribe](#remove-a-feed) and delete the articles |
 | `fft entries`, `fft search` | Show the [latest](#list-articles) articles, or [find](#search-articles) some |
+| `fft read`, `fft unread`, `fft star`, `fft unstar` | Mark articles [read or starred](#read-and-star-articles), by ID or all in a feed, folder or tag |
 | `fft import`, `fft export` | Read and write feeds and folders as [OPML](#import-opml) |
 | `fft folder` | Manage [folders](#folders): `list`, `create`, `rename`, `move` and `delete` |
 | `fft tags`, `fft tag` | List and edit [tags](#tags) |
@@ -43,6 +44,8 @@ fft interval 3 30m
 fft list
 fft entries --limit 10
 fft search "public transport" --unread
+fft read 41 42
+fft read --feed 1
 fft refresh 1 3
 fft refresh --json
 fft remove 1
@@ -338,6 +341,37 @@ update and fetch time as fallbacks. Text output shows UTC dates, feed names
 (or URLs), read status and stars. JSON includes `feed_title`, `feed_url` and
 `date` in Unix seconds.
 
+## Read and star articles
+
+Use the IDs from `fft entries` or `fft search`. Each command takes 1–1000 IDs
+and changes them in one transaction. IDs of deleted articles are skipped.
+
+```sh
+fft read 41 42
+fft unread 42
+fft star 41
+fft unstar 41
+```
+
+To mark every unread article read, choose `--feed ID`, `--folder ID`, `--tag ID`
+or `--starred`. Combined, they narrow each other, as in the reader. The whole
+library needs `--all`. Articles that arrive while the command runs stay unread.
+
+```sh
+fft read --folder 2
+fft read --tag 3 --starred
+fft read --all
+```
+
+The reader shows the changes at once, also while `fft serve` runs. Reading an
+article starts the 24 hours that [retention](#entry-retention) waits before it
+may delete it. Marking it read again keeps the first time.
+
+Text output counts the articles. By ID, that includes those that already had the
+state, and skipped IDs are counted separately. In bulk, only newly read articles
+count. With `--json` each command returns an object with the count in `updated`.
+An unknown feed, folder or tag fails with exit 1.
+
 ## Remove a feed
 
 `remove` unsubscribes from a feed and deletes all its articles, including starred ones. Use `--yes` to confirm in scripts.
@@ -356,6 +390,7 @@ as an object with `error`. These commands differ:
 the publisher's nullable `title`, your nullable `custom_title` and `fetch_interval_seconds`, null for the default.
 Text output shows your name for a feed, else the publisher's title, else its address. `add` returns an object with `id`,
 `created`, `url` and the nullable `title`. `remove` returns the deleted ID in `removed`.
+`read`, `unread`, `star` and `unstar` return the count of changed articles in `updated`.
 
 | Exit | Meaning |
 | --- | --- |
