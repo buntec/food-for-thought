@@ -93,6 +93,11 @@ impl Drop for DeferOnPanic<'_> {
 }
 
 impl Scheduler {
+    /// The installed plugins, if this scheduler runs them.
+    pub fn plugin_files(&self) -> Option<&crate::plugins::Plugins> {
+        self.plugins.as_ref().map(|source| &source.plugins)
+    }
+
     /// Schedules subscriptions with source "feed" or "css".
     pub fn new(db: Storage, source: impl Source<Error = FetchError> + 'static) -> Self {
         Self {

@@ -4,6 +4,9 @@ See the [release and upgrade policy](docs/releases.md).
 
 ## Unreleased
 
+- The reader API reads and replaces the global and per-feed transform lists and lists installed plugins,
+  as `fft transforms` and `fft plugin list` do. Changes send a `transforms` live update.
+  The library moves to schema 17, which counts transform changes. `fft plugin list --json` adds each plugin's `config`.
 - Install with `brew install buntec/tap/fft`, and upgrade with `brew upgrade`. See [upgrading](docs/upgrading.md#homebrew) if you
   installed 0.1.0 from a tap of your own.
 - [Mark articles read or unread and star them](docs/cli.md#read-and-star-articles) from the command line

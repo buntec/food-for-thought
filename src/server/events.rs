@@ -21,6 +21,7 @@ pub(crate) enum LibraryEvent {
     Feeds,
     Entries { added: i64 },
     State,
+    Transforms,
     Fetch { feed_id: i64, active: bool },
     Refresh { completed: i64, failed: i64 },
 }
@@ -34,11 +35,12 @@ pub(super) struct Counters {
     flags: i64,
     refreshed: i64,
     failed: i64,
+    transforms: i64,
 }
 
 impl Counters {
     pub(super) async fn read(db: &Storage) -> Result<Self, crate::storage::StorageError> {
-        const SQL: &str = "SELECT feeds,added,edited,flags,refreshed,failed
+        const SQL: &str = "SELECT feeds,added,edited,flags,refreshed,failed,transforms
                            FROM library_changes WHERE singleton=1";
         db.read(|conn| {
             conn.query_row(SQL, [], |row| {
@@ -49,6 +51,7 @@ impl Counters {
                     flags: row.get(3)?,
                     refreshed: row.get(4)?,
                     failed: row.get(5)?,
+                    transforms: row.get(6)?,
                 })
             })
         })
@@ -67,6 +70,9 @@ impl Counters {
         }
         if self.flags != previous.flags {
             let _ = events.send(State);
+        }
+        if self.transforms != previous.transforms {
+            let _ = events.send(Transforms);
         }
         if self.refreshed != previous.refreshed {
             let _ = events.send(Refresh {

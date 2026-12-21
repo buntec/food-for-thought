@@ -1,14 +1,92 @@
 use super::{Entry, FetchError, FetchResult, MAX_ENTRIES, PluginSource, identity, plugin};
-use crate::storage::{Storage, StorageError};
+use crate::{
+    plugins::Plugins,
+    storage::{Storage, StorageError},
+};
 use rusqlite::params;
 use serde_json::Value;
 
+/// One assignment in an ordered global or per-feed list.
 #[derive(serde::Deserialize, serde::Serialize, Clone, Debug)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct Transform {
     pub name: String,
+    /// The options for this assignment, checked against the plugin's declaration.
     #[serde(default = "empty_config", deserialize_with = "parse_config")]
+    #[cfg_attr(test, ts(optional, type = "Record<string, unknown>"))]
     pub config: Value,
+}
+
+/// Why a transform list was not stored. The CLI and the API show the message.
+#[derive(Debug, thiserror::Error)]
+pub enum TransformError {
+    /// The list, an assignment or its options are invalid. Names the position
+    /// of the assignment at fault, if one is. Control characters are spaces.
+    #[error("{0}")]
+    Invalid(String),
+    #[error(transparent)]
+    Storage(#[from] StorageError),
+}
+
+/// Messages quote field names and plugin errors, which can hold anything.
+fn invalid(message: String) -> TransformError {
+    TransformError::Invalid(
+        message
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect(),
+    )
+}
+
+impl Transform {
+    /// Parse a JSON array of assignments, rejecting repeated fields.
+    pub fn parse_list(text: &str) -> Result<Vec<Self>, TransformError> {
+        // Serde also accepts positional arrays for structs. Require named
+        // fields and keep each raw object intact for duplicate-key checks.
+        let raw: Vec<&serde_json::value::RawValue> = serde_json::from_str(text)
+            .map_err(|e| invalid(format!("invalid transform list: {e}")))?;
+        raw.into_iter()
+            .enumerate()
+            .map(|(index, assignment)| {
+                let position = index + 1;
+                if !assignment.get().starts_with('{') {
+                    return Err(invalid(format!("transform {position} must be an object")));
+                }
+                serde_json::from_str(assignment.get())
+                    .map_err(|e| invalid(format!("invalid transform {position}: {e}")))
+            })
+            .collect()
+    }
+
+    /// Check each assignment against the manifest of its current file.
+    /// Evaluates each file once in the sandbox for its declaration, without
+    /// calling a hook, so that a long list costs no more than its plugins.
+    pub async fn check_list(plugins: &Plugins, steps: &[Self]) -> Result<(), TransformError> {
+        let mut manifests = std::collections::HashMap::new();
+        for (index, step) in steps.iter().enumerate() {
+            let at = |problem: String| invalid(format!("transform {}: {problem}", index + 1));
+            let manifest = match manifests.entry(step.name.as_str()) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
+                    plugins
+                        .load(&step.name)
+                        .await
+                        .map_err(|e| at(e.to_string()))?,
+                ),
+            };
+            if !manifest.transform {
+                return Err(at(format!("{} has no transform hook", step.name)));
+            }
+            if step.config.get("url").is_some() {
+                return Err(at("config.url is supplied by fft".into()));
+            }
+            manifest
+                .check_config(&step.config)
+                .map_err(|e| at(format!("{}: {e}", step.name)))?;
+        }
+        Ok(())
+    }
 }
 
 fn parse_config<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Value, D::Error> {
@@ -197,6 +275,28 @@ impl Storage {
         .await
     }
 
+    /// Replace the global list (no feed) or a feed's list after checking a
+    /// JSON array of assignments as `fft transforms --set` and the API do.
+    /// Without a plugin runtime only an empty list passes. Returns the count.
+    pub async fn assign_transforms(
+        &self,
+        plugins: Option<&Plugins>,
+        feed: Option<i64>,
+        list: &str,
+    ) -> Result<usize, TransformError> {
+        let steps = Transform::parse_list(list)?;
+        // A stale client learns that the feed is gone before plugin errors.
+        self.read(move |db| check_feed(db, feed)).await?;
+        if !steps.is_empty() {
+            let plugins = plugins.ok_or(StorageError::MissingRuntime)?;
+            Transform::check_list(plugins, &steps).await?;
+        }
+        let count = steps.len();
+        self.set_transforms(feed, steps).await?;
+        Ok(count)
+    }
+
+    /// Replace a list without checking it against the plugin files.
     pub async fn set_transforms(
         &self,
         feed: Option<i64>,
