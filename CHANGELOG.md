@@ -8,6 +8,9 @@ See the [release and upgrade policy](docs/releases.md).
   installed 0.1.0 from a tap of your own.
 - [Mark articles read or unread and star them](docs/cli.md#read-and-star-articles) from the command line
   with `fft read`, `fft unread`, `fft star` and `fft unstar`, by ID or all in a feed, folder or tag.
+- [Read an article in the terminal](docs/cli.md#show-an-article) with `fft show`, as text, as the reader's HTML or as JSON.
+- [`fft entries`](docs/cli.md#list-articles) takes `--feed`, `--folder`, `--unread` and `--starred`, like `fft search`.
+  `fft entries` and `fft search` now fail on an unknown feed, folder or tag instead of showing nothing.
 
 ## 0.1.0 (2026-12-20)
 

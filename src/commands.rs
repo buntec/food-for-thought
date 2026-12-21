@@ -1,8 +1,8 @@
 use crate::CliError;
 use fft_core::{
     feeds::{
-        Discovery, FeedConfig, FeedSource, MarkRead, PluginSource, Refresh, Scheduler, Skip,
-        Source, StateChange, Transform, discover,
+        Discovery, EntryFilter, FeedConfig, FeedSource, MarkRead, PluginSource, Refresh, Scheduler,
+        Skip, Source, StateChange, Transform, discover,
     },
     network::NetworkConfig,
     plugins::Plugins,
@@ -103,12 +103,35 @@ pub enum Command {
         #[arg(long, default_value_t = 20)]
         limit: u16,
     },
-    /// Show the newest articles across all subscriptions
+    /// Show the newest articles, of all feeds or some
     Entries {
+        /// How many articles to show
         #[arg(long, default_value_t = 20)]
         limit: u32,
+        /// Only articles of this feed
+        #[arg(long, value_name = "ID")]
+        feed: Option<i64>,
+        /// Only articles of the feeds in this folder
+        #[arg(long, value_name = "ID")]
+        folder: Option<i64>,
+        /// Only articles with this tag
         #[arg(long, value_name = "ID")]
         tag: Option<i64>,
+        /// Only unread articles
+        #[arg(long)]
+        unread: bool,
+        /// Only starred articles
+        #[arg(long)]
+        starred: bool,
+    },
+    /// Print an article as text, without marking it read
+    Show {
+        /// Entry ID from fft entries or fft search
+        #[arg(value_name = "ENTRY")]
+        id: i64,
+        /// Print the sanitized HTML that the reader shows instead of text
+        #[arg(long)]
+        html: bool,
     },
     /// Mark articles read by ID, or every unread one in a feed, folder, tag or the library
     #[command(group = clap::ArgGroup::new("target").required(true).multiple(true)
@@ -226,8 +249,16 @@ fn feed_error(id: Option<i64>, error: StorageError) -> CliError {
 
 impl Command {
     /// Checks that clap can't make: IDs given in several groups, for example
-    /// around a global option, count together. Runs before storage opens.
-    pub fn validate(&self) -> std::result::Result<(), clap::Error> {
+    /// around a global option, count together, and --html conflicts with the
+    /// global --json. Runs before storage opens.
+    pub fn validate(&self, json: bool) -> std::result::Result<(), clap::Error> {
+        // Clap doesn't check conflicts with global options.
+        if json && matches!(self, Self::Show { html: true, .. }) {
+            return Err(clap::Error::raw(
+                clap::error::ErrorKind::ArgumentConflict,
+                "--html cannot be used with --json, which includes content_html\n",
+            ));
+        }
         if let Self::Read { ids, .. }
         | Self::Unread { ids }
         | Self::Star { ids }
@@ -384,15 +415,19 @@ impl Command {
                 starred,
                 limit,
             } => {
-                let search = fft_core::search::Search {
-                    after: None,
-                    query,
-                    date,
+                let filter = EntryFilter {
                     feed_id: feed,
                     folder_id: folder,
                     tag_id: tag,
                     unread: unread.then_some(true),
                     starred: starred.then_some(true),
+                };
+                check_filter(&db, &filter).await?;
+                let search = fft_core::search::Search {
+                    after: None,
+                    query,
+                    date,
+                    filter,
                 };
                 let rows = db
                     .read(move |db| search.page(db, i64::MAX, None, limit))
@@ -484,8 +519,23 @@ impl Command {
                 }
                 Ok(())
             }
-            Self::Entries { limit, tag } => {
-                print_rows(json, &db.entries_by_tag(limit, tag).await?, |e| {
+            Self::Entries {
+                limit,
+                feed,
+                folder,
+                tag,
+                unread,
+                starred,
+            } => {
+                let filter = EntryFilter {
+                    feed_id: feed,
+                    folder_id: folder,
+                    tag_id: tag,
+                    unread: unread.then_some(true),
+                    starred: starred.then_some(true),
+                };
+                check_filter(&db, &filter).await?;
+                print_rows(json, &db.recent_entries(limit, filter).await?, |e| {
                     format!(
                         "{}  {} UTC  {}  {}{}  {}  {}{}",
                         e.id,
@@ -502,6 +552,7 @@ impl Command {
                     )
                 })
             }
+            Self::Show { id, html } => show(db, id, json, html, network).await,
             Self::Refresh { ids } => refresh(db, ids, json, plugins, network).await,
             Self::Read {
                 ids,
@@ -628,19 +679,16 @@ async fn mark_read(
     starred: Option<bool>,
 ) -> Result<()> {
     let snapshot = db.entry_snapshot().await?;
-    if let Some(id) = feed {
-        db.feed(id).await.map_err(|e| feed_error(Some(id), e))?;
-    }
-    if let Some(id) = folder
-        && !db.folders().await?.iter().any(|f| f.id == id)
-    {
-        return Err(CliError::Message(format!("unknown folder {id}")));
-    }
-    if let Some(id) = tag
-        && !db.tags().await?.iter().any(|t| t.id == id)
-    {
-        return Err(CliError::Message(format!("unknown tag {id}")));
-    }
+    check_filter(
+        &db,
+        &EntryFilter {
+            feed_id: feed,
+            folder_id: folder,
+            tag_id: tag,
+            ..Default::default()
+        },
+    )
+    .await?;
     let updated = db
         .mark_read(MarkRead {
             snapshot,
@@ -658,6 +706,94 @@ async fn mark_read(
             "Marked {} read",
             count(updated as i64, "article")
         )?;
+    }
+    Ok(())
+}
+
+/// The API counts an unknown feed, folder or tag as empty. The CLI says so,
+/// so that a typo doesn't look like "nothing to do".
+async fn check_filter(db: &Storage, filter: &EntryFilter) -> Result<()> {
+    if let Some(id) = filter.feed_id {
+        db.feed(id).await.map_err(|e| feed_error(Some(id), e))?;
+    }
+    if let Some(id) = filter.folder_id
+        && !db.folders().await?.iter().any(|f| f.id == id)
+    {
+        return Err(CliError::Message(format!("unknown folder {id}")));
+    }
+    if let Some(id) = filter.tag_id
+        && !db.tags().await?.iter().any(|t| t.id == id)
+    {
+        return Err(CliError::Message(format!("unknown tag {id}")));
+    }
+    Ok(())
+}
+
+/// Print an article as `GET /entries/{id}` serves it, without changing its state.
+async fn show(db: Storage, id: i64, json: bool, html: bool, network: &NetworkConfig) -> Result<()> {
+    let http = network.client()?;
+    let article = db
+        .article(id)
+        .await?
+        .ok_or_else(|| CliError::Message(format!("unknown entry {id}")))?;
+    let (article, content) = tokio::task::spawn_blocking(move || {
+        let content = article.content_html(&http);
+        (article, content)
+    })
+    .await
+    .map_err(|e| CliError::Message(format!("cannot read entry {id}: {e}")))?;
+    let mut out = io::stdout().lock();
+    if json {
+        let mut value = json!(article);
+        value["date"] = json!(article.date());
+        value["content_html"] = json!(content);
+        writeln!(out, "{value}")?;
+        return Ok(());
+    }
+    if html {
+        // The reader's fragment. Control characters mean nothing in HTML,
+        // and must not reach a terminal.
+        if let Some(content) = content {
+            writeln!(out, "{}", crate::printable(&content))?;
+        }
+        return Ok(());
+    }
+    let date = chrono::DateTime::from_timestamp(article.date(), 0).map_or_else(
+        || "unknown".into(),
+        |d| d.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
+    );
+    let mut lines = vec![
+        article.title.clone().unwrap_or_else(|| "(untitled)".into()),
+        format!(
+            "Feed: {}  {}",
+            article.feed_id,
+            article.feed_title.as_deref().unwrap_or(&article.feed_url)
+        ),
+        format!("Date: {date}"),
+    ];
+    if let Some(url) = &article.url {
+        lines.push(format!("Link: {url}"));
+    }
+    if let Some(author) = &article.author {
+        lines.push(format!("Author: {author}"));
+    }
+    lines.push(format!(
+        "State: {}{}",
+        if article.read { "read" } else { "unread" },
+        if article.starred { ", starred" } else { "" }
+    ));
+    if !article.tags.is_empty() {
+        lines.push(format!("Tags: {}", article.tags.join(", ")));
+    }
+    for line in lines {
+        writeln!(out, "{}", plain(&line))?;
+    }
+    let body = content
+        .as_deref()
+        .map(fft_core::article::text)
+        .unwrap_or_default();
+    if !body.is_empty() {
+        writeln!(out, "\n{body}")?;
     }
     Ok(())
 }

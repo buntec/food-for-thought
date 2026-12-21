@@ -112,6 +112,8 @@ GET /entries/{id} returns EntryDetail with `entry` metadata and `content_html`.
 Only insert that field as an HTML fragment in a normal HTML article container.
 Keep metadata in text nodes. A missing body is null and a fully stripped body
 can be empty. Missing or deleted entries return 404. Reading leaves state unchanged.
+[`fft show`](cli.md#show-an-article) prints the same metadata and fragment, through
+`Storage::article` and `Article::content_html` in `src/article.rs`.
 
 The server rebuilds the stored original on every detail request. It preserves
 article structure, direction, list numbering and code. MathML becomes escaped
@@ -142,7 +144,8 @@ may receive a partial article. Keep a link to the original available.
 
 GET /entries takes EntryQuery parameters. Combine feed_id, folder_id, tag_id, unread and
 starred by intersection. Omit either boolean to accept both states, or send true
-or false. Limit defaults to 50 and ranges from 1 to 200.
+or false. Limit defaults to 50 and ranges from 1 to 200. [`fft entries`](cli.md#list-articles)
+and `fft search` take the same filters, built by `EntryFilter` in `src/feeds/state.rs`.
 
 Pass `q` for [full-text search](search.md), optionally with `date=true`.
 Search pages use relevance or date order. Render each entry's `excerpt` as

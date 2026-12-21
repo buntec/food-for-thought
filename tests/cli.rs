@@ -650,6 +650,21 @@ mod serve {
         let html = detail["content_html"].as_str().unwrap();
         assert!(html.contains("https://example.org/story"));
         assert!(!html.contains("unsafe"));
+        // The CLI shows the same fragment and metadata.
+        let id = entry.id.to_string();
+        let shown = super::subscriptions::run(tmp.path(), &["show", &id], 0).await;
+        assert_eq!(shown["content_html"], detail["content_html"]);
+        for (key, value) in detail["entry"].as_object().unwrap() {
+            assert_eq!(&shown[key], value, "{key}");
+        }
+        let output = super::fft(tmp.path())
+            .args(["show", &id, "--html"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!("{html}\n")
+        );
         child.kill().await.unwrap();
     }
 
@@ -2048,6 +2063,116 @@ mod subscriptions {
         let output = super::fft(empty.path()).args(&args).output().unwrap();
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         assert!(!empty.path().join("data").exists());
+    }
+
+    #[tokio::test]
+    async fn articles_are_filtered_and_shown_without_changing_their_state() {
+        const ARTICLE: &str = r#"<rss version="2.0"><channel><title>Journal</title>
+        <link>https://journal.test/</link>
+        <item><title>Snow</title><link>https://journal.test/snow</link>
+        <author>ana@journal.test (Ana)</author>
+        <pubDate>Fri, 18 Dec 2026 12:00:00 GMT</pubDate>
+        <description><![CDATA[<h2>Snow &amp; ice</h2><p>See <a href="/map">the map</a>.<script>evil()</script></p>
+        <ul><li>Mon</li><li>Tue</li></ul><img src="http://192.168.1.1/x.png"><img src="pic.png" alt="Hill">]]></description>
+        </item></channel></rss>"#;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let site = serve_fixture(
+            Router::new()
+                .route("/rss", get(|| async { RSS }))
+                .route("/json", get(|| async { JSON }))
+                .route("/article", get(|| async { ARTICLE })),
+        )
+        .await;
+        // Feed 1 has entries 1 (Old) and 2 (New), feed 2 has 3, feed 3 has 4.
+        for path in ["rss", "json", "article"] {
+            run(root, &["add", &format!("{site}/{path}")], 0).await;
+        }
+        run(root, &["folder", "create", "News"], 0).await;
+        run(root, &["folder", "move", "2", "3", "--to", "1"], 0).await;
+        run(root, &["tag", "add", "Local", "1", "3"], 0).await;
+        run(root, &["read", "2", "3"], 0).await;
+        run(root, &["star", "3", "4"], 0).await;
+        let ids = async |args: &[&str]| {
+            let mut command = vec!["entries"];
+            command.extend(args);
+            run(root, &command, 0)
+                .await
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e["id"].as_i64().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&[]).await, [4, 2, 1, 3]);
+        assert_eq!(ids(&["--feed", "1"]).await, [2, 1]);
+        assert_eq!(ids(&["--folder", "1"]).await, [4, 3]);
+        assert_eq!(ids(&["--tag", "1"]).await, [1, 3]);
+        assert_eq!(ids(&["--unread"]).await, [4, 1]);
+        assert_eq!(ids(&["--starred"]).await, [4, 3]);
+        assert_eq!(ids(&["--folder", "1", "--unread", "--starred"]).await, [4]);
+        assert_eq!(
+            ids(&["--tag", "1", "--feed", "2", "--limit", "1"]).await,
+            [3]
+        );
+        assert!(ids(&["--feed", "1", "--starred"]).await.is_empty());
+        for (args, message) in [
+            (&["entries", "--feed", "9"][..], "unknown feed 9"),
+            (&["entries", "--folder", "9"], "unknown folder 9"),
+            (&["entries", "--tag", "9"], "unknown tag 9"),
+            (&["search", "snow", "--folder", "9"], "unknown folder 9"),
+            (&["show", "9"], "unknown entry 9"),
+        ] {
+            assert_eq!(run(root, args, 1).await["error"], message);
+        }
+
+        let shown = run(root, &["show", "4"], 0).await;
+        let html = shown["content_html"].as_str().unwrap();
+        assert!(
+            html.contains(r#"href="https://journal.test/map""#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"src="https://journal.test/pic.png""#),
+            "{html}"
+        );
+        assert!(
+            !html.contains("evil") && !html.contains("192.168"),
+            "{html}"
+        );
+        assert_eq!(shown["title"], "Snow");
+        assert_eq!(shown["feed_id"], 3);
+        assert_eq!(shown["feed_title"], "Journal");
+        assert_eq!(shown["feed_url"], format!("{site}/article"));
+        assert_eq!(shown["url"], "https://journal.test/snow");
+        assert_eq!(shown["date"], 1_797_595_200);
+        assert_eq!(shown["published_at"], 1_797_595_200);
+        assert_eq!(
+            (&shown["read"], &shown["starred"]),
+            (&json!(false), &json!(true))
+        );
+        assert_eq!(run(root, &["show", "3"], 0).await["tags"], json!(["Local"]));
+        assert_eq!(run(root, &["show", "3"], 0).await["tag_ids"], json!([1]));
+
+        let text = super::success(super::fft(root).args(["show", "4"]));
+        assert_eq!(
+            text,
+            "Snow\nFeed: 3  Journal\nDate: 2026-12-18 12:00:00 UTC\n\
+             Link: https://journal.test/snow\nAuthor: Ana\n\
+             State: unread, starred\n\n\
+             ## Snow & ice\n\nSee the map[1].\n\n- Mon\n- Tue\n\n[Image: Hill][2]\n\n\
+             [1] https://journal.test/map\n[2] https://journal.test/pic.png\n"
+        );
+        let text = super::success(super::fft(root).args(["show", "4", "--html"]));
+        assert_eq!(text, format!("{html}\n"));
+        let text = super::success(super::fft(root).args(["show", "3"]));
+        assert!(
+            text.contains("State: read, starred\nTags: Local\n"),
+            "{text}"
+        );
+        run(root, &["show", "4", "--html"], 2).await;
+        // Reading leaves the state alone.
+        assert_eq!(ids(&["--unread"]).await, [4, 1]);
     }
 
     #[tokio::test]

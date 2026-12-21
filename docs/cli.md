@@ -9,6 +9,7 @@
 | `fft refresh` | Fetch [now](#refresh), all feeds or some |
 | `fft remove` | [Unsubscribe](#remove-a-feed) and delete the articles |
 | `fft entries`, `fft search` | Show the [latest](#list-articles) articles, or [find](#search-articles) some |
+| `fft show` | Print [an article](#show-an-article) as text or HTML, without marking it read |
 | `fft read`, `fft unread`, `fft star`, `fft unstar` | Mark articles [read or starred](#read-and-star-articles), by ID or all in a feed, folder or tag |
 | `fft import`, `fft export` | Read and write feeds and folders as [OPML](#import-opml) |
 | `fft folder` | Manage [folders](#folders): `list`, `create`, `rename`, `move` and `delete` |
@@ -40,6 +41,8 @@ fft folder create News
 fft folder move 1 3 --to 1
 fft list
 fft entries --limit 10
+fft entries --folder 2 --unread
+fft show 41
 fft search "public transport" --unread
 fft read 41 42
 fft read --feed 1
@@ -302,9 +305,46 @@ for tokenization and language limits.
 ## List articles
 
 `entries` shows the latest 20 by default, ordered by publication time with
-update and fetch time as fallbacks. Text output shows UTC dates, feed names
+update and fetch time as fallbacks. Use `--limit N` for more or fewer.
+Text output shows UTC dates, feed names
 (or URLs), read status and stars. JSON includes `feed_title`, `feed_url` and
 `date` in Unix seconds.
+
+Combine `--feed ID`, `--folder ID`, `--tag ID`, `--unread` and `--starred`
+to narrow the list, as in the reader and `fft search`. An unknown feed, folder
+or tag fails with exit 1, also for `fft search`.
+
+```sh
+fft entries --feed 3 --unread
+fft entries --tag 2 --starred --limit 100
+```
+
+## Show an article
+
+`fft show 41` prints the article's title, feed, date, link, author, read and
+starred state and tags, then its text. It shows what the reader shows: the
+article is cleaned up the same way, with scripts, styling and hidden parts
+removed. Headings start with `#`, list items with `-` or their number, quotes
+with `>`. Links and images get a number in brackets, and their addresses are
+listed at the end.
+
+```sh
+fft show 41
+fft show 41 --html > article.html
+fft show 41 --json
+```
+
+`--html` prints the cleaned-up HTML that the reader shows, never what the
+publisher sent. Control characters, which have no meaning in HTML, become
+spaces so that they can't reach the terminal. `--json` returns an object with
+the reader's entry fields (`id`, `feed_id`, `title`, `url`, `author`,
+`published_at`, `updated_at`, `fetched_at`, `read`, `starred`, `tag_ids`), those of
+`fft entries` (`feed_title`, `feed_url`, `date`, `tags`) and `content_html`, the
+same HTML as `--html`, or null for an article without text. `--html` and
+`--json` can't be combined.
+
+Showing an article doesn't change whether it is read or starred. Mark it read with `fft read 41`.
+An unknown ID fails with exit 1.
 
 ## Read and star articles
 
@@ -354,6 +394,7 @@ as an object with `error`. These commands differ:
 `list`, `entries` and `refresh` return arrays. Feeds have a nullable `folder_id` and `folder`, the folder's name. `add` returns an object with `id`,
 `created`, `url` and the nullable `title`. `remove` returns the deleted ID in `removed`.
 `read`, `unread`, `star` and `unstar` return the count of changed articles in `updated`.
+`show` returns [one article](#show-an-article) as an object.
 
 | Exit | Meaning |
 | --- | --- |
