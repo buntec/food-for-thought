@@ -21,7 +21,7 @@ import type { AddFeed, Choice, Feed, FeedSettings, FeedUrl, Folder, FolderId, Fo
 import { FollowPage } from './FollowPage'
 import { FolderForm, Transfer } from './ManageLibrary'
 import { Address, Edit, FolderPlus, Refresh as RefreshIcon, Remove, Retention } from './icons'
-import { advice, explain, name, reload, trouble, type useRefresh } from './management'
+import { advice, every, explain, name, reload, trouble, type useRefresh } from './management'
 import { RequestError, send } from './reading'
 import { RetentionForm } from './Retention'
 import { OpenOnPhone, TailscaleSettings } from './Tailscale'
@@ -237,7 +237,7 @@ function EditFeed({ feed, folders, onClose }: { feed: Feed, folders: Folder[], o
           options={[
             { value: 'default', label: 'Automatically (every hour)' },
             ...(custom && !intervals.some(([seconds]) => seconds === custom)
-              ? [{ value: String(custom), label: `Every ${custom} seconds` }] : []),
+              ? [{ value: String(custom), label: every(custom) }] : []),
             ...intervals.map(([seconds, label]) => ({ value: String(seconds), label })),
           ]} />
       </FormLayout>

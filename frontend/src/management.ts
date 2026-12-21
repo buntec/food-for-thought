@@ -12,6 +12,14 @@ export function plural(count: number, noun: string) {
   return `${count} ${noun}${count === 1 ? '' : 's'}`
 }
 
+/** A refresh interval in the largest unit that shows it exactly, such as the CLI's `2h`. */
+export function every(seconds: number) {
+  const units: [number, string][] = [[86400, 'day'], [3600, 'hour'], [60, 'minute'], [1, 'second']]
+  const [size, unit] = units.find(([size]) => seconds % size === 0) ?? units[3]
+  const count = seconds / size
+  return count === 1 ? `Every ${unit}` : `Every ${plural(count, unit)}`
+}
+
 /** Turns the server's wording, such as a diagnostic, into a sentence. */
 export function sentence(text: string) {
   return text[0].toUpperCase() + text.slice(1) + '.'
