@@ -2547,10 +2547,12 @@ mod subscriptions {
                 }}}
             end}"#;
         fs::write(&plugin, source).unwrap();
-        let args = ["add", &site, "--plugin", "news"];
+        assert_eq!(run(root, &["folder", "create", "News"], 0).await["id"], 1);
+        let args = ["add", &site, "--plugin", "news", "--folder", "1"];
         assert_eq!(run(root, &args, 0).await["created"], true);
         assert_eq!(run(root, &args, 0).await["created"], false);
         assert_eq!(run(root, &["list"], 0).await[0]["source"], "plugin:news");
+        assert_eq!(run(root, &["list"], 0).await[0]["folder_id"], 1);
         assert!(super::success(super::fft(root).arg("list")).contains("plugin:news"));
         let db = Storage::open(&root.join("data")).await.unwrap();
         let first = db.entries(1).await.unwrap().pop().unwrap();
@@ -2745,13 +2747,15 @@ mod subscriptions {
         const PAGE: &str =
             r#"<svg><title>Menu icon</title></svg><article><a href="/story">Story</a></article>"#;
         let site = serve_fixture(Router::new().route("/", get(|| async { PAGE }))).await;
-        let added = run(
-            tmp.path(),
-            &["add", &site, "--item", "article", "--link", "a"],
-            0,
-        )
-        .await;
+        run(tmp.path(), &["folder", "create", "Pages"], 0).await;
+        let add = [
+            "add", &site, "--item", "article", "--link", "a", "--folder", "1",
+        ];
+        let added = run(tmp.path(), &add, 0).await;
         assert_eq!(added["title"], Value::Null);
+        assert_eq!(run(tmp.path(), &["list"], 0).await[0]["folder_id"], 1);
+        let preview = [&add[..], &["--preview"]].concat();
+        run(tmp.path(), &preview, 2).await;
     }
 
     #[tokio::test]
