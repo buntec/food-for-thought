@@ -250,7 +250,7 @@ fn printable(text: &str) -> String {
 fn main() -> ExitCode {
     let cli = Cli::try_parse()
         .and_then(|cli| match &cli.command {
-            Command::Feeds(command) => command.validate().map(|()| cli),
+            Command::Feeds(command) => command.validate(cli.json).map(|()| cli),
             _ => Ok(cli),
         })
         .unwrap_or_else(|error| {

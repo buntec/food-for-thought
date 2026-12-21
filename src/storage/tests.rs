@@ -715,7 +715,10 @@ async fn tag_upgrade_keeps_search_and_existing_transform_assignments() {
         assert_eq!(id, 7);
         let search = crate::search::Search {
             query: "railway".into(),
-            tag_id: Some(id),
+            filter: crate::feeds::EntryFilter {
+                tag_id: Some(id),
+                ..Default::default()
+            },
             ..Default::default()
         };
         assert_eq!(search.page(db, 1, None, 10)?[0].id, 1);

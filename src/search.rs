@@ -119,11 +119,7 @@ pub struct Search {
     pub query: String,
     pub after: Option<i64>,
     pub date: bool,
-    pub unread: Option<bool>,
-    pub starred: Option<bool>,
-    pub feed_id: Option<i64>,
-    pub folder_id: Option<i64>,
-    pub tag_id: Option<i64>,
+    pub filter: crate::feeds::EntryFilter,
 }
 
 #[derive(Serialize)]
@@ -201,29 +197,7 @@ impl Search {
             sql.push_str(" AND entries_fts.rowid>?");
             args.push(id.into());
         }
-        if let Some(id) = self.feed_id {
-            sql.push_str(" AND s.feed_id=?");
-            args.push(id.into())
-        }
-        if let Some(id) = self.folder_id {
-            sql.push_str(" AND s.feed_id IN (SELECT id FROM feeds WHERE folder_id=?)");
-            args.push(id.into())
-        }
-        if let Some(id) = self.tag_id {
-            sql.push_str(" AND s.entry_id IN (SELECT entry_id FROM entry_tags WHERE tag_id=?)");
-            args.push(id.into());
-        }
-        for (col, flag) in [
-            ("read_at", self.unread),
-            ("starred_at", self.starred.map(|v| !v)),
-        ] {
-            if let Some(null) = flag {
-                sql.push_str(&format!(
-                    " AND s.{col} IS {}NULL",
-                    if null { "" } else { "NOT " }
-                ))
-            }
-        }
+        self.filter.narrow(&mut sql, &mut args);
         if let Some((rank, id)) = before {
             // BM25 uses statistics across the entire index, even for a fixed
             // arrival snapshot. Compare against the cursor row in this same

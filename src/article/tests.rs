@@ -271,3 +271,14 @@ fn preserves_expanded_disclosures() {
         "<details open><summary>Guide</summary>Read</details>"
     );
 }
+
+#[test]
+fn control_characters_become_spaces() {
+    // HTML reads &#x9b; as windows-1252, a raw U+009B stays a control.
+    let html =
+        clean("<p title='a&#27;b'>first&#27;next&#x9b;\u{9b}&#13;x\u{7}</p><pre>a\n\tb</pre>");
+    assert_eq!(
+        html,
+        "<p title=\"a b\">first next›  x </p><pre>a\n\tb</pre>"
+    );
+}

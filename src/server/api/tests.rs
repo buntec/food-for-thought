@@ -431,7 +431,9 @@ async fn discovery_subscription_and_management() {
         "Mine"
     );
     assert_eq!(
-        db.recent_entries(1).await.unwrap()[0].feed_title.as_deref(),
+        db.recent_entries(1, Default::default()).await.unwrap()[0]
+            .feed_title
+            .as_deref(),
         Some("Mine")
     );
     request(&app, "DELETE", "folders/1", Value::Null, 204).await;
