@@ -1,4 +1,8 @@
 use super::*;
+use crate::feeds::{
+    MarkRead, StateChange,
+    state::{self, scope},
+};
 use axum::extract::{Query, RawQuery};
 use rusqlite::params_from_iter;
 
@@ -46,36 +50,6 @@ pub(super) struct EntryPage {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     next_score: Option<f64>,
-}
-
-// Only append static predicates. The partial indexes need literal NULL tests.
-fn scope(
-    sql: &mut String,
-    args: &mut Vec<i64>,
-    feed: Option<i64>,
-    folder: Option<i64>,
-    tag: Option<i64>,
-    starred: Option<bool>,
-) {
-    if let Some(id) = feed {
-        sql.push_str(" AND s.feed_id=?");
-        args.push(id)
-    }
-    if let Some(id) = folder {
-        sql.push_str(" AND s.feed_id IN (SELECT id FROM feeds WHERE folder_id=?)");
-        args.push(id)
-    }
-    if let Some(id) = tag {
-        sql.push_str(" AND s.entry_id IN (SELECT entry_id FROM entry_tags WHERE tag_id=?)");
-        args.push(id)
-    }
-    if let Some(flag) = starred {
-        sql.push_str(if flag {
-            " AND s.starred_at IS NOT NULL"
-        } else {
-            " AND s.starred_at IS NULL"
-        })
-    }
 }
 
 fn page_sql(q: &EntryQuery, snapshot: i64, limit: u16) -> (String, Vec<i64>) {
@@ -168,9 +142,7 @@ pub(super) async fn list(Extension(db): Db, Query(mut q): Query<EntryQuery>) -> 
     Ok(Json(
         db.read(move |db| {
             let tx = db.unchecked_transaction()?;
-            let latest = tx.query_row("SELECT coalesce(max(id),0) FROM entries", [], |r| {
-                r.get::<_, i64>(0)
-            })?;
+            let latest = state::snapshot(&tx)?;
             let snapshot = q.snapshot.unwrap_or(latest).min(latest);
             if let Some(query) = q.q.take() {
                 return search_page(&tx, q, query, snapshot, limit);
@@ -197,35 +169,17 @@ pub(super) async fn list(Extension(db): Db, Query(mut q): Query<EntryQuery>) -> 
     ))
 }
 
-#[derive(Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
-#[serde(deny_unknown_fields)]
-pub(super) struct StateChange {
-    ids: Vec<i64>,
-    read: Option<bool>,
-    starred: Option<bool>,
-}
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct Updated {
     updated: usize,
 }
 
-pub(super) async fn update(
-    Extension(db): Db,
-    Json(mut change): Json<StateChange>,
-) -> Reply<Updated> {
-    if change.ids.is_empty()
-        || change.ids.len() > 1000
-        || (change.read.is_none() && change.starred.is_none())
-    {
+pub(super) async fn update(Extension(db): Db, Json(change): Json<StateChange>) -> Reply<Updated> {
+    if !change.valid() {
         return Err(Code::InvalidRequest);
     }
-    change.ids.sort_unstable();
-    change.ids.dedup();
-    let updated = db
-        .set_entries_state(change.ids, change.read, change.starred)
-        .await?;
+    let updated = db.change_entry_state(change).await?;
     Ok(Json(Updated { updated }))
 }
 
@@ -257,29 +211,6 @@ pub(super) async fn lookup(Extension(db): Db, Json(input): Json<EntryLookup>) ->
     ))
 }
 
-#[derive(Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
-#[serde(deny_unknown_fields)]
-pub(super) struct MarkRead {
-    #[serde(default, deserialize_with = "scope_filter")]
-    tag_id: Option<i64>,
-    snapshot: i64,
-    #[serde(default, deserialize_with = "scope_filter")]
-    feed_id: Option<i64>,
-    #[serde(default, deserialize_with = "scope_filter")]
-    folder_id: Option<i64>,
-    #[serde(default, deserialize_with = "scope_filter")]
-    starred: Option<bool>,
-}
-
-// Only omission clears a filter. Treating an explicit null as absent could
-// silently extend a scoped write to every subscription.
-fn scope_filter<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
-    input: D,
-) -> Result<Option<T>, D::Error> {
-    T::deserialize(input).map(Some)
-}
-
 pub(super) async fn mark_read(
     Extension(db): Db,
     RawQuery(query): RawQuery,
@@ -288,21 +219,7 @@ pub(super) async fn mark_read(
     if input.snapshot < 0 || query.is_some_and(|q| !q.is_empty()) {
         return Err(Code::InvalidRequest);
     }
-    let mut sql = String::from(
-        "UPDATE entry_state AS s SET read_at=unixepoch() WHERE s.read_at IS NULL AND s.entry_id<=?",
-    );
-    let mut args = vec![input.snapshot];
-    scope(
-        &mut sql,
-        &mut args,
-        input.feed_id,
-        input.folder_id,
-        input.tag_id,
-        input.starred,
-    );
-    let updated = db
-        .write(move |db| db.execute(&sql, params_from_iter(args)))
-        .await?;
+    let updated = db.mark_read(input).await?;
     Ok(Json(Updated { updated }))
 }
 

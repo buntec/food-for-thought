@@ -179,7 +179,7 @@ Adapters should pass only explicit publisher IDs in `Entry.source_id`. Watch for
 
 ## State and retention
 
-`entry_state` has one row per live entry. NULL read_at or starred_at means false. Use `set_entry_state` with None for a flag to leave alone. Fetches create state once and never rewrite it.
+`entry_state` has one row per live entry. NULL read_at or starred_at means false. Change flags with `change_entry_state` and `mark_read` in `src/feeds/state.rs`, which the API and CLI share. None leaves a flag alone. Fetches create state once and never rewrite it.
 
 Retention starts off on new and upgraded libraries. A feed can inherit the
 default, keep everything, keep entries for N days since first fetch, or keep

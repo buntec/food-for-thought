@@ -174,6 +174,9 @@ any feed_id, folder_id, tag_id and starred constraints in the JSON body. Query p
 and explicit null filters are rejected. Omitting those filters marks the
 whole library through that snapshot. The result counts newly read entries.
 
+`fft read`, `unread`, `star` and `unstar` [do the same](cli.md#read-and-star-articles)
+from the command line, through the same core functions in `src/feeds/state.rs`.
+
 ## Tags
 
 GET /tags returns Tag objects in name order. Each has id, name and count
