@@ -15,6 +15,9 @@ fn pages() -> BTreeMap<PathBuf, String> {
         "SECURITY.md",
         "CHANGELOG.md",
         "examples/README.md",
+        "skills/fft/SKILL.md",
+        "skills/fft/references/maintenance.md",
+        "skills/fft/references/source.md",
     ]
     .map(PathBuf::from)
     .into();

@@ -4,6 +4,7 @@ See the [release and upgrade policy](docs/releases.md).
 
 ## Unreleased
 
+- A [portable agent skill](skills/fft/SKILL.md) helps shell-capable agents follow websites, summarize unread articles and write Luau plugins.
 - `fft list` shows gone feeds and pending retry deadlines in UTC. Its JSON output adds
   `site_url`, `last_success_at`, `retry_after_until`, `gone_at` and `problem`.
 - The reader API reads and replaces the global and per-feed transform lists and lists installed plugins,

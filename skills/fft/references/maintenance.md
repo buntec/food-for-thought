@@ -1,16 +1,16 @@
 # Diagnose a failed subscription
 
-Use the actual feed ID in place of 12. Inspect `fft --json list` for the URL, source and last error. Inspect `fft --json source 12` locally for selectors or plugin options. Redact secrets before presenting findings.
+Use the actual feed ID in place of 12. Start with the [filtered subscription list](../SKILL.md#check-subscriptions-safely). For the affected ID only, inspect `last_error` and `problem` locally, redacting URLs and secrets before output. To inspect the source without exposing its settings, use `fft --json source 12 | jq '{id, source}'`. Only show individually selected, redacted config fields when needed for diagnosis.
 
 - For a native feed, check the publisher's URL and HTTP error. If the address changed, an authorized `fft --json url 12 "$new_url"` keeps the feed ID and history. Resolve discovery choices with the user as for add.
 - For CSS, compare the current HTML with the saved selectors. Try `fft --json source 12 --item article --link 'h2 a' --content '.summary' --preview`. Include every selector to retain. After approval, omit the preview flag to apply the full replacement.
 - For plugins, inspect `fft --json plugin list` for missing files, hooks, assignments and `problems` even on success. Check exact hosts and option types. Reproduce with [plugin test](source.md). A change with `fft --json source 12 --config '{"topic":"news"}'` replaces **all** plugin options, so preserve required and existing values. Only apply authorized corrections.
 
-After a fix, if a live retry is wanted, use `fft --json refresh 12`. Omitting the ID refreshes everything. Check `added`, `error`, skips and `retry_at` even on partial failure. Respect Retry-After. Recheck list and entries, including transform errors that can leave articles unmodified. A test alone won't clear a stored refresh error. Avoid deleting and recreating a subscription, which loses articles and state.
+After a fix, if a live retry is wanted, use `fft --json refresh 12`. Omitting the ID refreshes everything. Check `added`, `error`, skips and `retry_at` even on partial failure. Respect Retry-After. Recheck the filtered list and entries, including transform errors that can leave articles unmodified. A test alone won't clear a stored refresh error. Avoid deleting and recreating a subscription, which loses articles and state.
 
 ## Test a tagging transform
 
-Inspect both scopes privately with `fft --json transforms --all` and `fft --json transforms 12`. Global transforms run first. With permission to create a new file, scaffold `fft --json plugin new ferry_tag --transform`. Set `plugin` to the returned `file` path. Replace only this fresh scaffold.
+List names in order with `fft --json transforms --all | jq 'map(.name)'` and `fft --json transforms 12 | jq 'map(.name)'`. Without jq, pipe each into `python3 -c 'import json, sys; print([t["name"] for t in json.load(sys.stdin)])'`. Global transforms run first. With permission to create a new file, scaffold `fft --json plugin new ferry_tag --transform`. Set `plugin` to the returned `file` path. Replace only this fresh scaffold.
 
 ```luau
 return {
@@ -36,13 +36,13 @@ Check exit 0, `truncated` (if true, only a subset is shown), matching and nonmat
 
 ## Assign only when requested
 
-`--set` replaces an entire ordered list. Re-read the selected scope immediately before writing. Stop on errors or concurrent changes. Preserve every existing name, config and position, appending the new assignment once. Leave the other scope untouched and check for duplicates across scopes. If settings contain secrets, avoid passing them through shell arguments and arrange a private edit with the user.
+`--set` replaces an entire ordered list. Re-read the selected scope immediately before writing. Keep the full JSON in local process memory for comparison and editing, outside the transcript. Stop on errors or concurrent changes. Preserve every existing name, config and position, appending the new assignment once. Leave the other scope untouched and check for duplicates across scopes. If settings contain secrets, avoid passing them through shell arguments and arrange a private edit with the user.
 
 For example, **only** if the feed currently has exactly `[{"name":"label","config":{"topic":"news"}}]` and the user approves this change, run
 
 ```sh
 fft --json transforms 12 --set '[{"name":"label","config":{"topic":"news"}},{"name":"ferry_tag"}]'
-fft --json transforms 12
+fft --json transforms 12 | jq 'map(.name)'
 ```
 
 Compare the complete result with the intended array (fft returns omitted options as `"config": {}`) and verify the global list is unchanged. Assignments affect new or changed articles on ingestion. They do not backfill stored articles.

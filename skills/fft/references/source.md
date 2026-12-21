@@ -2,7 +2,7 @@
 
 Suppose each notice has a single link like `<li><a href="/winter">Port | Winter ferry</a></li>` inside `#notices`. Selectors cannot split the publisher from the title. Adapt this example to verified markup and a user-approved site.
 
-Check `fft help plugin test` and `fft --json plugin list` for existing files and assignments. With permission to create files, run `fft --json plugin new notices`. It writes a scaffold and editor support in the config directory. Set `plugin` to its returned `file` path, for example `plugin="/path/to/config/plugins/notices.lua"`. Choose a fresh name if already taken. Edits to assigned plugins affect the next refresh.
+Check `fft plugin test --help` and `fft --json plugin list` for existing files and assignments. With permission to create files, run `fft --json plugin new notices`. It writes a scaffold and editor support in the config directory. Set `plugin` to its returned `file` path, for example `plugin="/path/to/config/plugins/notices.lua"`. Choose a fresh name if already taken. Edits to assigned plugins affect the next refresh.
 
 Replace only the new scaffold. Match the filename stem and allow only the exact required hostname, without scheme, port, path or wildcard. Review redirects before adding any further host. Fetch just the requested page.
 
