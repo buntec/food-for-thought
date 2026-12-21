@@ -3,17 +3,45 @@
 use crate::fragment::fragment;
 use ego_tree::iter::Edge;
 use scraper::{ElementRef, Node};
+use std::collections::HashMap;
 
 /// Readable plain text of a fragment from [`super::Article::content_html`].
 /// Blocks are separated by blank lines, headings start with `#`, list items
 /// with `-` or their number, quotes with `>` and table cells are separated by
 /// `|`. Links and images are numbered, as in `here[1]`, and listed at the end.
 /// The text has no control characters other than line breaks and tabs in
-/// preformatted text, and no trailing line break.
+/// preformatted text, and no trailing line break. Quotes and lists repeat
+/// their markers on every line, so the text can be longer than the fragment:
+/// past 16 MiB it ends with a note that the rest is missing.
 pub fn text(html: &str) -> String {
+    text_within(html, 16 * 1024 * 1024)
+}
+
+const TRUNCATED: &str = "[The rest of the article is too long to show]";
+
+fn text_within(html: &str, limit: usize) -> String {
     let doc = fragment(html);
-    let mut w = Writer::default();
+    let mut w = Writer {
+        out: Out {
+            text: String::new(),
+            limit,
+            full: false,
+        },
+        breaks: 0,
+        shared: None,
+        space: false,
+        prefix: Vec::new(),
+        marker: None,
+        pre: 0,
+        lists: Vec::new(),
+        cells: Vec::new(),
+        anchors: Vec::new(),
+        links: HashMap::new(),
+    };
     for edge in doc.tree.root().traverse() {
+        if w.out.full {
+            break;
+        }
         let (node, open) = match edge {
             Edge::Open(n) => (n, true),
             Edge::Close(n) => (n, false),
@@ -109,7 +137,7 @@ pub fn text(html: &str) -> String {
                     _ => "- ".into(),
                 };
                 w.prefix.push(" ".repeat(marker.chars().count()));
-                w.marker = Some(marker);
+                w.marker = Some((w.prefix.len() - 1, marker));
             }
             ("li", false) => {
                 w.prefix.pop();
@@ -134,7 +162,7 @@ pub fn text(html: &str) -> String {
                     }
                 }
             }
-            ("br", true) if !w.out.is_empty() => w.breaks = (w.breaks + 1).min(2),
+            ("br", true) if !w.out.text.is_empty() => w.breaks = (w.breaks + 1).min(2),
             ("hr", true) => {
                 w.block();
                 w.write("---");
@@ -156,13 +184,17 @@ pub fn text(html: &str) -> String {
             }
             ("a", true) => {
                 let href = element.attr("href").map(str::to_owned);
-                w.anchors.push(href.map(|href| (href, w.out.len())));
+                w.anchors.push(href.map(|href| (href, w.out.text.len())));
             }
             ("a", false) => {
                 if let Some(Some((href, start))) = w.anchors.pop() {
-                    let label = w.out[start.min(w.out.len())..].trim();
+                    let label = w.out.since(start).trim();
                     let plain = href.strip_prefix("mailto:").unwrap_or(&href);
-                    if !label.is_empty() && label != href && label != plain {
+                    if label.is_empty() {
+                        // Its image or text was removed, the link stays.
+                        let plain = plain.chars().filter(|c| !c.is_control());
+                        w.write(&plain.collect::<String>());
+                    } else if label != href && label != plain {
                         let n = w.link(&href);
                         w.append(&format!("[{n}]"));
                     }
@@ -180,9 +212,42 @@ struct List {
     step: i64,
 }
 
-#[derive(Default)]
+/// The text so far, which stops growing at its limit.
+struct Out {
+    text: String,
+    limit: usize,
+    full: bool,
+}
+
+impl Out {
+    fn push(&mut self, s: &str) {
+        if self.full || self.text.len() + s.len() > self.limit {
+            self.full = true;
+        } else {
+            self.text.push_str(s);
+        }
+    }
+
+    /// End the line without the white space at its end.
+    fn end_line(&mut self) {
+        let start = self.text.rfind('\n').map_or(0, |i| i + 1);
+        self.text
+            .truncate(start + self.text[start..].trim_end().len());
+        self.push("\n");
+    }
+
+    /// The text since an earlier length. Ending a line can have cut below it.
+    fn since(&self, mut start: usize) -> &str {
+        start = start.min(self.text.len());
+        while !self.text.is_char_boundary(start) {
+            start -= 1;
+        }
+        &self.text[start..]
+    }
+}
+
 struct Writer {
-    out: String,
+    out: Out,
     /// Line breaks to put before the next text: 1 ends a line, 2 a block.
     breaks: usize,
     /// How many prefixes the blank lines among those breaks keep: those of
@@ -192,15 +257,17 @@ struct Writer {
     space: bool,
     /// What starts each line of the open quotes and list items.
     prefix: Vec<String>,
-    /// The marker of a list item that has no text yet.
-    marker: Option<String>,
+    /// The marker of a list item that has no text yet, and the prefix it
+    /// stands in for on its first line.
+    marker: Option<(usize, String)>,
     pre: usize,
     lists: Vec<List>,
     /// Cells so far in each open table row.
     cells: Vec<usize>,
     /// The open links, with where their text starts.
     anchors: Vec<Option<(String, usize)>>,
-    links: Vec<String>,
+    /// The number of each address.
+    links: HashMap<String, usize>,
 }
 
 impl Writer {
@@ -231,51 +298,52 @@ impl Writer {
 
     /// Put text on the current line, after the pending breaks or space.
     fn write(&mut self, text: &str) {
-        if self.out.is_empty() {
+        if self.out.text.is_empty() {
             self.breaks = 0;
             self.start_line();
         } else if self.breaks > 0 {
             // Blank lines inside quotes keep their markers.
             let shared = self.shared.unwrap_or(0).min(self.prefix.len());
             for _ in 1..self.breaks {
-                self.out.push('\n');
-                self.out
-                    .extend(self.prefix[..shared].iter().map(String::as_str));
+                self.out.end_line();
+                for prefix in &self.prefix[..shared] {
+                    self.out.push(prefix);
+                }
             }
-            self.out.push('\n');
+            self.out.end_line();
             self.start_line();
         } else if self.space {
-            self.out.push(' ');
+            self.out.push(" ");
         }
         self.breaks = 0;
         self.shared = None;
         self.space = false;
-        self.out.push_str(text);
+        self.out.push(text);
     }
 
     /// Put text right after what came before, as a note marker or a closing quote.
     fn append(&mut self, text: &str) {
-        if self.out.is_empty() {
+        if self.out.text.is_empty() {
             return self.write(text);
         }
-        self.out.push_str(text);
+        self.out.push(text);
     }
 
     fn start_line(&mut self) {
-        let last = self.prefix.len().saturating_sub(1);
-        match self.marker.take() {
-            Some(marker) => {
-                for prefix in &self.prefix[..last] {
-                    self.out.push_str(prefix);
-                }
-                self.out.push_str(&marker);
+        let marker = self.marker.take();
+        for (i, prefix) in self.prefix.iter().enumerate() {
+            match &marker {
+                Some((at, marker)) if *at == i => self.out.push(marker),
+                _ => self.out.push(prefix),
             }
-            None => self.out.extend(self.prefix.iter().map(String::as_str)),
         }
     }
 
     fn words(&mut self, text: &str) {
         for (i, word) in text.split(separator).enumerate() {
+            if self.out.full {
+                return;
+            }
             if i > 0 {
                 self.space = true;
             }
@@ -287,10 +355,15 @@ impl Writer {
 
     fn preformatted(&mut self, text: &str) {
         for (i, line) in text.split('\n').enumerate() {
+            if self.out.full {
+                return;
+            }
             if i > 0 {
                 self.write("");
-                self.out.push('\n');
-                self.out.extend(self.prefix.iter().map(String::as_str));
+                self.out.end_line();
+                for prefix in &self.prefix {
+                    self.out.push(prefix);
+                }
             }
             let line: String = line
                 .chars()
@@ -305,32 +378,31 @@ impl Writer {
     /// The number of a link in the list at the end.
     fn link(&mut self, url: &str) -> usize {
         let url: String = url.chars().filter(|c| !c.is_control()).collect();
-        match self.links.iter().position(|u| *u == url) {
-            Some(i) => i + 1,
-            None => {
-                self.links.push(url);
-                self.links.len()
-            }
-        }
+        let next = self.links.len() + 1;
+        *self.links.entry(url).or_insert(next)
     }
 
     fn finish(self) -> String {
-        let mut text = self
-            .out
-            .lines()
-            .map(str::trim_end)
-            .collect::<Vec<_>>()
-            .join("\n");
-        if !self.links.is_empty() {
-            if !text.is_empty() {
-                text.push_str("\n\n");
-            }
-            for (i, url) in self.links.iter().enumerate() {
-                text.push_str(&format!("[{}] {url}\n", i + 1));
-            }
+        let mut out = self.out;
+        let trimmed = out.text.trim_end().len();
+        out.text.truncate(trimmed);
+        let mut links: Vec<_> = self.links.into_iter().collect();
+        links.sort_unstable_by_key(|(_, n)| *n);
+        if !links.is_empty() && !out.text.is_empty() {
+            out.push("\n\n");
         }
-        text.truncate(text.trim_end().len());
-        text
+        for (url, n) in links {
+            out.push(&format!("[{n}] {url}\n"));
+        }
+        let trimmed = out.text.trim_end().len();
+        out.text.truncate(trimmed);
+        if out.full {
+            if !out.text.is_empty() {
+                out.text.push_str("\n\n");
+            }
+            out.text.push_str(TRUNCATED);
+        }
+        out.text
     }
 }
 
@@ -389,6 +461,44 @@ mod tests {
             text(html),
             "Day | Snow\nMon | 5 cm\n\n2. b\n1. a\n\nTerm\n  Meaning"
         );
+    }
+
+    #[test]
+    fn quotes_in_list_items_and_links_without_labels() {
+        let html = "<ol><li><blockquote>One<br>more</blockquote></li><li>Two</li></ol>\
+            <p>See <a href=\"https://a.test/map\"> </a> for details.</p>";
+        assert_eq!(
+            text(html),
+            "1. > One\n   > more\n\n2. Two\n\nSee https://a.test/map for details."
+        );
+    }
+
+    #[test]
+    fn nested_preformatted_text_stays_within_the_limit() {
+        let html = format!(
+            "{}<pre>a{}b</pre>",
+            "<blockquote>".repeat(50),
+            "\n".repeat(1000)
+        );
+        let out = super::text_within(&html, 1000);
+        assert!(
+            out.len() <= 1000 + 2 + super::TRUNCATED.len(),
+            "{}",
+            out.len()
+        );
+        assert!(out.starts_with(&format!("{}a\n", "> ".repeat(50))), "{out}");
+        assert!(out.ends_with(super::TRUNCATED), "{out}");
+        let notes = (0..100)
+            .map(|i| format!("<a href=\"https://a.test/{i}\">link</a> "))
+            .collect::<String>();
+        let out = super::text_within(&notes, 1000);
+        assert!(
+            out.len() <= 1000 + 2 + super::TRUNCATED.len(),
+            "{}",
+            out.len()
+        );
+        assert!(out.ends_with(super::TRUNCATED), "{out}");
+        assert!(!super::text(&html).ends_with(super::TRUNCATED));
     }
 
     #[test]
