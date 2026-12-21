@@ -5,7 +5,6 @@ use std::{
 };
 
 use sha2::{Digest, Sha256};
-use tempfile::NamedTempFile;
 
 use super::CliError;
 
@@ -36,9 +35,10 @@ pub fn run(action: Action) -> Result<(), CliError> {
     let home = dirs::home_dir()
         .filter(|p| p.is_absolute())
         .ok_or_else(|| CliError::Message("skill: set HOME to an absolute directory".into()))?;
-    let path = home.join(".agents/skills/fft/SKILL.md");
+    let dir = home.join(".agents/skills/fft");
+    let path = dir.join("SKILL.md");
     let status = manage(&path, matches!(action, Action::Install))
-        .map_err(|e| CliError::Message(format!("skill: {}: {e}", path.display())))?;
+        .map_err(|e| CliError::Message(format!("skill: {}: {e}", dir.display())))?;
     writeln!(out, "{status}: {}", path.display())?;
     Ok(())
 }
@@ -57,37 +57,52 @@ fn stub() -> String {
     let (metadata, _) = GUIDE.split_once("\n---\n").expect("skill front matter");
     managed(&format!(
         "{metadata}\n---\n\n\
+         <!-- Managed by `fft skill install`. Remove with `fft skill remove`. Editing this file prevents both updates and removal by fft. -->\n\n\
          Run `fft skill show` and follow the guide it prints, including the references appended below it.\n\
          If the command is unavailable, ask the user to install or upgrade fft and put it on the agent's PATH, then retry.\n"
     ))
 }
 
-fn conflict() -> io::Error {
-    io::Error::other(
-        "manual installation, link or edited skill. Move it aside before installing, or remove it manually",
-    )
-}
-
 fn manage(path: &Path, install: bool) -> io::Result<&'static str> {
     let dir = path.parent().unwrap();
+    let conflict = |reason: &str| {
+        let advice = if install {
+            "Move it aside, then run fft skill install again."
+        } else {
+            "Delete it by hand if you no longer need it."
+        };
+        io::Error::other(format!("{reason}. {advice}"))
+    };
     if let Ok(meta) = dir.symlink_metadata()
         && !meta.is_dir()
     {
-        return Err(conflict());
+        return Err(conflict(
+            "The skill directory is a symbolic link or not a directory",
+        ));
     }
     let current = stub();
     let exists = match path.symlink_metadata() {
         Ok(meta) => {
-            if !meta.is_file() || meta.len() > 8192 {
-                return Err(conflict());
+            if !meta.is_file() {
+                return Err(conflict(
+                    "SKILL.md is a symbolic link or not a regular file",
+                ));
+            }
+            let manual = || {
+                conflict(
+                    "SKILL.md has no recognizable fft shortcut marker (possible manual installation)",
+                )
+            };
+            if meta.len() > 8192 {
+                return Err(manual());
             }
             let contents = fs::read(path)?;
-            let text = std::str::from_utf8(&contents).map_err(|_| conflict())?;
+            let text = std::str::from_utf8(&contents).map_err(|_| manual())?;
             let (body, _) = text
                 .rsplit_once("\n<!-- fft skill install sha256:")
-                .ok_or_else(conflict)?;
+                .ok_or_else(manual)?;
             if managed(body) != text {
-                return Err(conflict());
+                return Err(conflict("SKILL.md was edited after fft skill install"));
             }
             if install && text == current {
                 return Ok("Already installed");
@@ -103,11 +118,20 @@ fn manage(path: &Path, install: bool) -> io::Result<&'static str> {
             return Ok("Already absent");
         }
         fs::remove_file(path)?;
+        // Only remove an empty directory. Other skill files belong to the user.
+        let _ = fs::remove_dir(dir);
         return Ok("Removed");
     }
 
     fs::create_dir_all(dir)?;
-    let mut file = NamedTempFile::new_in(dir)?;
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Like other regular files, respect the user's umask.
+        builder.permissions(fs::Permissions::from_mode(0o644));
+    }
+    let mut file = builder.tempfile_in(dir)?;
     file.write_all(current.as_bytes())?;
     if exists {
         file.persist(path)?;

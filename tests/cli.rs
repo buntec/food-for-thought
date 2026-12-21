@@ -4566,6 +4566,32 @@ fn skill_show_includes_every_reference_outside_the_checkout() {
     assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
 }
 
+fn assert_skill_conflict(home: &Path, reason: &str) {
+    for (action, advice) in [
+        ("install", "Move it aside, then run fft skill install again"),
+        ("remove", "Delete it by hand"),
+    ] {
+        let result = skill(home, action).arg("--json").output().unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        assert!(result.stdout.is_empty());
+        let error: serde_json::Value = serde_json::from_slice(&result.stderr).unwrap();
+        let message = error["error"].as_str().unwrap();
+        assert!(
+            message.contains(reason) && message.contains(advice),
+            "{message}"
+        );
+        assert!(message.contains(".agents/skills/fft"));
+    }
+}
+
+#[test]
+fn skill_remove_cleans_up_an_empty_directory() {
+    let home = tempdir().unwrap();
+    success(&mut skill(home.path(), "install"));
+    success(&mut skill(home.path(), "remove"));
+    assert!(!home.path().join(".agents/skills/fft").exists());
+}
+
 #[test]
 fn skill_install_and_remove_preserve_neighbors_and_refuse_edits() {
     let home = tempdir().unwrap();
@@ -4581,6 +4607,7 @@ fn skill_install_and_remove_preserve_neighbors_and_refuse_edits() {
     assert!(stub.starts_with("---\nname: fft\ndescription: "));
     assert!(stub.contains("\n---\n"));
     assert!(stub.contains("fft skill show") && stub.contains("PATH"));
+    assert!(stub.contains("Managed by `fft skill install`") && stub.contains("fft skill remove"));
     assert!(stub.len() < 1024);
     run("install");
     assert_eq!(fs::read_to_string(&file).unwrap(), stub);
@@ -4588,21 +4615,20 @@ fn skill_install_and_remove_preserve_neighbors_and_refuse_edits() {
     run("remove");
     assert!(!file.exists());
 
+    assert!(dir.is_dir());
     for content in [
-        include_str!("../skills/fft/SKILL.md"),
-        &stub.replace("Run ", "Never run "),
+        include_bytes!("../skills/fft/SKILL.md").as_slice(),
+        &[0xff],
+        &[b'x'; 8193],
     ] {
         fs::write(&file, content).unwrap();
-        for action in ["install", "remove"] {
-            let result = skill(home.path(), action).arg("--json").output().unwrap();
-            assert_eq!(result.status.code(), Some(1));
-            assert!(result.stdout.is_empty());
-            let error: serde_json::Value = serde_json::from_slice(&result.stderr).unwrap();
-            let message = error["error"].as_str().unwrap();
-            assert!(message.contains("SKILL.md") && message.contains("Move"));
-            assert_eq!(fs::read_to_string(&file).unwrap(), content);
-        }
+        assert_skill_conflict(home.path(), "manual installation");
+        assert_eq!(fs::read(&file).unwrap(), content);
     }
+    let edited = stub.replace("Run ", "Never run ");
+    fs::write(&file, &edited).unwrap();
+    assert_skill_conflict(home.path(), "SKILL.md was edited");
+    assert_eq!(fs::read_to_string(&file).unwrap(), edited);
     assert_eq!(fs::read_to_string(notes).unwrap(), "keep");
     assert!(!home.path().join("data").exists());
 }
@@ -4617,19 +4643,14 @@ fn skill_does_not_follow_links_to_managed_files() {
     let other = home.path().join("other");
     fs::rename(&dir, &other).unwrap();
     symlink(&other, &dir).unwrap();
-    for path in [&dir, &dir.join("SKILL.md")] {
-        for action in ["install", "remove"] {
-            assert_eq!(
-                skill(home.path(), action).output().unwrap().status.code(),
-                Some(1)
-            );
-            assert!(path.is_symlink());
-            assert!(other.join("SKILL.md").exists());
-        }
-        fs::remove_file(path).unwrap();
-        if path == &dir {
-            fs::create_dir(&dir).unwrap();
-            symlink(other.join("SKILL.md"), dir.join("SKILL.md")).unwrap();
-        }
-    }
+    assert_skill_conflict(home.path(), "skill directory is a symbolic link");
+    assert!(dir.is_symlink());
+
+    fs::remove_file(&dir).unwrap();
+    fs::create_dir(&dir).unwrap();
+    let file = dir.join("SKILL.md");
+    symlink(other.join("SKILL.md"), &file).unwrap();
+    assert_skill_conflict(home.path(), "SKILL.md is a symbolic link");
+    assert!(file.is_symlink());
+    assert!(other.join("SKILL.md").exists());
 }

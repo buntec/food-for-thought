@@ -61,9 +61,24 @@ fft remove 1
 
 ## Agent skill
 
-Put fft on the shell-capable agent's PATH and run `fft skill install` once as
-that user. Reload the agent's skills and try “Summarize five unread articles
-with links and leave them unread.”
+Choose either the managed shortcut or a standalone copy for each agent.
+Both need fft on the agent's PATH.
+
+### Managed shortcut
+
+For [Codex](https://developers.openai.com/codex/skills/) and other agents
+that read `~/.agents/skills`, run `fft skill install` once as the agent's user.
+[Claude Code](https://code.claude.com/docs/en/skills) reads `~/.claude/skills`.
+To use the same shortcut there, run these commands after installation if
+`~/.claude/skills/fft` doesn't already exist.
+
+```sh
+mkdir -p ~/.claude/skills
+ln -s ../../.agents/skills/fft ~/.claude/skills/fft
+```
+
+Reload the agent's skills and try “Summarize five unread articles with links
+and leave them unread.”
 
 The shortcut at `~/.agents/skills/fft/SKILL.md` tells the agent to run
 `fft skill show`. This prints the complete guide and both plugin references
@@ -71,20 +86,24 @@ offline, even without a checkout. Upgrading the executable updates the guidance
 automatically. If the agent can't run that command, check `fft --version` in
 its shell, install or upgrade fft and check its PATH.
 
-Repeat `fft skill install` to refresh the shortcut itself. Run `fft skill remove`
-to remove just the shortcut. Both are safe to repeat and leave other files alone.
-Move a manual installation or edited shortcut aside before installing.
-These commands need no configuration, database or running server.
+Repeat `fft skill install` to refresh the shortcut itself. If you created the
+Claude Code link above, remove it with `unlink ~/.claude/skills/fft` before
+running `fft skill remove`. The latter removes the unedited shortcut and
+its directory if empty. Both fft operations are safe to repeat and preserve
+other files. Move a manual installation or edited shortcut aside before
+installing. Skill commands need no configuration, database or running server.
 
 ### Standalone copy
 
-For a project or an agent with a different skills directory, run
-`npx skills add buntec/food-for-thought --skill fft` and select the agent and
-scope. Choose a destination separate from the managed shortcut. You can also
-copy [skills/fft](../skills/fft/SKILL.md) with its entire `references/` directory
-from a source archive matching your executable. The agent still needs fft on
-PATH. Update this copy separately when upgrading fft and remove it with the
-installer you used or by hand.
+Run `npx skills add buntec/food-for-thought --skill fft` and select the agent
+and scope. Global installation uses `~/.agents/skills/fft`, the same location
+as the shortcut. Remove the shortcut first with `fft skill remove` or choose
+project scope to keep the copy under the project directory.
+
+You can also copy [skills/fft](../skills/fft/SKILL.md) with its entire
+`references/` directory from a source archive matching your executable.
+Update a standalone copy separately when upgrading fft and remove it with
+the installer you used or by hand.
 
 ## Add a feed
 
