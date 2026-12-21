@@ -634,7 +634,11 @@ mod serve {
             call(Method::GET, "transforms", "").await.1[0]["config"]["topic"],
             "all"
         );
-        for (method, body) in [(Method::GET, ""), (Method::PUT, "[]")] {
+        for (method, body) in [
+            (Method::GET, ""),
+            (Method::PUT, "[]"),
+            (Method::PUT, r#"[{"name":"missing"}]"#),
+        ] {
             let (status, error) = call(method, "feeds/9/transforms", body).await;
             assert_eq!((status, &error["code"]), (404, &json!("not_found")));
         }

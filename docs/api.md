@@ -214,9 +214,9 @@ A PUT replaces the whole list. Send `[]` to clear it. Each Transform has the plu
 `config`, which defaults to `{}`. The body goes through the same checks as `fft transforms --set`: it must be a JSON
 array of objects without repeated fields, and each plugin file must load, have a transform hook and declare the
 options given. `config.url` is supplied by fft. A rejected list returns `invalid_request` and leaves the stored
-list as it was. The message is the CLI's. It starts with `transform N` for the Nth assignment if one is at
-fault, and has spaces for control characters. A missing feed returns 404. Changing the list leaves subscriptions and existing
-articles alone. Options can hold secrets, such as tokens.
+list as it was. The message is the CLI's. It names `transform N` if the Nth assignment is at fault, and has
+spaces for control characters. A missing feed returns 404 before the plugins are checked. Changing the list
+leaves subscriptions and existing articles alone. Options can hold secrets, such as tokens.
 
 To read a plugin's declaration, fft runs the top level of its file in the [plugin sandbox](architecture.md#plugins),
 as the CLI does. These routes never call a `fetch` or `transform` hook. GET /plugins loads every `.lua` file in

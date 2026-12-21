@@ -60,14 +60,21 @@ impl Transform {
     }
 
     /// Check each assignment against the manifest of its current file.
-    /// Evaluates each file in the sandbox for its declaration, without calling a hook.
+    /// Evaluates each file once in the sandbox for its declaration, without
+    /// calling a hook, so that a long list costs no more than its plugins.
     pub async fn check_list(plugins: &Plugins, steps: &[Self]) -> Result<(), TransformError> {
+        let mut manifests = std::collections::HashMap::new();
         for (index, step) in steps.iter().enumerate() {
             let at = |problem: String| invalid(format!("transform {}: {problem}", index + 1));
-            let manifest = plugins
-                .load(&step.name)
-                .await
-                .map_err(|e| at(e.to_string()))?;
+            let manifest = match manifests.entry(step.name.as_str()) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
+                    plugins
+                        .load(&step.name)
+                        .await
+                        .map_err(|e| at(e.to_string()))?,
+                ),
+            };
             if !manifest.transform {
                 return Err(at(format!("{} has no transform hook", step.name)));
             }
@@ -278,6 +285,8 @@ impl Storage {
         list: &str,
     ) -> Result<usize, TransformError> {
         let steps = Transform::parse_list(list)?;
+        // A stale client learns that the feed is gone before plugin errors.
+        self.read(move |db| check_feed(db, feed)).await?;
         if !steps.is_empty() {
             let plugins = plugins.ok_or(StorageError::MissingRuntime)?;
             Transform::check_list(plugins, &steps).await?;
