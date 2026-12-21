@@ -211,20 +211,23 @@ through the same code. [Entry transforms](ingestion.md#entry-transforms-task-210
 global transforms first, then the feed's own, on new and changed articles only.
 
 A PUT replaces the whole list. Send `[]` to clear it. Each Transform has the plugin's `name` and its options in
-`config`, which defaults to `{}`. fft loads each plugin file and checks that it has a transform hook and that
-the options match what it declares. `config.url` is supplied by fft. Repeated fields are errors. A rejected
-list returns `invalid_request` with a message that names the assignment at fault, the same as the CLI's, and
-leaves the stored list as it was. A missing feed returns 404. Changing the list leaves subscriptions and existing
+`config`, which defaults to `{}`. The body goes through the same checks as `fft transforms --set`: it must be a JSON
+array of objects without repeated fields, and each plugin file must load, have a transform hook and declare the
+options given. `config.url` is supplied by fft. A rejected list returns `invalid_request` and leaves the stored
+list as it was. The message is the CLI's. It starts with `transform N` for the Nth assignment if one is at
+fault, and has spaces for control characters. A missing feed returns 404. Changing the list leaves subscriptions and existing
 articles alone. Options can hold secrets, such as tokens.
 
-GET /plugins loads every `.lua` file in the config directory's `plugins` folder. `hooks` has `fetch` for a
+To read a plugin's declaration, fft runs the top level of its file in the [plugin sandbox](architecture.md#plugins),
+as the CLI does. These routes never call a `fetch` or `transform` hook. GET /plugins loads every `.lua` file in
+the config directory's `plugins` folder. `hooks` has `fetch` for a
 source and `transform` for a transform, or both. `config` declares the options by name, with type `string`,
 `number` or `boolean`, ending in `?` if optional. `feeds` lists where it is assigned: a source subscription has
 the hook `fetch`, a transform the hook `transform`, and the global list has `global: true` and a null `id`.
 `problems` has broken files, assignments to missing files or hooks, options that no longer match and the
 last refresh errors of the feeds that use the plugin. A broken file has a null `api_version`. Show problems as
-text. The API can't create, edit or run plugin files. Use the [CLI](cli.md#develop-a-plugin) on the machine
-running fft for that.
+text. There are no routes to create, edit or test plugin files. Use the [CLI](cli.md#develop-a-plugin) on the
+machine running fft for that.
 
 Changes to either list send a `transforms` [live update](#live-updates), from the CLI too. Assignments and
 problems also change with `feeds` and `refresh` events. Plugin files can change at any time without an event.

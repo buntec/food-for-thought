@@ -601,13 +601,35 @@ mod serve {
             r#"[{"name":"../label"}]"#,
             r#"[["label",{}]]"#,
             r#"{"name":"label"}"#,
+            r#"[{"name":"label",}]"#,
+            r#"[{"name":"label","unexpected\nkey":1}]"#,
+            r#"[{"name":"label","config":{"topic":"a"}},{"name":"label","config":{"topic":"a","url":"x"}}]"#,
+            r#"[{"name":"label","config":{"topic":"a"}},{"name":"label","config":{"n":1}}]"#,
         ] {
             let (status, error) = call(Method::PUT, "transforms", bad).await;
             assert_eq!(status, 400, "{bad}: {error}");
             assert_eq!(error["code"], "invalid_request");
+            let message = error["message"].as_str().unwrap();
+            assert!(!message.contains(char::is_control), "{message}");
             let expected = cli(&["transforms", "--all", "--set", bad], 1).await;
             assert_eq!(error["message"], expected["error"], "{bad}");
         }
+        let second =
+            r#"[{"name":"label","config":{"topic":"a"}},{"name":"label","config":{"n":1}}]"#;
+        let error = call(Method::PUT, "transforms", second).await.1;
+        assert_eq!(
+            error["message"],
+            "transform 2: label: runtime error: missing required config.topic (string)"
+        );
+        let error = call(Method::PUT, "transforms", r#"[{"name":"label",}]"#)
+            .await
+            .1;
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("invalid transform list: ")
+        );
         assert_eq!(
             call(Method::GET, "transforms", "").await.1[0]["config"]["topic"],
             "all"

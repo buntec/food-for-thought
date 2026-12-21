@@ -21,51 +21,62 @@ pub struct Transform {
 /// Why a transform list was not stored. The CLI and the API show the message.
 #[derive(Debug, thiserror::Error)]
 pub enum TransformError {
-    /// The list, an assignment or its options are invalid. Names the one at fault.
+    /// The list, an assignment or its options are invalid. Names the position
+    /// of the assignment at fault, if one is. Control characters are spaces.
     #[error("{0}")]
     Invalid(String),
     #[error(transparent)]
     Storage(#[from] StorageError),
 }
 
+/// Messages quote field names and plugin errors, which can hold anything.
+fn invalid(message: String) -> TransformError {
+    TransformError::Invalid(
+        message
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect(),
+    )
+}
+
 impl Transform {
     /// Parse a JSON array of assignments, rejecting repeated fields.
     pub fn parse_list(text: &str) -> Result<Vec<Self>, TransformError> {
-        use TransformError::Invalid;
         // Serde also accepts positional arrays for structs. Require named
         // fields and keep each raw object intact for duplicate-key checks.
         let raw: Vec<&serde_json::value::RawValue> = serde_json::from_str(text)
-            .map_err(|e| Invalid(format!("invalid transform list: {e}")))?;
+            .map_err(|e| invalid(format!("invalid transform list: {e}")))?;
         raw.into_iter()
             .enumerate()
             .map(|(index, assignment)| {
                 let position = index + 1;
                 if !assignment.get().starts_with('{') {
-                    return Err(Invalid(format!("transform {position} must be an object")));
+                    return Err(invalid(format!("transform {position} must be an object")));
                 }
                 serde_json::from_str(assignment.get())
-                    .map_err(|e| Invalid(format!("invalid transform {position}: {e}")))
+                    .map_err(|e| invalid(format!("invalid transform {position}: {e}")))
             })
             .collect()
     }
 
     /// Check each assignment against the manifest of its current file.
+    /// Evaluates each file in the sandbox for its declaration, without calling a hook.
     pub async fn check_list(plugins: &Plugins, steps: &[Self]) -> Result<(), TransformError> {
-        use TransformError::Invalid;
-        for step in steps {
+        for (index, step) in steps.iter().enumerate() {
+            let at = |problem: String| invalid(format!("transform {}: {problem}", index + 1));
             let manifest = plugins
                 .load(&step.name)
                 .await
-                .map_err(|e| Invalid(e.to_string()))?;
+                .map_err(|e| at(e.to_string()))?;
             if !manifest.transform {
-                return Err(Invalid(format!("{} has no transform hook", step.name)));
+                return Err(at(format!("{} has no transform hook", step.name)));
             }
             if step.config.get("url").is_some() {
-                return Err(Invalid("config.url is supplied by fft".into()));
+                return Err(at("config.url is supplied by fft".into()));
             }
             manifest
                 .check_config(&step.config)
-                .map_err(|e| Invalid(format!("{}: {e}", step.name)))?;
+                .map_err(|e| at(format!("{}: {e}", step.name)))?;
         }
         Ok(())
     }
