@@ -2025,6 +2025,29 @@ mod subscriptions {
         args.extend(many.iter().map(String::as_str));
         run(root, &args, 2).await;
         assert_eq!(updated(&args[..1001]).await, 3);
+        // Clap checks each group of IDs on its own, fft checks them together,
+        // before it opens the library.
+        let (first, rest) = args.split_at(501);
+        for command in ["read", "unread", "star", "unstar"] {
+            for (rest, code) in [(&rest[..500], 0), (rest, 2)] {
+                let output = super::fft(root)
+                    .arg(command)
+                    .args(&first[1..])
+                    .arg("--json")
+                    .args(rest)
+                    .output()
+                    .unwrap();
+                assert_eq!(output.status.code(), Some(code), "{command}: {output:?}");
+                if code == 2 {
+                    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+                    assert!(error["error"].as_str().unwrap().contains("at most 1000"));
+                }
+            }
+        }
+        let empty = tempfile::tempdir().unwrap();
+        let output = super::fft(empty.path()).args(&args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(!empty.path().join("data").exists());
     }
 
     #[tokio::test]

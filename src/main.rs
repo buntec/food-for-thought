@@ -248,17 +248,22 @@ fn printable(text: &str) -> String {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::try_parse().unwrap_or_else(|error| {
-        if error.use_stderr() && std::env::args_os().any(|arg| arg == "--json") {
-            let _ = writeln!(
-                io::stderr().lock(),
-                "{}",
-                serde_json::json!({"error":error.to_string()})
-            );
-            std::process::exit(error.exit_code());
-        }
-        error.exit()
-    });
+    let cli = Cli::try_parse()
+        .and_then(|cli| match &cli.command {
+            Command::Feeds(command) => command.validate().map(|()| cli),
+            _ => Ok(cli),
+        })
+        .unwrap_or_else(|error| {
+            if error.use_stderr() && std::env::args_os().any(|arg| arg == "--json") {
+                let _ = writeln!(
+                    io::stderr().lock(),
+                    "{}",
+                    serde_json::json!({"error":error.to_string()})
+                );
+                std::process::exit(error.exit_code());
+            }
+            error.exit()
+        });
     let json = cli.json;
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,

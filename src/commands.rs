@@ -225,6 +225,27 @@ fn feed_error(id: Option<i64>, error: StorageError) -> CliError {
 }
 
 impl Command {
+    /// Checks that clap can't make: IDs given in several groups, for example
+    /// around a global option, count together. Runs before storage opens.
+    pub fn validate(&self) -> std::result::Result<(), clap::Error> {
+        if let Self::Read { ids, .. }
+        | Self::Unread { ids }
+        | Self::Star { ids }
+        | Self::Unstar { ids } = self
+            && ids.len() > StateChange::MAX_IDS
+        {
+            return Err(clap::Error::raw(
+                clap::error::ErrorKind::TooManyValues,
+                format!(
+                    "expected at most {} entry IDs, got {}\n",
+                    StateChange::MAX_IDS,
+                    ids.len()
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     pub async fn run(
         self,
         db: Storage,
