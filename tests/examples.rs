@@ -1,4 +1,4 @@
-//! Run the plugins in examples/ offline, and check what the docs say about them.
+//! Run the example and agent skill plugins offline, and check what the docs say about them.
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, fs, path::Path, process::Command};
 
@@ -117,6 +117,39 @@ fn releases_read_a_json_api() {
     assert_eq!(result["entries"][0]["title"], "Tidewatch 2.5 beta");
 }
 
+fn skill_plugin(root: &Path, reference: &str, name: &str) -> String {
+    let page = fs::read_to_string(format!("skills/fft/references/{reference}.md")).unwrap();
+    let (_, block) = page.split_once("```luau\n").unwrap();
+    let (code, _) = block.split_once("```").unwrap();
+    let file = root.join(format!("{name}.lua"));
+    fs::write(&file, code).unwrap();
+    file.to_str().unwrap().to_owned()
+}
+
+#[test]
+fn skill_source_splits_the_notice_heading() {
+    let root = tempfile::tempdir().unwrap();
+    let file = skill_plugin(root.path(), "source", "notices");
+    let url = "https://example.org/notices/";
+    let html = r#"<ul id="notices"><li><a href="/winter">Port | Winter ferry</a></li></ul>"#;
+    let record = json!({"request": url, "response": {"Ok": [url, html]}});
+    let saved = root.path().join("notices.jsonl");
+    fs::write(&saved, record.to_string()).unwrap();
+    let args = [
+        "plugin",
+        "test",
+        &file,
+        "--url",
+        url,
+        "--replay",
+        saved.to_str().unwrap(),
+    ];
+    let result = fft(root.path(), &args);
+    assert_eq!(column(&result, "title"), ["Winter ferry"]);
+    assert_eq!(column(&result, "author"), ["Port"]);
+    assert_eq!(column(&result, "url"), ["https://example.org/winter"]);
+}
+
 #[test]
 fn transforms_filter_and_tag() {
     let root = tempfile::tempdir().unwrap();
@@ -155,6 +188,14 @@ fn transforms_filter_and_tag() {
     assert_eq!(
         column(&tagged, "tags"),
         [json!(["travel"]), json!([]), json!([])]
+    );
+
+    let file = skill_plugin(root.path(), "maintenance", "ferry_tag");
+    let result = fft(root.path(), &["plugin", "test", &file, "--feed", &id]);
+    assert_eq!(result["dropped"], 0);
+    assert_eq!(
+        column(&result, "tags"),
+        [json!(["Ferries"]), json!([]), json!([])]
     );
 }
 
