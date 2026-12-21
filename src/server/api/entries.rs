@@ -1,8 +1,5 @@
 use super::*;
-use crate::feeds::{
-    MarkRead, StateChange,
-    state::{self, scope},
-};
+use crate::feeds::{EntryFilter, MarkRead, StateChange, state};
 use axum::extract::{Query, RawQuery};
 use rusqlite::params_from_iter;
 
@@ -23,6 +20,18 @@ pub(super) struct EntryQuery {
     snapshot: Option<i64>,
     limit: Option<u16>,
 }
+impl EntryQuery {
+    fn filter(&self) -> EntryFilter {
+        EntryFilter {
+            feed_id: self.feed_id,
+            folder_id: self.folder_id,
+            tag_id: self.tag_id,
+            unread: self.unread,
+            starred: self.starred,
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(super) struct Entry {
@@ -61,21 +70,7 @@ fn page_sql(q: &EntryQuery, snapshot: i64, limit: u16) -> (String, Vec<i64>) {
          FROM (SELECT s.entry_id,s.read_at,s.starred_at FROM entry_state s WHERE s.entry_id<=?",
     );
     let mut args = vec![q.before.map_or(snapshot, |b| snapshot.min(b - 1))];
-    if let Some(flag) = q.unread {
-        sql.push_str(if flag {
-            " AND s.read_at IS NULL"
-        } else {
-            " AND s.read_at IS NOT NULL"
-        })
-    }
-    scope(
-        &mut sql,
-        &mut args,
-        q.feed_id,
-        q.folder_id,
-        q.tag_id,
-        q.starred,
-    );
+    q.filter().narrow(&mut sql, &mut args);
     sql.push_str(
         " ORDER BY s.entry_id DESC LIMIT ?) page
                   CROSS JOIN entries e ON e.id=page.entry_id ORDER BY page.entry_id DESC",
@@ -95,11 +90,7 @@ fn search_page(
         after: q.after,
         query,
         date: q.date.unwrap_or_default(),
-        unread: q.unread,
-        starred: q.starred,
-        feed_id: q.feed_id,
-        folder_id: q.folder_id,
-        tag_id: q.tag_id,
+        filter: q.filter(),
     };
     let mut hits = search.page(tx, snapshot, q.score.zip(q.before), limit + 1)?;
     let more = hits.len() > usize::from(limit);
@@ -294,6 +285,25 @@ async fn reader_plans() {
     eprintln!("folders {:?}", start.elapsed());
 }
 
+impl From<crate::article::Article> for Entry {
+    fn from(article: crate::article::Article) -> Self {
+        Self {
+            id: article.id,
+            feed_id: article.feed_id,
+            title: article.title,
+            url: article.url,
+            author: article.author,
+            published_at: article.published_at,
+            updated_at: article.updated_at,
+            fetched_at: article.fetched_at,
+            read: article.read,
+            starred: article.starred,
+            tag_ids: article.tag_ids,
+            excerpt: None,
+        }
+    }
+}
+
 pub(super) fn entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
     Ok(Entry {
         id: r.get(0)?,
@@ -301,7 +311,7 @@ pub(super) fn entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
         title: r.get(2)?,
         url: r
             .get::<_, Option<String>>(3)?
-            .and_then(|s| article::web_url(&s, None))
+            .and_then(|s| crate::article::web_url(&s, None))
             .map(Into::into),
         author: r.get(4)?,
         published_at: r.get(5)?,

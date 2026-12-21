@@ -24,7 +24,7 @@ mod scheduler;
 pub(crate) mod state;
 pub(crate) use scheduler::store_interval;
 pub use scheduler::{Refresh, Scheduler, Skip};
-pub use state::{MarkRead, StateChange};
+pub use state::{EntryFilter, MarkRead, StateChange};
 #[cfg(test)]
 mod tests;
 

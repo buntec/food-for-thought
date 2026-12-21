@@ -54,34 +54,48 @@ fn scope_filter<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
     T::deserialize(input).map(Some)
 }
 
-/// Narrow a query on `entry_state AS s`. Only append static predicates:
-/// the partial indexes need literal NULL tests.
-pub(crate) fn scope(
-    sql: &mut String,
-    args: &mut Vec<i64>,
-    feed: Option<i64>,
-    folder: Option<i64>,
-    tag: Option<i64>,
-    starred: Option<bool>,
-) {
-    if let Some(id) = feed {
-        sql.push_str(" AND s.feed_id=?");
-        args.push(id)
-    }
-    if let Some(id) = folder {
-        sql.push_str(" AND s.feed_id IN (SELECT id FROM feeds WHERE folder_id=?)");
-        args.push(id)
-    }
-    if let Some(id) = tag {
-        sql.push_str(" AND s.entry_id IN (SELECT entry_id FROM entry_tags WHERE tag_id=?)");
-        args.push(id)
-    }
-    if let Some(flag) = starred {
-        sql.push_str(if flag {
-            " AND s.starred_at IS NOT NULL"
-        } else {
-            " AND s.starred_at IS NULL"
-        })
+/// Which articles a list, a search or bulk marking covers. Each filter
+/// narrows the others, and without any this is the whole library.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EntryFilter {
+    pub feed_id: Option<i64>,
+    pub folder_id: Option<i64>,
+    pub tag_id: Option<i64>,
+    /// Some(true) for unread articles only, Some(false) for read ones.
+    pub unread: Option<bool>,
+    pub starred: Option<bool>,
+}
+
+impl EntryFilter {
+    /// Narrow a query on `entry_state AS s`. Only append static predicates:
+    /// the partial indexes need literal NULL tests.
+    pub(crate) fn narrow<A: From<i64>>(&self, sql: &mut String, args: &mut Vec<A>) {
+        if let Some(id) = self.feed_id {
+            sql.push_str(" AND s.feed_id=?");
+            args.push(id.into())
+        }
+        if let Some(id) = self.folder_id {
+            sql.push_str(" AND s.feed_id IN (SELECT id FROM feeds WHERE folder_id=?)");
+            args.push(id.into())
+        }
+        if let Some(id) = self.tag_id {
+            sql.push_str(" AND s.entry_id IN (SELECT entry_id FROM entry_tags WHERE tag_id=?)");
+            args.push(id.into())
+        }
+        if let Some(unread) = self.unread {
+            sql.push_str(if unread {
+                " AND s.read_at IS NULL"
+            } else {
+                " AND s.read_at IS NOT NULL"
+            })
+        }
+        if let Some(starred) = self.starred {
+            sql.push_str(if starred {
+                " AND s.starred_at IS NOT NULL"
+            } else {
+                " AND s.starred_at IS NULL"
+            })
+        }
     }
 }
 
@@ -158,14 +172,14 @@ impl Storage {
             "UPDATE entry_state AS s SET read_at=unixepoch() WHERE s.read_at IS NULL AND s.entry_id<=?",
         );
         let mut args = vec![scope.snapshot];
-        self::scope(
-            &mut sql,
-            &mut args,
-            scope.feed_id,
-            scope.folder_id,
-            scope.tag_id,
-            scope.starred,
-        );
+        EntryFilter {
+            feed_id: scope.feed_id,
+            folder_id: scope.folder_id,
+            tag_id: scope.tag_id,
+            unread: None,
+            starred: scope.starred,
+        }
+        .narrow(&mut sql, &mut args);
         self.write(move |db| db.execute(&sql, params_from_iter(args)))
             .await
     }
