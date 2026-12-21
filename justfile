@@ -39,7 +39,7 @@ dev-backend:
     export {{dev_env}}
     if command -v watchexec >/dev/null; then
         exec watchexec --restart --stop-timeout 2s \
-            --watch src --watch migrations --watch Cargo.toml --watch build.rs \
+            --watch src --watch skills/fft --watch migrations --watch Cargo.toml --watch build.rs \
             -- cargo run -- serve --port {{dev_port}}
     fi
     echo 'watchexec not found: restart by hand after Rust changes, or install it (https://watchexec.github.io)' >&2

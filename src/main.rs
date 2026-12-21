@@ -4,6 +4,7 @@ mod docs;
 mod plugin;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod service;
+mod skill;
 mod worker_memory;
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -43,6 +44,9 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<OsString>,
     },
+    /// Manage the agent skill for this user
+    #[command(subcommand)]
+    Skill(skill::Action),
     /// Create, inspect and try Luau plugins
     #[command(subcommand)]
     Plugin(plugin::Command),
@@ -105,6 +109,9 @@ fn run(cli: Cli) -> Result<(), CliError> {
     if let Command::TailscaleGuard { command } = cli.command {
         return fft_core::tailscale::run_guard(&command).map_err(CliError::Output);
     }
+    if let Command::Skill(action) = cli.command {
+        return skill::run(action);
+    }
     // Validate paths after clap has resolved global flags over environment values.
     let paths = Paths::resolve(cli.config_dir.map(Into::into), cli.data_dir.map(Into::into))?;
     let plugins = || {
@@ -127,7 +134,9 @@ fn run(cli: Cli) -> Result<(), CliError> {
     let config = Config::load(&file)?;
 
     match cli.command {
-        Command::PluginWorker { .. } | Command::TailscaleGuard { .. } => unreachable!(),
+        Command::Skill(_) | Command::PluginWorker { .. } | Command::TailscaleGuard { .. } => {
+            unreachable!()
+        }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Command::Service(_) => unreachable!(),
         Command::ContainerHealth => {
