@@ -112,14 +112,22 @@ impl CssSelectors {
     }
 
     pub fn config(&self, url: reqwest::Url) -> FeedConfig {
-        FeedConfig::css(
-            url,
-            &self.item,
-            &self.link,
-            self.title.as_deref(),
-            self.date.as_deref(),
-            self.content.as_deref(),
-        )
+        FeedConfig {
+            url: url.into(),
+            source: "css".into(),
+            config: self.value(),
+        }
+    }
+
+    /// The stored config: trimmed selectors, null for those not given.
+    pub fn value(&self) -> serde_json::Value {
+        serde_json::json!({
+            "item": self.item.trim(),
+            "link": self.link.trim(),
+            "title": self.title.as_deref().map(str::trim),
+            "date": self.date.as_deref().map(str::trim),
+            "content": self.content.as_deref().map(str::trim)
+        })
     }
 }
 
@@ -132,17 +140,14 @@ impl FeedConfig {
         date: Option<&str>,
         content: Option<&str>,
     ) -> Self {
-        Self {
-            url: url.into(),
-            source: "css".into(),
-            config: serde_json::json!({
-                "item": item.trim(),
-                "link": link.trim(),
-                "title": title.map(str::trim),
-                "date": date.map(str::trim),
-                "content": content.map(str::trim)
-            }),
+        CssSelectors {
+            item: item.into(),
+            link: link.into(),
+            title: title.map(Into::into),
+            date: date.map(Into::into),
+            content: content.map(Into::into),
         }
+        .config(url)
     }
 }
 

@@ -180,9 +180,7 @@ impl FeedConfig {
     /// in its stored shape, normalized as `fft add` does.
     pub fn with_config(&self, text: &str) -> Result<FeedConfig, ConfigError> {
         let config = if self.source == "css" {
-            let selectors = CssSelectors::parse(text).map_err(invalid)?;
-            let url = Url::parse(&self.url).map_err(|e| invalid(e.to_string()))?;
-            selectors.config(url).config
+            CssSelectors::parse(text).map_err(invalid)?.value()
         } else if plugin_name(self).is_some() {
             parse_options(text)?
         } else {
