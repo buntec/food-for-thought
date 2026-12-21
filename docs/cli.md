@@ -148,6 +148,7 @@ Global transforms run first, including on the first fetch of future subscription
 Use `--set '[]'` to clear the selected list. fft checks the files and options before replacing
 the list. Assignments leave subscription identity and existing articles intact.
 See the [examples](../examples/README.md) and the [API reference](plugin-api.md#transform).
+The reader API has [the same lists](api.md#transforms-and-plugins), and `fft plugin list` as GET /api/plugins.
 
 ## Develop a plugin
 
@@ -198,7 +199,8 @@ a new path to record again.
 
 With `--json`, `new` prints `name`, `file` and `types`, the path
 of the definitions. `types` prints only the latter. `list` returns an array with
-`name`, `api_version`, `hooks`, `hosts`, `feeds` and `problems`. Global transforms
+`name`, `api_version`, `hooks`, `hosts`, `config`, `feeds` and `problems`. `config` has the declared
+options and their types. Global transforms
 have `global: true` and a null feed ID. Broken files and missing assignments
 appear alongside healthy files and the listing still succeeds. Problems
 marked “last refresh” come from the library. A successful refresh without

@@ -522,6 +522,176 @@ mod serve {
     }
 
     #[tokio::test]
+    async fn api_manages_transforms_and_lists_plugins_like_the_cli() {
+        use serde_json::{Value, json};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let (mut child, _logs, addr) = start(root).await;
+        let dir = root.join("config/plugins");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("label.lua"),
+            r#"return {api_version=1,name="label",hosts={},config={topic="string",n="number?"},
+            transform=function(ctx,e) return e end}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("daily.lua"),
+            r#"return {api_version=1,name="daily",hosts={"example.org"},
+            fetch=function(ctx) return {entries={}} end}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("broken.lua"), "return {").unwrap();
+        let cli = async |args: &[&str], code| super::subscriptions::run(root, args, code).await;
+        cli(&["add", "example.org", "--plugin", "daily"], 0).await;
+
+        let origin = format!("http://{addr}");
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let mut stream = client
+            .get(format!("{origin}/api/events"))
+            .header("accept", "text/event-stream")
+            .send()
+            .await
+            .unwrap();
+        let mut buffer = String::new();
+        assert_eq!(next_event(&mut stream, &mut buffer).await["type"], "reload");
+        let call = async |method: reqwest::Method, path: &str, body: &str| {
+            let response = client
+                .request(method, format!("{origin}/api/{path}"))
+                .header("origin", &origin)
+                .header("content-type", "application/json")
+                .body(body.to_owned())
+                .send()
+                .await
+                .unwrap();
+            let status = response.status().as_u16();
+            let text = response.text().await.unwrap();
+            (
+                status,
+                serde_json::from_str::<Value>(&text).unwrap_or(Value::Null),
+            )
+        };
+        use reqwest::Method;
+
+        let list = r#"[{"name":"label","config":{"topic":"news"}},{"name":"label","config":{"topic":"x","n":2}}]"#;
+        assert_eq!(call(Method::PUT, "feeds/1/transforms", list).await.0, 204);
+        loop {
+            if next_event(&mut stream, &mut buffer).await["type"] == "transforms" {
+                break;
+            }
+        }
+        let stored = json!([{"name":"label","config":{"topic":"news"}},
+            {"name":"label","config":{"topic":"x","n":2}}]);
+        assert_eq!(
+            call(Method::GET, "feeds/1/transforms", "").await,
+            (200, stored.clone())
+        );
+        assert_eq!(cli(&["transforms", "1"], 0).await, stored);
+        cli(
+            &[
+                "transforms",
+                "--all",
+                "--set",
+                r#"[{"name":"label","config":{"topic":"all"}}]"#,
+            ],
+            0,
+        )
+        .await;
+        assert_eq!(
+            call(Method::GET, "transforms", "").await,
+            (200, json!([{"name":"label","config":{"topic":"all"}}]))
+        );
+
+        // The API rejects what the CLI rejects, with the same message, and keeps the list.
+        for bad in [
+            r#"[{"name":"label"}]"#,
+            r#"[{"name":"label","config":{"topic":"a","topic":"b"}}]"#,
+            r#"[{"name":"label","config":{"topic":"a","url":"x"}}]"#,
+            r#"[{"name":"daily"}]"#,
+            r#"[{"name":"missing"}]"#,
+            r#"[{"name":"../label"}]"#,
+            r#"[["label",{}]]"#,
+            r#"{"name":"label"}"#,
+            r#"[{"name":"label",}]"#,
+            r#"[{"name":"label","unexpected\nkey":1}]"#,
+            r#"[{"name":"label","config":{"topic":"a"}},{"name":"label","config":{"topic":"a","url":"x"}}]"#,
+            r#"[{"name":"label","config":{"topic":"a"}},{"name":"label","config":{"n":1}}]"#,
+        ] {
+            let (status, error) = call(Method::PUT, "transforms", bad).await;
+            assert_eq!(status, 400, "{bad}: {error}");
+            assert_eq!(error["code"], "invalid_request");
+            let message = error["message"].as_str().unwrap();
+            assert!(!message.contains(char::is_control), "{message}");
+            let expected = cli(&["transforms", "--all", "--set", bad], 1).await;
+            assert_eq!(error["message"], expected["error"], "{bad}");
+        }
+        let second =
+            r#"[{"name":"label","config":{"topic":"a"}},{"name":"label","config":{"n":1}}]"#;
+        let error = call(Method::PUT, "transforms", second).await.1;
+        assert_eq!(
+            error["message"],
+            "transform 2: label: runtime error: missing required config.topic (string)"
+        );
+        let error = call(Method::PUT, "transforms", r#"[{"name":"label",}]"#)
+            .await
+            .1;
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("invalid transform list: ")
+        );
+        assert_eq!(
+            call(Method::GET, "transforms", "").await.1[0]["config"]["topic"],
+            "all"
+        );
+        for (method, body) in [
+            (Method::GET, ""),
+            (Method::PUT, "[]"),
+            (Method::PUT, r#"[{"name":"missing"}]"#),
+        ] {
+            let (status, error) = call(method, "feeds/9/transforms", body).await;
+            assert_eq!((status, &error["code"]), (404, &json!("not_found")));
+        }
+
+        let (status, plugins) = call(Method::GET, "plugins", "").await;
+        assert_eq!(status, 200);
+        assert_eq!(plugins, cli(&["plugin", "list"], 0).await);
+        let names: Vec<_> = plugins
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| &p["name"])
+            .collect();
+        assert_eq!(names, ["broken", "daily", "label"]);
+        assert!(plugins[0]["api_version"].is_null());
+        assert!(
+            plugins[0]["problems"][0]
+                .as_str()
+                .unwrap()
+                .contains("broken.lua:")
+        );
+        assert_eq!(plugins[1]["hooks"], json!(["fetch"]));
+        assert_eq!(plugins[1]["hosts"], json!(["example.org"]));
+        assert_eq!(
+            plugins[1]["feeds"],
+            json!([{"id":1,"url":"https://example.org/","hook":"fetch","global":false}])
+        );
+        assert_eq!(plugins[2]["hooks"], json!(["transform"]));
+        assert_eq!(
+            plugins[2]["config"],
+            json!({"n":"number?","topic":"string"})
+        );
+        assert_eq!(plugins[2]["feeds"][0]["global"], true);
+        assert_eq!(plugins[2]["feeds"].as_array().unwrap().len(), 3);
+        assert_eq!(plugins[2]["problems"], json!([]));
+
+        assert_eq!(call(Method::PUT, "transforms", "[]").await.0, 204);
+        assert_eq!(call(Method::GET, "transforms", "").await.1, json!([]));
+        child.kill().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn replacing_a_feed_address_applies_its_transforms_to_the_new_response() {
         let tmp = tempfile::tempdir().unwrap();
         let (mut child, _logs, addr) = start(tmp.path()).await;

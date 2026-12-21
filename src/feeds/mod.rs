@@ -12,7 +12,7 @@ pub use discovery::{Candidate, Discovery, DiscoveryError, discover};
 mod address;
 pub use address::{AddressChange, AddressError, Addresses, find_address};
 pub(crate) mod transform;
-pub use transform::Transform;
+pub use transform::{Transform, TransformError};
 pub(crate) mod plugin;
 pub mod preview;
 pub use plugin::PluginSource;

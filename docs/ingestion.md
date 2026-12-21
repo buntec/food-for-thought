@@ -299,7 +299,8 @@ Import matches the literal `fft:` prefix. It normalizes CSS selectors and plugin
 Use `fft transforms --all --set '[{"name":"clean"}]'` for the global list and
 `fft transforms 12 --set '[{"name":"label","config":{"topic":"news"}}]'` for
 feed 12. Omit `--set` and its argument to inspect just the selected list.
-Add `--json` to reuse the result with `--set`. Supply an array of objects with
+Add `--json` to reuse the result with `--set`. The [reader API](api.md#transforms-and-plugins) reads and
+replaces the same lists with the same checks. Supply an array of objects with
 a required `name` and optional `config` object. Repeated fields in an assignment
 or its options are errors. Each command with `--set` replaces one list. Both
 default to empty. Global transforms run first, including on initial subscription. A drop leaves a tombstone unless
