@@ -3,7 +3,7 @@ use super::{Entry, PluginSource, json};
 use crate::{
     http::HttpClient,
     plugins::{Host, Plugins, Trial},
-    storage::{DATABASE, StorageError, require_current_schema},
+    storage::{DATABASE, Storage, StorageError, require_current_schema},
 };
 use rusqlite::{Connection, OpenFlags};
 use std::{
@@ -31,6 +31,7 @@ fn open(dir: &Path) -> Result<Connection, StorageError> {
     )?)
 }
 
+/// A source subscription or a transform assignment of one plugin.
 pub struct Assignment {
     pub name: String,
     pub feed: Option<i64>,
@@ -41,10 +42,13 @@ pub struct Assignment {
 
 #[derive(Default)]
 pub struct Inventory {
+    /// Ordered by plugin name, then feed, with global transforms first.
     pub assignments: Vec<Assignment>,
+    /// Feeds whose last refresh failed, with the error.
     pub errors: Vec<(i64, String)>,
 }
 
+/// Read-only, without migrating, so that `fft plugin list` works on any library.
 pub fn inventory(dir: &Path) -> Result<Inventory, StorageError> {
     let conn = match open(dir) {
         Err(StorageError::NoLibrary) => return Ok(Inventory::default()),
@@ -52,6 +56,10 @@ pub fn inventory(dir: &Path) -> Result<Inventory, StorageError> {
     };
     let db = conn.unchecked_transaction()?;
     require_current_schema(&db)?;
+    Ok(assignments(&db)?)
+}
+
+fn assignments(db: &Connection) -> rusqlite::Result<Inventory> {
     let errors = db
         .prepare("SELECT id,last_error FROM feeds WHERE last_error IS NOT NULL ORDER BY id")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -77,6 +85,17 @@ pub fn inventory(dir: &Path) -> Result<Inventory, StorageError> {
         assignments,
         errors,
     })
+}
+
+impl Storage {
+    /// Plugin assignments and feed errors, read in one transaction.
+    pub async fn plugin_assignments(&self) -> Result<Inventory, StorageError> {
+        self.read(|db| {
+            let tx = db.unchecked_transaction()?;
+            assignments(&tx)
+        })
+        .await
+    }
 }
 
 pub fn sample(dir: &Path, feed: i64) -> Result<(String, Vec<Entry>), StorageError> {

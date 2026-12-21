@@ -1,6 +1,7 @@
 //! File-backed Luau plugins. Each evaluation reads a fresh source snapshot.
 mod api;
 mod host;
+mod inventory;
 mod trial;
 pub use manifest::valid_name;
 pub use trial::Trial;
@@ -12,6 +13,7 @@ mod vm;
 mod worker;
 pub use host::Host;
 pub(crate) use host::declares;
+pub use inventory::{PluginHook, PluginInfo, PluginUsage};
 pub use manifest::Manifest;
 pub use worker::run_worker;
 

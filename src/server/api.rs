@@ -74,6 +74,7 @@ async fn change_tags(Extension(db): Db, Json(change): Json<TagChange>) -> Result
 mod article;
 mod css;
 mod entries;
+mod plugins;
 #[cfg(test)]
 mod tests;
 
@@ -85,6 +86,10 @@ pub(super) fn routes() -> Router {
         .route("/feeds/{id}", put(edit).delete(remove))
         .route("/feeds/{id}/url", put(change_url))
         .route("/feeds/{id}/refresh", post(refresh))
+        .route(
+            "/feeds/{id}/transforms",
+            get(plugins::feed).put(plugins::replace_feed),
+        )
         .route("/feeds/refresh", post(refresh_all))
         .route("/feeds/preview", post(css::preview))
         .route(
@@ -98,9 +103,14 @@ pub(super) fn routes() -> Router {
         .route("/folders/{id}/feeds", post(change_folder))
         .route("/folders/{id}/refresh", post(refresh_folder))
         .route("/icons/{hash}", get(icon))
+        .route("/plugins", get(plugins::list))
         .route("/retention", post(retention))
         .route("/tailscale", get(tailscale::status).put(tailscale::switch))
         .route("/tags", get(tags).patch(change_tags))
+        .route(
+            "/transforms",
+            get(plugins::global).put(plugins::replace_global),
+        )
         .route("/entries", get(entries::list))
         .route("/entries/{id}", get(article::detail))
         .route("/entries/state", patch(entries::update))

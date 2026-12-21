@@ -13,6 +13,8 @@ const parts: Record<Exclude<LibraryEvent['type'], 'fetch'>, Part[]> = {
   state: ['feeds', 'lists'],
   feeds: ['feeds'],
   refresh: ['feeds'],
+  // The reader doesn't show transforms yet.
+  transforms: [],
 }
 
 const pageSize = 50
