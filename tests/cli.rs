@@ -878,6 +878,7 @@ mod serve {
         let (status, error) =
             call(Method::PUT, "feeds/1/config", r#"{"n":3,"topic":"arts"}"#).await;
         assert_eq!((status, &error["code"]), (409, &json!("conflict")));
+        assert_eq!(error["message"], "feed 2 already has these settings");
         assert_eq!(call(Method::PUT, "feeds/9/config", "{}").await.0, 404);
         // The same options again are a refresh.
         assert_eq!(
@@ -923,6 +924,58 @@ mod serve {
         cli(&["import", opml.to_str().unwrap()], 0).await;
         let (status, error) = call(Method::PUT, "feeds/4/config", "{}").await;
         assert_eq!((status, &error["code"]), (422, &json!("unsupported")));
+        // An imported option named like serde_json's number marker is an ordinary key.
+        let literal = r#"{"$serde_json::private::Number":"abc"}"#;
+        std::fs::write(
+            &opml,
+            format!(
+                r#"<opml version="2.0"><head><fft:feed source="plugin:topics" url="https://example.org/imported" config='{literal}'/></head><body/></opml>"#
+            ),
+        )
+        .unwrap();
+        cli(&["import", opml.to_str().unwrap()], 0).await;
+        let raw = client
+            .get(format!("{origin}/api/feeds"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(raw.status(), 200);
+        assert!(
+            raw.text()
+                .await
+                .unwrap()
+                .contains(&format!(r#""config":{literal}"#))
+        );
+        let list = super::fft(root).args(["--json", "list"]).output().unwrap();
+        assert!(
+            String::from_utf8_lossy(&list.stdout).contains(literal),
+            "{list:?}"
+        );
+        let shown = super::fft(root).args(["source", "5"]).output().unwrap();
+        assert_eq!(
+            String::from_utf8(shown.stdout).unwrap(),
+            "Feed 5  plugin:topics  https://example.org/imported\n  $serde_json::private::Number: abc\n"
+        );
+        // It can be corrected, with the plugin's message first.
+        let (status, error) = call(Method::PUT, "feeds/5/config", literal).await;
+        assert_eq!(status, 400);
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains("undeclared config field"),
+            "{error}"
+        );
+        assert_eq!(
+            call(Method::PUT, "feeds/5/config", r#"{"topic":"fixed"}"#)
+                .await
+                .0,
+            204
+        );
+        assert_eq!(
+            call(Method::GET, "feeds", "").await.1[4]["config"],
+            json!({"topic":"fixed"})
+        );
         child.kill().await.unwrap();
     }
 

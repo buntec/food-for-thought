@@ -2,9 +2,9 @@ use crate::CliError;
 use fft_core::{
     feeds::{
         AddressChange, AddressError, Candidate, ConfigChange, ConfigError, CssSelectors,
-        DEFAULT_INTERVAL, Discovery, Entry, Feed, FeedChange, FeedChangeError, FeedConfig,
-        FeedSource, MarkRead, PluginSource, Refresh, Scheduler, Skip, StateChange, TransformError,
-        clean_name, discover, find_address, find_config, subscribe_plugin,
+        DEFAULT_INTERVAL, Discovery, Entry, FeedChange, FeedChangeError, FeedConfig, FeedSource,
+        MarkRead, PluginSource, Refresh, Scheduler, Skip, SourceSettings, StateChange,
+        TransformError, clean_name, discover, find_address, find_config, subscribe_plugin,
     },
     network::NetworkConfig,
     plugins::Plugins,
@@ -1016,7 +1016,7 @@ async fn change_source(
     let source = plain(&feed.config.source);
     let plugin = feed.config.source.starts_with("plugin:");
     let (text, what) = match (css.selectors(), config) {
-        (None, None) => return print_source(&feed, json, None),
+        (None, None) => return print_source(&SourceSettings::from(&feed), json, None),
         (Some(_), _) if feed.config.source != "css" => {
             return Err(CliError::Message(format!(
                 "feed {id} has no CSS selectors, it is a {source} subscription"
@@ -1060,40 +1060,36 @@ async fn change_source(
         .map_err(config_error)?;
     let source = PluginSource::new(plugins, http.clone(), db.clone());
     let scheduler = Scheduler::new(db.clone(), FeedSource::new(http)).with_plugins(source);
-    let status = match scheduler.replace_config(id, &found.from, found.to).await {
-        Ok(ConfigChange::Replaced) => format!("Changed the {what} of feed {id}"),
-        Ok(ConfigChange::Refreshed(refresh)) => {
-            if let Some(error) = Outcome::new(id, false, Ok(refresh)).error {
-                return Err(CliError::Message(error));
-            }
-            format!("Refreshed feed {id}, its {what} are unchanged")
-        }
+    // Report the feed as the change stored it, not as another writer left it since.
+    let (status, feed) = match scheduler.replace_config(id, &found.from, found.to).await {
+        Ok(ConfigChange::Replaced(feed)) => (format!("Changed the {what} of feed {id}"), feed),
+        Ok(ConfigChange::Refreshed(feed)) => (
+            format!("Refreshed feed {id}, its {what} are unchanged"),
+            feed,
+        ),
         Err(error) => return Err(config_error(error)),
     };
-    let feed = db.feed(id).await.map_err(|e| feed_error(Some(id), e))?;
     print_source(&feed, json, Some(&status))
 }
 
 /// `fft source` output: the feed's selectors or options, or `status` after a change.
-fn print_source(feed: &Feed, json: bool, status: Option<&str>) -> Result<()> {
+fn print_source(feed: &SourceSettings, json: bool, status: Option<&str>) -> Result<()> {
     let id = feed.id;
-    let config = &feed.config;
-    let title = &feed.details.title;
     if json {
-        let result = json!({"id":id,"source":config.source,"url":config.url,
-            "title":title,"config":config.config});
+        // Serialized directly, so that option names stay literal.
+        let result = serde_json::to_string(feed).expect("JSON values");
         writeln!(io::stdout(), "{result}")?;
         return Ok(());
     }
     let mut out = io::stdout().lock();
     if let Some(status) = status {
-        let title = title.as_deref().unwrap_or("(untitled)");
-        writeln!(out, "{status}  {}  {}", plain(title), plain(&config.url))?;
+        let title = feed.title.as_deref().unwrap_or("(untitled)");
+        writeln!(out, "{status}  {}  {}", plain(title), plain(&feed.url))?;
         return Ok(());
     }
-    let (source, url) = (plain(&config.source), plain(&config.url));
+    let (source, url) = (plain(&feed.source), plain(&feed.url));
     writeln!(out, "Feed {id}  {source}  {url}")?;
-    match &config.config {
+    match &feed.config {
         serde_json::Value::Object(fields) => {
             // Selectors in the order of `fft add`, options by name.
             let order = ["item", "link", "title", "date", "content"];

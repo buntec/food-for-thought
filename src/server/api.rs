@@ -1,6 +1,6 @@
 use crate::{
     feeds::{
-        AddressChange, AddressError, Candidate, ConfigChange, ConfigError, CssSelectors, Discovery,
+        AddressChange, AddressError, Candidate, ConfigError, CssSelectors, Discovery,
         DiscoveryError, FeedChange, FeedChangeError, FeedConfig, FeedSource, FetchError, Problem,
         Refresh, Scheduler, SelectorField, Skip, TemporaryError, clean_name, discover,
         find_address, find_config,
@@ -320,7 +320,11 @@ impl From<ConfigError> for ApiError {
                 message,
                 ..Code::InvalidRequest.into()
             },
-            ConfigError::Taken(_) | ConfigError::Conflict => Code::Conflict.into(),
+            // Another feed's settings, or a change by another client to reload.
+            ConfigError::Taken(_) | ConfigError::Conflict => Self {
+                message: err.to_string(),
+                ..Code::Conflict.into()
+            },
             ConfigError::Skipped(skip) => {
                 refresh_error(0, Refresh::Skipped(skip)).unwrap_or_else(|| Code::Internal.into())
             }
@@ -380,7 +384,8 @@ async fn feeds(Extension(db): Db) -> Reply<Vec<Feed>> {
                     let last_error: Option<String> = r.get("last_error")?;
                     let config: String = r.get("config")?;
                     Ok(Feed {
-                        config: serde_json::from_str(&config).map_err(|e| {
+                        // Literal keys, as plugin options may have any name.
+                        config: crate::feeds::decode(&config).map_err(|e| {
                             rusqlite::Error::FromSqlConversionFailure(
                                 0,
                                 rusqlite::types::Type::Text,
@@ -618,12 +623,7 @@ async fn change_config(
         _ = scheduler.cancelled() => return Err(Code::Busy.into()),
         result = find_config(&db, scheduler.plugin_files(), id, &body) => result?,
     };
-    let change = scheduler.replace_config(id, &found.from, found.to).await?;
-    if let ConfigChange::Refreshed(refresh) = change
-        && let Some(error) = refresh_error(id, refresh)
-    {
-        return Err(error);
-    }
+    scheduler.replace_config(id, &found.from, found.to).await?;
     Ok(Status::NO_CONTENT)
 }
 

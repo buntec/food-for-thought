@@ -181,7 +181,7 @@ impl Scheduler {
     /// Explicit refresh bypasses local backoff and can revive a gone feed.
     /// Both manual modes honor publisher Retry-After deadlines.
     pub async fn refresh(&self, id: i64) -> Result<Refresh, StorageError> {
-        self.manual(id, Mode::Explicit, None).await
+        Ok(self.manual(id, Mode::Explicit, None, false).await?.0)
     }
 
     /// An explicit refresh that skips as `Changed` unless the feed still has
@@ -191,12 +191,24 @@ impl Scheduler {
         id: i64,
         expected: &super::FeedConfig,
     ) -> Result<Refresh, StorageError> {
-        self.manual(id, Mode::Explicit, Some(expected)).await
+        Ok(self
+            .manual(id, Mode::Explicit, Some(expected), false)
+            .await?
+            .0)
+    }
+
+    /// As [`Self::refresh_at`], with the feed as the successful refresh stored it.
+    pub(super) async fn refresh_reporting(
+        &self,
+        id: i64,
+        expected: &super::FeedConfig,
+    ) -> Result<(Refresh, Option<Box<Feed>>), StorageError> {
+        self.manual(id, Mode::Explicit, Some(expected), true).await
     }
 
     /// Use for refresh-all. Never probe a gone feed in a batch.
     pub async fn refresh_in_batch(&self, id: i64) -> Result<Refresh, StorageError> {
-        self.manual(id, Mode::Batch, None).await
+        Ok(self.manual(id, Mode::Batch, None, false).await?.0)
     }
 
     async fn manual(
@@ -204,18 +216,19 @@ impl Scheduler {
         id: i64,
         mode: Mode,
         expected: Option<&super::FeedConfig>,
-    ) -> Result<Refresh, StorageError> {
+        report: bool,
+    ) -> Result<(Refresh, Option<Box<Feed>>), StorageError> {
         // A batch may still be filling slots while the server drains.
         let stop = self.cancelled();
         tokio::pin!(stop);
         let claim = tokio::select! {
             biased;
-            _ = &mut stop => return Ok(Refresh::Skipped(Skip::Cancelled)),
+            _ = &mut stop => return Ok((Refresh::Skipped(Skip::Cancelled), None)),
             claim = self.claim(id, mode, expected) => claim?,
         };
         match claim {
-            Claim::Skipped(reason) => Ok(Refresh::Skipped(reason)),
-            Claim::Ready(feed, lock) => self.fetch(feed, lock, stop).await,
+            Claim::Skipped(reason) => Ok((Refresh::Skipped(reason), None)),
+            Claim::Ready(feed, lock) => self.fetch(feed, lock, stop, report).await,
         }
     }
 
@@ -291,7 +304,7 @@ impl Scheduler {
                     Ok(Claim::Ready(feed, lock)) => {
                         // Once HTTP starts, even a discarded response or failed
                         // commit consumes this tick's one network request.
-                        if let Err(error) = self.fetch(feed, lock, stop.closed()).await {
+                        if let Err(error) = self.fetch(feed, lock, stop.closed(), false).await {
                             self.defer(id, error);
                         }
                         return Ok(());
@@ -406,7 +419,8 @@ impl Scheduler {
         current: Box<Feed>,
         mut lock: FetchLock,
         stop: impl Future<Output = ()>,
-    ) -> Result<Refresh, StorageError> {
+        report: bool,
+    ) -> Result<(Refresh, Option<Box<Feed>>), StorageError> {
         let id = current.id;
         let source = self
             .adapter(&current.config.source)
@@ -414,7 +428,7 @@ impl Scheduler {
         self.announce(&mut lock, id);
         let result = tokio::select! {
             biased;
-            _ = stop => return Ok(Refresh::Skipped(Skip::Cancelled)),
+            _ = stop => return Ok((Refresh::Skipped(Skip::Cancelled), None)),
             result = async {
                 match source.fetch(&current.config, &current.state).await {
                     Ok(result) => super::transform::prepare(
@@ -435,10 +449,19 @@ impl Scheduler {
                     .query_row("SELECT * FROM feeds WHERE id=?", [id], feed)
                     .optional()?;
                 let Some(latest) = latest.filter(|f| unchanged(&current, f)) else {
-                    return Ok(Refresh::Skipped(Skip::Changed));
+                    return Ok((Refresh::Skipped(Skip::Changed), None));
                 };
                 let outcome = match result {
-                    Ok(result) => Refresh::Added(store_success(&tx, id, result, now, interval)?),
+                    Ok(result) => {
+                        let added = store_success(&tx, id, result, now, interval)?;
+                        if report {
+                            let stored =
+                                tx.query_row("SELECT * FROM feeds WHERE id=?", [id], feed)?;
+                            tx.commit()?;
+                            return Ok((Refresh::Added(added), Some(Box::new(stored))));
+                        }
+                        Refresh::Added(added)
+                    }
                     Err(error) => {
                         let count = latest.error_count.saturating_add(1);
                         let gone = if matches!(error, FetchError::Gone(_)) {
@@ -459,7 +482,7 @@ impl Scheduler {
                     }
                 };
                 tx.commit()?;
-                Ok(outcome)
+                Ok((outcome, None))
             })
             .await
     }

@@ -5,13 +5,13 @@
 use super::{
     CssSelectors, FeedConfig, FetchError, FetchState, PluginSource, Refresh, Scheduler, Skip,
     scheduler::{Claim, Mode, unchanged},
-    subscriptions::existing,
 };
 use crate::{
     plugins::Plugins,
     storage::{Storage, StorageError},
 };
 use reqwest::Url;
+use rusqlite::OptionalExtension;
 use serde_json::Value;
 
 /// Why a subscription or a change of its config didn't happen. Nothing changed.
@@ -65,13 +65,78 @@ fn invalid(message: String) -> ConfigError {
     )
 }
 
+/// A subscription's source settings, as `fft source` shows them.
+#[derive(Debug, serde::Serialize)]
+pub struct SourceSettings {
+    pub id: i64,
+    pub source: String,
+    pub url: String,
+    /// The publisher's title.
+    pub title: Option<String>,
+    /// CSS selectors, plugin options, or null for built-in feeds.
+    pub config: Value,
+}
+
+impl From<&super::Feed> for SourceSettings {
+    fn from(feed: &super::Feed) -> Self {
+        Self {
+            id: feed.id,
+            source: feed.config.source.clone(),
+            url: feed.config.url.clone(),
+            title: feed.details.title.clone(),
+            config: feed.config.config.clone(),
+        }
+    }
+}
+
+/// A successful change, with the subscription as the same transaction stored it.
 #[derive(Debug)]
 pub enum ConfigChange {
     /// The subscription has the new config, and the fetch with it was stored.
-    Replaced,
-    /// The config is the current one, so this was a refresh. Anything but
-    /// `Refresh::Added` means it failed.
-    Refreshed(Refresh),
+    Replaced(SourceSettings),
+    /// The config is the current one, so this was a refresh, which succeeded.
+    /// A failed one is an error, and recorded on the feed as any refresh.
+    Refreshed(SourceSettings),
+}
+
+/// Another subscription that would share a key with subscription `id` if it had
+/// `config`: one of `id`'s addresses, current or former, is one of its own.
+/// Former addresses identify a subscription as its current one does.
+fn taken(db: &rusqlite::Connection, id: i64, config: &FeedConfig) -> rusqlite::Result<Option<i64>> {
+    db.query_row(
+        "WITH mine(url) AS (SELECT url FROM feeds WHERE id=?1
+            UNION SELECT url FROM feed_urls WHERE feed_id=?1)
+         SELECT f.id FROM feeds f WHERE f.id<>?1 AND f.source=?2 AND f.config=?3
+         AND (f.url IN (SELECT url FROM mine) OR EXISTS (SELECT 1 FROM feed_urls u
+             WHERE u.feed_id=f.id AND u.url IN (SELECT url FROM mine)))
+         ORDER BY f.id LIMIT 1",
+        rusqlite::params![id, config.source, config.config.to_string()],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
+/// The result of a named refresh with the current config.
+fn refreshed(
+    (refresh, stored): (Refresh, Option<Box<super::Feed>>),
+) -> Result<ConfigChange, ConfigError> {
+    match (refresh, stored) {
+        (Refresh::Added(_), Some(feed)) => {
+            Ok(ConfigChange::Refreshed(SourceSettings::from(&*feed)))
+        }
+        (Refresh::Failed(error), _) => Err(ConfigError::Fetch(error)),
+        (Refresh::Skipped(skip), _) => Err(skipped(skip)),
+        (Refresh::Added(_), None) => unreachable!("a refresh that reports stores the feed"),
+    }
+}
+
+fn skipped(skip: Skip) -> ConfigError {
+    match skip {
+        Skip::Changed => ConfigError::Conflict,
+        Skip::Missing => StorageError::Sql(rusqlite::Error::QueryReturnedNoRows).into(),
+        Skip::Cancelled => ConfigError::Cancelled,
+        skip => ConfigError::Skipped(skip),
+    }
 }
 
 /// What [`find_config`] found.
@@ -184,10 +249,7 @@ impl Scheduler {
         to: FeedConfig,
     ) -> Result<ConfigChange, ConfigError> {
         if to == *from {
-            return match self.refresh_at(id, from).await? {
-                Refresh::Skipped(Skip::Changed) => Err(ConfigError::Conflict),
-                refresh => Ok(ConfigChange::Refreshed(refresh)),
-            };
+            return refreshed(self.refresh_reporting(id, from).await?);
         }
         let stop = self.cancelled();
         tokio::pin!(stop);
@@ -198,16 +260,10 @@ impl Scheduler {
         };
         let (current, mut lock) = match claim {
             Claim::Ready(feed, lock) => (feed, lock),
-            Claim::Skipped(Skip::Changed) => return Err(ConfigError::Conflict),
-            Claim::Skipped(Skip::Missing) => {
-                return Err(StorageError::Sql(rusqlite::Error::QueryReturnedNoRows).into());
-            }
-            Claim::Skipped(Skip::Cancelled) => return Err(ConfigError::Cancelled),
-            Claim::Skipped(skip) => return Err(ConfigError::Skipped(skip)),
+            Claim::Skipped(skip) => return Err(skipped(skip)),
         };
         let check = to.clone();
-        let owner = self.db.read(move |db| existing(db, &check, None)).await?;
-        if let Some(owner) = owner.filter(|&owner| owner != id) {
+        if let Some(owner) = self.db.read(move |db| taken(db, id, &check)).await? {
             return Err(ConfigError::Taken(owner));
         }
         let source = self.adapter(&to.source).expect("checked at claim");
@@ -236,18 +292,21 @@ impl Scheduler {
                 if !unchanged(&current, &latest) {
                     return Ok(Err(ConfigError::Conflict));
                 }
-                // A permanent redirect may lead to another subscription's address.
-                let target = batch.result.permanent_url.as_deref();
-                if let Some(owner) = existing(&tx, &to, target)?.filter(|&owner| owner != id) {
+                if let Some(owner) = taken(&tx, id, &to)? {
                     return Ok(Err(ConfigError::Taken(owner)));
                 }
                 tx.execute(
                     "UPDATE feeds SET config=? WHERE id=?",
                     (to.config.to_string(), id),
                 )?;
+                // The address stays, even if the page moved permanently: the
+                // fetch only checks the new config. A later refresh may follow it.
+                let mut batch = batch;
+                batch.result.permanent_url = None;
                 super::store_success(&tx, id, batch, now, interval)?;
+                let stored = tx.query_row("SELECT * FROM feeds WHERE id=?", [id], super::feed)?;
                 tx.commit()?;
-                Ok(Ok(ConfigChange::Replaced))
+                Ok(Ok(ConfigChange::Replaced(SourceSettings::from(&stored))))
             })
             .await?
     }
@@ -380,17 +439,22 @@ mod tests {
             .replace_config(id, &current.from, current.to)
             .await;
         assert!(
-            matches!(replaced, Ok(ConfigChange::Replaced)),
+            matches!(replaced, Ok(ConfigChange::Replaced(_))),
             "{replaced:?}"
         );
         let error = scheduler.replace_config(id, &stale.from, stale.to).await;
         assert!(matches!(error, Err(ConfigError::Conflict)), "{error:?}");
 
-        let replaced = change(&selectors(Some(".lead"))).await;
-        assert!(
-            matches!(replaced, Ok(ConfigChange::Replaced)),
-            "{replaced:?}"
+        // The result is the feed as the change stored it, unaffected by later writers.
+        let Ok(ConfigChange::Replaced(stored)) = change(&selectors(Some(".lead"))).await else {
+            panic!("not replaced");
+        };
+        assert_eq!((stored.id, stored.source.as_str()), (id, "css"));
+        assert_eq!(
+            (stored.url.as_str(), stored.title.as_deref()),
+            (origin.as_str(), Some("News"))
         );
+        assert_eq!(stored.config["title"], ".lead");
         let after = db.entries(id).await.unwrap();
         assert_eq!(
             titles(&after),
@@ -401,10 +465,12 @@ mod tests {
 
         // The same selectors again are a refresh, which respects a retry deadline.
         let refreshed = change(&selectors(Some(".lead"))).await;
-        assert!(
-            matches!(refreshed, Ok(ConfigChange::Refreshed(Refresh::Added(0)))),
-            "{refreshed:?}"
-        );
+        let Ok(ConfigChange::Refreshed(again)) = refreshed else {
+            panic!("{refreshed:?}");
+        };
+        assert_eq!(again.config, stored.config);
+        db.remove_feed(other).await.unwrap();
+        assert_eq!(stored.config["title"], ".lead");
         db.write(move |db| {
             db.execute(
                 "UPDATE feeds SET retry_after_until=unixepoch()+600 WHERE id=?",
@@ -433,6 +499,104 @@ mod tests {
                 )))
             ),
             "{error:?}"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn changes_keep_the_address_and_respect_former_addresses() {
+        use axum::response::{IntoResponse, Redirect};
+        // 0: /old moves to /first, 1: to /second. 2: /first moves to /third.
+        let state = Arc::new(AtomicUsize::new(0));
+        let (old, first) = (state.clone(), state.clone());
+        let site = Router::new()
+            .route(
+                "/old",
+                get(move || async move {
+                    match old.load(Ordering::SeqCst) {
+                        0 => Redirect::permanent("/first"),
+                        _ => Redirect::permanent("/second"),
+                    }
+                }),
+            )
+            .route(
+                "/first",
+                get(move || async move {
+                    match first.load(Ordering::SeqCst) {
+                        2 => Redirect::permanent("/third").into_response(),
+                        _ => axum::response::Html(PAGE).into_response(),
+                    }
+                }),
+            )
+            .route("/second", get(|| async { axum::response::Html(PAGE) }))
+            .route("/third", get(|| async { axum::response::Html(PAGE) }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, site).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let db = Storage::open(dir.path()).await.unwrap();
+        let source = FeedSource::new(HttpClient::new().unwrap());
+        let scheduler = Scheduler::new(db.clone(), source.clone());
+        let at = |path: &str, title: Option<&str>| {
+            FeedConfig {
+                url: format!("{origin}{path}"),
+                source: "css".into(),
+                config: Value::Null,
+            }
+            .with_config(&selectors(title))
+            .unwrap()
+        };
+        let subscribe = async |config: FeedConfig| {
+            let (result, _) = source
+                .fetch_css(&config, &Default::default())
+                .await
+                .unwrap();
+            let found = Discovery::Fetched(Box::new(result));
+            db.subscribe_discovered(config, found, None, None)
+                .await
+                .unwrap()
+                .0
+        };
+        // Both came through /old, which each keeps as a former address.
+        let first = subscribe(at("/old", None)).await;
+        state.store(1, Ordering::SeqCst);
+        let second = subscribe(at("/old", Some("p"))).await;
+        assert_ne!(first, second);
+        assert_eq!(
+            db.feed(first).await.unwrap().config.url,
+            format!("{origin}/first")
+        );
+        let owner = |title| db.subscription_id(at("/old", title));
+        assert_eq!(owner(Some("p")).await.unwrap(), Some(second));
+
+        // Feed 1 with feed 2's selectors would share /old with it.
+        let found = find_config(&db, None, first, &selectors(Some("p")))
+            .await
+            .unwrap();
+        let error = scheduler.replace_config(first, &found.from, found.to).await;
+        assert!(
+            matches!(error, Err(ConfigError::Taken(o)) if o == second),
+            "{error:?}"
+        );
+        assert_eq!(owner(Some("p")).await.unwrap(), Some(second));
+        assert_eq!(owner(None).await.unwrap(), Some(first));
+
+        // A page that moved meanwhile keeps its address and former addresses.
+        state.store(2, Ordering::SeqCst);
+        let found = find_config(&db, None, first, &selectors(Some("h2")))
+            .await
+            .unwrap();
+        let Ok(ConfigChange::Replaced(stored)) =
+            scheduler.replace_config(first, &found.from, found.to).await
+        else {
+            panic!("not replaced");
+        };
+        assert_eq!(stored.url, format!("{origin}/first"));
+        assert_eq!(db.feed(first).await.unwrap().config.url, stored.url);
+        assert_eq!(owner(Some("h2")).await.unwrap(), Some(first));
+        assert_eq!(
+            db.feed(second).await.unwrap().config,
+            at("/second", Some("p"))
         );
         server.abort();
     }

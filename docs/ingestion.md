@@ -285,18 +285,25 @@ the subscription's ID, articles and their state, folder, name, interval and tran
   normalizes the input as `fft add` does (`FeedConfig::css` trims selectors, `PluginSource::parse_config` rounds numbers),
   so that the duplicate check compares the same text. A plugin's options are checked against its declaration first,
   with the same function and messages as subscribing. Source `feed` has nothing to change, `Unsupported`.
-- **Identity.** The source and URL stay. If another subscription has the same source, URL (current or former) and new
-  config, the change fails with `Taken(id)`, before fetching and again at commit, as two subscriptions may not share a
-  key. The subscription keeps its former URLs in `feed_urls`, as its address didn't change.
+- **Identity.** The source and URL stay. The subscription keeps its former URLs in `feed_urls`, as its address didn't
+  change, and they identify it with the new config too. So if any of its URLs, current or former, is a current or former
+  URL of another subscription with the same source and the new config, the change fails with `Taken(id)`, before
+  fetching and again at commit, as two subscriptions may not share a key.
 - **Same config.** If the normalized config equals the current one, this is a named refresh (`refresh_at`), as when
-  `fft url` leads to the current address.
+  `fft url` leads to the current address. A failed refresh is recorded on the feed as any refresh, and returned as an error.
 - **Commit.** `replace_config(id, &from, to)` claims the feed's lock as an explicit refresh does, expecting the config
   `from` that `find_config` read. So a concurrent change is a `Conflict` (`refresh_at` also compares the whole config now), a publisher's Retry-After still applies
   (`Skipped(RetryAt)`), and no scheduled refresh with the old config runs at the same time. It fetches with the new
   config and an empty fetch state, so no validators from the old config can turn the check into a 304. Global and
   per-feed transforms run as on any refresh. One transaction then rechecks the feed and the duplicate, stores the new
-  config and the fetch as a success (clearing errors, a gone mark and the retry deadline). A failed fetch changes
-  nothing and isn't recorded on the feed.
+  config and the fetch as a success (clearing errors, a gone mark and the retry deadline). A permanent redirect is
+  followed for the fetch but doesn't change the address: the change only checks the new config, and a later refresh
+  may follow the move. A failed fetch changes nothing and isn't recorded on the feed. Both outcomes return
+  `SourceSettings` (ID, source, URL, publisher title, config) read in the transaction that stored them, for clients to
+  report instead of reading the feed again.
+- **Stored config.** Read configs with `feeds::decode`, which keeps object keys literal. Under serde_json's
+  `arbitrary_precision`, a plain `Value` would read an option named `$serde_json::private::Number`, which OPML import
+  accepts without a manifest, as a number and fail.
 - **Articles.** Entries match as on any refresh. Articles the new config still finds keep their ID and state, and
   those it doesn't find stay, as missing items always do, until retention removes them. Articles it finds anew
   arrive unread.
