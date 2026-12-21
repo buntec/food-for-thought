@@ -325,8 +325,11 @@ fft entries --tag 2 --starred --limit 100
 starred state and tags, then its text. It shows what the reader shows: the
 article is cleaned up the same way, with scripts, styling and hidden parts
 removed. Headings start with `#`, list items with `-` or their number, quotes
-with `>`. Links and images get a number in brackets, and their addresses are
-listed at the end.
+with `>`, and table cells are separated by `|`. Links and images get a number
+in brackets, and their addresses are listed at the end. A link without visible
+text shows its address instead. Lines aren't wrapped, so pipe the text to
+`fold -s` or `less` for long paragraphs. After 16 MiB of text, a note says that
+the rest is missing.
 
 ```sh
 fft show 41
