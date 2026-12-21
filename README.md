@@ -47,6 +47,7 @@ To keep fft running in the background from login, stop `fft serve` with Ctrl-C f
 | [Run in the background](docs/deployment.md) | As a service or in Docker |
 | [Configuration](docs/configuration.md) | Settings, directories and listeners |
 | [Command line](docs/cli.md) | Every command, with JSON output and exit codes |
+| [Agent skill](skills/fft/SKILL.md) | Follow websites, summarize unread articles and write plugins with a shell-capable agent |
 | [Back up and restore](docs/backup.md), [upgrading](docs/upgrading.md) | Keep your library safe. What's new is in the [changelog](CHANGELOG.md) |
 | [Troubleshooting](docs/troubleshooting.md) | Messages and what to do about them |
 | [Security](SECURITY.md) | What fft protects against, known risks, and how to report a problem |
