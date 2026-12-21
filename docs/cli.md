@@ -483,10 +483,22 @@ as an object with `error`. These commands differ:
 - `fft set-password` prints nothing, and still asks for the password in a terminal. In scripts, pipe it in as one line, for example
   `fft set-password < password.txt`.
 
-`list`, `entries` and `refresh` return arrays. Feeds have a nullable `folder_id` and `folder`, the folder's name,
-the publisher's nullable `title`, your nullable `custom_title`, `fetch_interval_seconds`, null for the default, and
-`config`, a page's CSS selectors or a plugin's options, null for other feeds.
-Text output shows your name for a feed, else the publisher's title, else its address. `add` and `url` return an object with `id`,
+`list`, `entries` and `refresh` return arrays. Each `list` row has the same fields as
+[`GET /feeds`](api.md) except for the reader's `icon`. It also includes `folder`, the folder name.
+
+- `id`, `url`, `source`, `unread`, and the nullable `site_url`, `folder_id` and `folder`.
+- `title` from the publisher and your `custom_title`, both nullable.
+- `config` holds CSS selectors or plugin options and is null for built-in feeds.
+- `fetch_interval_seconds` is null for the default interval.
+- `last_error` is the error message and `problem` its code, such as `rate_limited` or `gone`. Both are null without an error.
+- `last_success_at` (last successful refresh), `retry_after_until` (publisher's retry deadline)
+  and `gone_at` (when the feed was marked gone) are Unix seconds or null. A stored deadline can be in the past.
+
+Text output shows your name for a feed, else the publisher's title, else its address.
+It shows `gone` and any future retry deadline in UTC alongside the error.
+`folder list` returns `id`, `name`, `feeds` and `unread` for each folder.
+
+`add` and `url` return an object with `id`,
 `created`, `url` and the nullable `title`. `remove` returns the deleted ID in `removed`.
 `read`, `unread`, `star` and `unstar` return the count of changed articles in `updated`.
 `show` returns [one article](#show-an-article) as an object.

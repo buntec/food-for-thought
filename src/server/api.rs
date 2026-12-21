@@ -372,47 +372,29 @@ struct Feed {
 }
 
 async fn feeds(Extension(db): Db) -> Reply<Vec<Feed>> {
-    const SQL: &str = "SELECT f.source,f.id,f.url,f.title,f.custom_title,f.site_url,f.folder_id,
-        f.last_error,f.fetch_interval_seconds,f.last_success_at,f.retry_after_until,f.gone_at,
-        f.config,(SELECT hash FROM feed_icons WHERE feed_id=f.id) AS icon,
-        (SELECT count(*) FROM entry_state WHERE feed_id=f.id AND read_at IS NULL) AS unread
-        FROM feeds f ORDER BY id";
     let rows = db
-        .read(|db| {
-            db.prepare(SQL)?
-                .query_map([], |r| {
-                    let last_error: Option<String> = r.get("last_error")?;
-                    let index = r.as_ref().column_index("config")?;
-                    let config: String = r.get(index)?;
-                    Ok(Feed {
-                        // Literal keys, as plugin options may have any name.
-                        config: crate::feeds::decode(&config).map_err(|e| {
-                            rusqlite::Error::FromSqlConversionFailure(
-                                index,
-                                rusqlite::types::Type::Text,
-                                Box::new(e),
-                            )
-                        })?,
-                        problem: last_error.as_deref().map(Problem::from_message),
-                        fetch_interval_seconds: r.get("fetch_interval_seconds")?,
-                        source: r.get("source")?,
-                        id: r.get("id")?,
-                        url: r.get("url")?,
-                        title: r.get("title")?,
-                        custom_title: r.get("custom_title")?,
-                        site_url: r.get("site_url")?,
-                        icon: r.get("icon")?,
-                        folder_id: r.get("folder_id")?,
-                        unread: r.get("unread")?,
-                        last_error,
-                        last_success_at: r.get("last_success_at")?,
-                        retry_after_until: r.get("retry_after_until")?,
-                        gone_at: r.get("gone_at")?,
-                    })
-                })?
-                .collect()
+        .feed_summaries()
+        .await?
+        .into_iter()
+        .map(|feed| Feed {
+            source: feed.source,
+            id: feed.id,
+            url: feed.url,
+            title: feed.title,
+            custom_title: feed.custom_title,
+            site_url: feed.site_url,
+            icon: feed.icon,
+            folder_id: feed.folder_id,
+            unread: feed.unread,
+            last_error: feed.last_error,
+            problem: feed.problem,
+            fetch_interval_seconds: feed.fetch_interval_seconds,
+            last_success_at: feed.last_success_at,
+            retry_after_until: feed.retry_after_until,
+            gone_at: feed.gone_at,
+            config: feed.config,
         })
-        .await?;
+        .collect();
     Ok(Json(rows))
 }
 
@@ -425,23 +407,16 @@ struct Folder {
 }
 
 async fn folders(Extension(db): Db) -> Reply<Vec<Folder>> {
-    const SQL: &str = "SELECT d.id,d.name,
-        (SELECT count(*) FROM feeds f JOIN entry_state s ON s.feed_id=f.id
-         WHERE f.folder_id=d.id AND s.read_at IS NULL)
-        FROM folders d ORDER BY d.name";
     let rows = db
-        .read(|db| {
-            db.prepare(SQL)?
-                .query_map([], |r| {
-                    Ok(Folder {
-                        id: r.get(0)?,
-                        name: r.get(1)?,
-                        unread: r.get(2)?,
-                    })
-                })?
-                .collect()
+        .folder_summaries()
+        .await?
+        .into_iter()
+        .map(|folder| Folder {
+            id: folder.id,
+            name: folder.name,
+            unread: folder.unread,
         })
-        .await?;
+        .collect();
     Ok(Json(rows))
 }
 
