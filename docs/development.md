@@ -52,7 +52,7 @@ Some files in the repository are generated. Run these in `frontend/` after chang
 | --- | --- | --- |
 | `npm run theme` | `src/themes/reader/readerTheme.ts` | The theme's styles beside it. `just lint` checks that they are current |
 | `just screenshots` | `examples/feeds` and the reader | The screenshots in `docs/images`. Needs port 8000 free |
-| `npm run icons` | `public/icon.svg` | The PNG icons for home screens |
+| `npm run icons` | `scripts/icons.mjs`, which draws the logo | `public/icon.svg`, `favicon.svg`, `favicon.ico` and the PNG icons for home screens |
 
 ## Standalone release
 

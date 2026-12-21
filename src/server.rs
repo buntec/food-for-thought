@@ -466,7 +466,7 @@ mod tests {
             "/assets",
             "/assets/missing",
             "/missing.js",
-            "/favicon.ico",
+            "/missing.ico",
             "/missing%2Ejs",
             "/%61ssets/missing",
             "/%61pi/missing",
