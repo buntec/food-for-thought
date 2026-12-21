@@ -2,7 +2,20 @@
 
 Suppose each notice has a single link like `<li><a href="/winter">Port | Winter ferry</a></li>` inside `#notices`. Selectors cannot split the publisher from the title. Adapt this example to verified markup and a user-approved site.
 
-Check `fft plugin test --help` and `fft --json plugin list` for existing files and assignments. With permission to create files, run `fft --json plugin new notices`. It writes a scaffold and editor support in the config directory. Set `plugin` to its returned `file` path, for example `plugin="/path/to/config/plugins/notices.lua"`. Choose a fresh name if already taken. Edits to assigned plugins affect the next refresh.
+## Stage a new plugin
+
+Check `fft plugin test --help`. For either hook, use a temporary config directory for scaffolding. This keeps generated editor files and untested code out of the active config. Set `plugin` to the returned `file` path. Run subsequent tests against that path with the usual library.
+
+```sh
+private=$(mktemp -d) || exit 1
+fft --json --config-dir "$private" plugin new notices
+```
+
+Before installing a tested plugin, inspect the active inventory with `fft --json plugin list | jq 'map(.name)'` (or extract names with Python). Stop if the command fails. A name can be assigned even when its file is missing. Recreating that file can activate code on the next refresh. If the name is taken, choose a fresh one and update the filename, manifest, tests and subscription or assignment together.
+
+With authorization to install, copy only the tested Lua file into the active config directory's `plugins/` subdirectory without overwriting any file. Locate the directory containing `config_file` via `fft --json config`. Verify the installed hook and check for problems in the inventory before use. For test-only requests, skip installation.
+
+## Extract the notices
 
 Replace only the new scaffold. Match the filename stem and allow only the exact required hostname, without scheme, port, path or wildcard. Review redirects before adding any further host. Fetch just the requested page.
 
@@ -33,11 +46,10 @@ Return all items on each fetch. Prefer stable article URLs and only set `id` whe
 
 ## Record, replay, then subscribe
 
-Use a private temporary directory outside the project. Recordings contain request and final URLs, bodies or errors, potentially including tokens and private pages. Avoid recording sensitive sources without permission. Never share raw recordings. Remove temporary copies securely when done.
+Use the private temporary directory from scaffolding outside the project. Recordings contain request and final URLs, bodies or errors, potentially including tokens and private pages. Avoid recording sensitive sources without permission. Never share raw recordings. Remove temporary copies securely when done.
 
 ```sh
 site='https://example.org/notices/'
-private=$(mktemp -d) || exit 1
 record="$private/notices.jsonl"
 fft --json plugin test "$plugin" --url "$site" --save "$record"
 fft --json plugin test "$plugin" --url "$site" --replay "$record"
@@ -45,4 +57,4 @@ fft --json plugin test "$plugin" --url "$site" --replay "$record"
 
 Check each exit separately. Compare `details`, `entries`, `dropped` and `truncated` across both runs. Check the expected count even on exit 0, since empty results can succeed. Expect “Winter ferry”, author “Port” and the absolute winter link. Check other samples and duplicates too. Tests store no articles. Replay uses no network and must consume every request in order. After extraction edits replay again. For changed requests or partial recordings, record to a fresh path. Keep URL and any declared nonsecret `--config` options identical across tests and subscription.
 
-Only after both tests pass and the user wants this subscription, run `fft --json add "$site" --plugin notices`. This fetches live again. Verify `plugin:notices` and stored entries as in the main walkthrough.
+Only after both tests pass and the user wants this subscription, install the tested file as above and run `fft --json add "$site" --plugin notices`. This fetches live again. Verify `plugin:notices` and stored entries as in the main walkthrough.

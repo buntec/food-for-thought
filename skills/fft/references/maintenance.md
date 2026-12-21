@@ -10,7 +10,12 @@ After a fix, if a live retry is wanted, use `fft --json refresh 12`. Omitting th
 
 ## Test a tagging transform
 
-List names in order with `fft --json transforms --all | jq 'map(.name)'` and `fft --json transforms 12 | jq 'map(.name)'`. Without jq, pipe each into `python3 -c 'import json, sys; print([t["name"] for t in json.load(sys.stdin)])'`. Global transforms run first. With permission to create a new file, scaffold `fft --json plugin new ferry_tag --transform`. Set `plugin` to the returned `file` path. Replace only this fresh scaffold.
+List names in order with `fft --json transforms --all | jq 'map(.name)'` and `fft --json transforms 12 | jq 'map(.name)'`. Without jq, pipe each into `python3 -c 'import json, sys; print([t["name"] for t in json.load(sys.stdin)])'`. Global transforms run first. [Stage the plugin outside the active config](source.md#stage-a-new-plugin). Set `plugin` to the returned `file` path and replace only this fresh scaffold.
+
+```sh
+private=$(mktemp -d) || exit 1
+fft --json --config-dir "$private" plugin new ferry_tag --transform
+```
 
 ```luau
 return {
@@ -36,7 +41,7 @@ Check exit 0, `truncated` (if true, only a subset is shown), matching and nonmat
 
 ## Assign only when requested
 
-`--set` replaces an entire ordered list. Re-read the selected scope immediately before writing. Keep the full JSON in local process memory for comparison and editing, outside the transcript. Stop on errors or concurrent changes. Preserve every existing name, config and position, appending the new assignment once. Leave the other scope untouched and check for duplicates across scopes. If settings contain secrets, avoid passing them through shell arguments and arrange a private edit with the user.
+Install the tested file using the inventory and name checks above. `--set` replaces an entire ordered list. Re-read the selected scope immediately before writing. Keep the full JSON in local process memory for comparison and editing, outside the transcript. Stop on errors or concurrent changes. Preserve every existing name, config and position, appending the new assignment once. Leave the other scope untouched and check for duplicates across scopes. If settings contain secrets, avoid passing them through shell arguments and arrange a private edit with the user.
 
 For example, **only** if the feed currently has exactly `[{"name":"label","config":{"topic":"news"}}]` and the user approves this change, run
 
