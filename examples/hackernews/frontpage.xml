@@ -35,7 +35,8 @@
     <guid isPermaLink="false">https://news.example.org/item?id=5998</guid>
     <comments>https://news.example.org/item?id=5998</comments>
     <pubDate>Fri, 18 Dec 2026 11:58:00 GMT</pubDate>
-    <description><![CDATA[<p>Article URL: <a href="https://example.org/stories/5998">https://example.org/stories/5998</a></p>
+    <description><![CDATA[<blockquote><p>Comments URL: example</p><p># Comments: 36</p></blockquote>
+      <p>Article URL: <a href="https://example.org/stories/5998">https://example.org/stories/5998</a></p>
       <p>Comments URL: <a href="https://news.example.org/item?id=5998">https://news.example.org/item?id=5998</a></p>
       <p>Points: 155</p>
       <p># Comments: 0</p>]]></description>
@@ -46,9 +47,9 @@
     <guid isPermaLink="false">https://news.example.org/item?id=5997</guid>
     <comments>https://news.example.org/item?id=5997</comments>
     <pubDate>Fri, 18 Dec 2026 11:57:00 GMT</pubDate>
-    <description><![CDATA[<p>The survey lists Points: 420 in table 3.</p>
+    <description><![CDATA[<p>The survey gives the following result for table 3.</p>
+      <p>Points: 420</p><hr />
       <p>Article URL: <a href="https://example.org/stories/5997">https://example.org/stories/5997</a></p>
-      <p>Comments URL: <a href="https://news.example.org/item?id=5997">https://news.example.org/item?id=5997</a></p>
       <p># Comments: 45</p>]]></description>
   </item>
   <item>

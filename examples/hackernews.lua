@@ -22,10 +22,14 @@ return {
 
     transform = function(_ctx: Context, entry: Entry): Entry
         local html = entry.content or ""
-        -- A story can quote another description. Use the last discussion link.
+        -- A story can quote another description. Skip past the last divider
+        -- or discussion link, whichever comes later. Either can be absent.
         local start = 1
         for position in html:gmatch("<p>%s*Comments URL:()") do
             start = position
+        end
+        for position in html:gmatch("<hr%s*/?>()") do
+            start = math.max(start, position)
         end
         local metadata = html:sub(start)
         local fields: {[string]: number | string | boolean} = {}

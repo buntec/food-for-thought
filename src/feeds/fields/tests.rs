@@ -517,6 +517,10 @@ async fn hackernews_reads_rss_descriptions_and_updates_the_same_story() {
     let planetarium = story("A pocket planetarium");
     assert_eq!(planetarium.fields[POINTS], FieldValue::Number(100.0));
     assert_eq!(planetarium.fields[COMMENTS], FieldValue::Number(20.0));
+    // A description can consist of just the two count paragraphs.
+    let mill = story("A mill powered by tides");
+    assert_eq!(mill.fields[POINTS], FieldValue::Number(310.0));
+    assert_eq!(mill.fields[COMMENTS], FieldValue::Number(135.0));
     assert_eq!(
         story("Tracing one packet").fields[COMMENTS],
         FieldValue::Number(0.0)
