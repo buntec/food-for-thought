@@ -778,3 +778,37 @@ async fn extraction_uses_stored_edits_and_only_changes_explicit_valid_fields() {
     assert!(run("rank").await.is_err());
     assert_eq!(db.entries(feed).await.unwrap(), expected);
 }
+
+#[tokio::test]
+async fn extraction_keeps_the_full_remembered_publisher_id() {
+    let lib = Library::new().await;
+    lib.publish(r#"{id="abc\0xyz",title="First"},{id="abc\0xy",title="Second"}"#);
+    let feed_id = lib.subscribe().await;
+    lib.install(
+        "sizes",
+        r#"fields={n={type="number",label="Length"}},
+        transform=function(_,e) e.fields={n=#e.id} return e end"#,
+    );
+    lib.assign(Some(feed_id), r#"[{"name":"sizes"}]"#).await;
+    let run = |apply| {
+        feeds::ExtractFields {
+            feed_id,
+            plugin: "sizes".into(),
+            before: None,
+            limit: 2,
+            apply,
+        }
+        .run(&lib.db, &lib.source.plugins)
+    };
+    for apply in [false, true] {
+        let report = run(apply).await.unwrap();
+        assert_eq!(report.updated, 2);
+        for (entry, length) in report.entries.iter().zip([7.0, 6.0]) {
+            let feeds::Extraction::Updated { fields, .. } = entry else {
+                panic!("expected a field update, got {entry:?}");
+            };
+            assert_eq!(fields["sizes.n"], FieldValue::Number(length));
+        }
+    }
+    assert_eq!(run(true).await.unwrap().skipped, 2);
+}

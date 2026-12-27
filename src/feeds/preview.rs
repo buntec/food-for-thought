@@ -112,13 +112,15 @@ pub fn sample(dir: &Path, feed: i64) -> Result<(String, Vec<Entry>), StorageErro
 
 /// Only the latest remembered publisher ID is available for a stored article.
 pub(super) const STORED: &str = "SELECT e.*,i.publisher_hash,
-    (SELECT substr(key,4) FROM entry_keys WHERE entry_id=e.id AND key GLOB 'id:*'
-     ORDER BY seen DESC,key LIMIT 1) AS source_id
+    (SELECT key FROM entry_keys WHERE entry_id=e.id AND key GLOB 'id:*'
+     ORDER BY seen DESC,key LIMIT 1) AS source_key
     FROM entries e JOIN entry_identities i ON i.id=e.id";
 
 pub(super) fn stored_entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
+    // SQLite's text substr stops at an embedded NUL, which publisher IDs can contain.
+    let key: Option<String> = r.get("source_key")?;
     Ok(Entry {
-        source_id: r.get("source_id")?,
+        source_id: key.and_then(|key| key.strip_prefix("id:").map(str::to_owned)),
         url: r.get("url")?,
         title: r.get("title")?,
         author: r.get("author")?,
