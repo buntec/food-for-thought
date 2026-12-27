@@ -57,6 +57,9 @@ test('choices survive feed switches within the tab when storage is blocked', () 
 test('format scalars without conflating missing, false, zero, or the Unix epoch', () => {
   expect(formatField('number', 0)).toBe('0')
   expect(formatField('number', 0.00001)).toBe((0.00001).toLocaleString(undefined, { maximumSignificantDigits: 17 }))
+  for (const value of [Number.MIN_VALUE, Number.MAX_VALUE]) {
+    expect(formatField('number', value)).toBe(value.toLocaleString(undefined, { notation: 'scientific', maximumSignificantDigits: 17 }))
+  }
   expect(formatField('boolean', false)).toBe('No')
   expect(formatField('boolean', true)).toBe('Yes')
   expect(formatField('timestamp', 0)).toBe(new Date(0).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'medium' }))

@@ -74,11 +74,15 @@ export function ColumnPicker({ available, visible, change, isOpen, close }: Retu
 }
 
 const numbers = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 17 })
+const scientific = new Intl.NumberFormat(undefined, { notation: 'scientific', maximumSignificantDigits: 17 })
 const timestamps = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' })
 
 export function formatField(type: FieldType, value: FieldValue | undefined) {
   switch (type) {
-    case 'number': return typeof value === 'number' && Number.isFinite(value) ? numbers.format(value) : undefined
+    case 'number':
+      if (typeof value !== 'number' || !Number.isFinite(value)) return
+      // Preserve exponent notation instead of filling the cell with zeros.
+      return (String(value).includes('e') ? scientific : numbers).format(value)
     case 'timestamp': {
       if (typeof value !== 'number' || !Number.isInteger(value)) return
       const date = new Date(value * 1000)
