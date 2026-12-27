@@ -164,3 +164,22 @@ test('Shift+Tab keeps focused links below the sticky headings', async ({ page })
     expect((await row(page, i).boundingBox())!.y).toBeGreaterThan(box!.y + box!.height)
   }
 })
+
+test('keyboard navigation shows the headline when compact metadata is taller than the pane', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 256 })
+  await serve(page, { fields: true })
+  await page.goto('/#feed-1/all')
+  await button(page, 'Columns').click()
+  for (const box of await page.getByRole('checkbox').all()) await box.check()
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('n')
+  await expect(row(page)).toBeFocused()
+  for (const [next, previous] of [['n', 'p'], ['Tab', 'Shift+Tab']]) {
+    await page.keyboard.press(next)
+    await expect(row(page, 1)).toBeFocused()
+    await expect(row(page, 1).getByText('Story 118')).toBeInViewport({ ratio: 1 })
+    await page.keyboard.press(previous)
+    await expect(row(page)).toBeFocused()
+    await expect(row(page).getByText('Story 120')).toBeInViewport({ ratio: 1 })
+  }
+})

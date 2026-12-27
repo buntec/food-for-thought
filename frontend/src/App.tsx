@@ -168,7 +168,15 @@ function Rows({ entries, columns, names, selected, cursor, request, onFocus, ico
           return <ListItem key={entry.id} data-index={row.index} ref={rows.measureElement}
             // Only some rows are in the page. The total is unknown until all are loaded.
             aria-posinset={row.index + 1} aria-setsize={isComplete ? entries.length : -1}
-            onFocus={() => onFocus(entry.id)}
+            onFocus={event => {
+              // At high zoom a row can fill more than the whole pane. Show
+              // its headline first even when moving up from the next row.
+              const item = event.currentTarget
+              if (columns.length && event.target.matches(':focus-visible') && ref.current && item.offsetHeight > ref.current.clientHeight) {
+                item.scrollIntoView({ block: 'start' })
+              }
+              onFocus(entry.id)
+            }}
             style={{ position: 'absolute', insetInline: 0, top: row.start,
               scrollMarginBlock: wide ? '0 var(--spacing-4)' : 'var(--spacing-4)',
               // The next row may not cut off the focus ring.
