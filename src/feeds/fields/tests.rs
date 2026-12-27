@@ -443,3 +443,121 @@ async fn refresh_cannot_revert_a_concurrent_assignment_catalog_edit() {
         ])
     );
 }
+
+/// Replace just the HTTP response, keeping the built-in parser and scheduler.
+struct Rss(&'static [u8]);
+
+impl Source for Rss {
+    type Error = feeds::FetchError;
+
+    fn fetch<'a>(
+        &'a self,
+        config: &'a feeds::FeedConfig,
+        _: &'a feeds::FetchState,
+    ) -> feeds::FetchFuture<'a, Self::Error> {
+        Box::pin(async move {
+            let response = crate::http::Response {
+                url: config.url.parse().unwrap(),
+                permanent_url: None,
+                status: reqwest::StatusCode::OK,
+                headers: Default::default(),
+                body: self.0.to_vec(),
+            };
+            match FeedSource::document(response, None, false).await? {
+                feeds::builtin::Document::Feed(result) => Ok(result),
+                feeds::builtin::Document::Other(_) => Err(feeds::FetchError::NotFeed),
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn hackernews_reads_rss_descriptions_and_updates_the_same_story() {
+    const FIRST: &[u8] = include_bytes!("../../../examples/hackernews/frontpage.xml");
+    const LATER: &[u8] = include_bytes!("../../../examples/hackernews/later.xml");
+    const WITH_ARRIVAL: &[u8] =
+        include_bytes!("../../../examples/hackernews/later-with-arrival.xml");
+    const POINTS: &str = "hackernews.points";
+    const COMMENTS: &str = "hackernews.comments";
+
+    let mut lib = Library::new().await;
+    let db = &lib.db;
+    let plugins = &lib.source.plugins;
+    std::fs::copy(
+        "examples/hackernews.lua",
+        plugins.directory().join("hackernews.lua"),
+    )
+    .unwrap();
+    assert!(plugins.load("hackernews").await.unwrap().hosts.is_empty());
+    let config = feeds::FeedConfig::builtin("https://hnrss.org/frontpage".into());
+    let feed = db.add_feed(config, None).await.unwrap();
+    lib.assign(Some(feed), r#"[{"name":"hackernews"}]"#).await;
+    let fields = db.field_definitions(feed).await.unwrap();
+    assert_eq!(fields.len(), 2);
+    for (key, label) in [(POINTS, "Points"), (COMMENTS, "Comments")] {
+        assert_eq!(fields[key].kind, FieldType::Number);
+        assert_eq!(fields[key].label, label);
+    }
+
+    let rss = |body| Scheduler::new(db.clone(), Rss(body)).with_plugins(lib.source.clone());
+    lib.scheduler = rss(FIRST);
+    lib.refresh(feed, 60).await;
+    assert_eq!(db.feed(feed).await.unwrap().last_error, None);
+    let entries = db.entries(feed).await.unwrap();
+    let story = |title| {
+        entries
+            .iter()
+            .find(|e| e.title.as_deref() == Some(title))
+            .unwrap()
+    };
+    let clock = story("Ask HN: How do you test a clock?");
+    assert!(clock.content.as_ref().unwrap().contains("clock/42"));
+    assert_eq!(clock.fields[POINTS], FieldValue::Number(99.0));
+    assert_eq!(clock.fields[COMMENTS], FieldValue::Number(27.0));
+    let planetarium = story("A pocket planetarium");
+    assert_eq!(planetarium.fields[POINTS], FieldValue::Number(100.0));
+    assert_eq!(planetarium.fields[COMMENTS], FieldValue::Number(20.0));
+    // A description can consist of just the two count paragraphs.
+    let mill = story("A mill powered by tides");
+    assert_eq!(mill.fields[POINTS], FieldValue::Number(310.0));
+    assert_eq!(mill.fields[COMMENTS], FieldValue::Number(135.0));
+    assert_eq!(
+        story("Tracing one packet").fields[COMMENTS],
+        FieldValue::Number(0.0)
+    );
+    for (title, key, value) in [
+        ("A house made of sand", COMMENTS, 45.0),
+        ("Walking the night train route", POINTS, 200.0),
+        ("Measuring a coastline", COMMENTS, 3.0),
+    ] {
+        assert_eq!(
+            story(title).fields,
+            BTreeMap::from([(key.into(), FieldValue::Number(value))])
+        );
+    }
+    assert!(story("Counting without numbers").fields.is_empty());
+    assert!(story("A postcard from orbit").fields.is_empty());
+
+    db.set_entry_state(clock.id, Some(true), Some(true))
+        .await
+        .unwrap();
+    lib.scheduler = rss(LATER);
+    lib.refresh(feed, 0).await;
+    let after = db.entries(feed).await.unwrap();
+    assert_eq!(after.len(), entries.len());
+    let updated = after.iter().find(|e| e.id == clock.id).unwrap();
+    assert!(updated.read_at.is_some() && updated.starred_at.is_some());
+    assert_eq!(updated.fields[POINTS], FieldValue::Number(186.0));
+    assert_eq!(updated.fields[COMMENTS], FieldValue::Number(150.0));
+    // The story that left the feed keeps its last observation.
+    assert!(after.contains(planetarium));
+
+    lib.scheduler = rss(WITH_ARRIVAL);
+    lib.refresh(feed, 1).await;
+    let latest = db.entries(feed).await.unwrap();
+    let (new, previous) = latest.split_last().unwrap();
+    assert_eq!(previous, after);
+    assert_eq!(new.title.as_deref(), Some("A mechanical tide gauge"));
+    assert_eq!(new.fields[POINTS], FieldValue::Number(125.0));
+    assert_eq!(new.fields[COMMENTS], FieldValue::Number(140.0));
+}

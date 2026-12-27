@@ -232,7 +232,7 @@ fn recordings_match_the_site() {
         sources,
         ["notices", "releases", "stories"].map(Into::into).into()
     );
-    sources.extend(["mute", "topics"].map(Into::into));
+    sources.extend(["hackernews", "mute", "topics"].map(Into::into));
     assert_eq!(plugins, sources, "add tests and docs for new examples");
     let readme = fs::read_to_string("examples/README.md").unwrap();
     for name in plugins {

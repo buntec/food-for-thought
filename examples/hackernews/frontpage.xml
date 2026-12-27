@@ -1,0 +1,415 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/">
+<channel>
+  <title>Hacker News (sample front page)</title>
+  <link>https://news.example.org/</link>
+  <description>Synthetic stories for offline tests</description>
+  <item>
+    <dc:creator>watchmaker</dc:creator>
+    <title>Ask HN: How do you test a clock?</title>
+    <link>https://news.example.org/item?id=6000</link>
+    <guid isPermaLink="false">https://news.example.org/item?id=6000</guid>
+    <comments>https://news.example.org/item?id=6000</comments>
+    <pubDate>Fri, 18 Dec 2026 12:00:00 GMT</pubDate>
+    <description><![CDATA[<p>My <a href="https://example.org/clock/42">24-hour clock</a> prints these test results:</p>
+      <p>Comments URL: <a href="https://news.example.org/item?id=42">test discussion</a></p>
+      <p>Points: 888</p><p># Comments: 777</p><hr>
+      <p>Comments URL: <a href="https://news.example.org/item?id=6000">https://news.example.org/item?id=6000</a></p>
+      <p>Points: 99</p>
+      <p># Comments: 27</p>]]></description>
+  </item>
+  <item>
+    <title>A pocket planetarium</title>
+    <link>https://example.org/stories/5999</link>
+    <guid isPermaLink="false">https://news.example.org/item?id=5999</guid>
+    <comments>https://news.example.org/item?id=5999</comments>
+    <pubDate>Fri, 18 Dec 2026 11:59:00 GMT</pubDate>
+    <description><![CDATA[<p>Article URL: <a href="https://example.org/stories/5999">https://example.org/stories/5999</a></p>
+      <p>Comments URL: <a href="https://news.example.org/item?id=5999">https://news.example.org/item?id=5999</a></p>
+      <p>Points: 100</p>
+      <p># Comments: 20</p>]]></description>
+  </item>
+  <item>
+    <title>Tracing one packet</title>
+    <link>https://example.org/stories/5998</link>
+    <guid isPermaLink="false">https://news.example.org/item?id=5998</guid>
+    <comments>https://news.example.org/item?id=5998</comments>
+    <pubDate>Fri, 18 Dec 2026 11:58:00 GMT</pubDate>
+    <description><![CDATA[<blockquote><p>Comments URL: example</p><p># Comments: 36</p></blockquote>
+      <p>Article URL: <a href="https://example.org/stories/5998">https://example.org/stories/5998</a></p>
+      <p>Comments URL: <a href="https://news.example.org/item?id=5998">https://news.example.org/item?id=5998</a></p>
+      <p>Points: 155</p>
+      <p># Comments: 0</p>]]></description>
+  </item>
+  <item>
+    <title>A house made of sand</title>
+    <link>https://example.org/stories/5997</link>
+    <guid isPermaLink="false">https://news.example.org/item?id=5997</guid>
+    <comments>https://news.example.org/item?id=5997</comments>
+    <pubDate>Fri, 18 Dec 2026 11:57:00 GMT</pubDate>
+    <description><![CDATA[<p>The survey gives the following result for table 3.</p>
+      <p>Points: 420</p><hr />
+      <p>Article URL: <a href="https://example.org/stories/5997">https://example.org/stories/5997</a></p>
+      <p># Comments: 45</p>]]></description>
+  </item>
+  <item>
+    <title>Walking the night train route</title>
+    <link>https://example.org/stories/5996</link>
+    <guid isPermaLink="false">https://news.example.org/item?id=5996</guid>
+    <comments>https://news.example.org/item?id=5996</comments>
+    <pubDate>Fri, 18 Dec 2026 11:56:00 GMT</pubDate>
+    <description><![CDATA[<p>Article URL: <a href="https://example.org/stories/5996">https://example.org/stories/5996</a></p>
+      <p>Comments URL: <a href="https://news.example.org/item?id=5996">https://news.example.org/item?id=5996</a></p>
+      <p>Points: 200</p>
+      <p># Comments: 25 stops</p>]]></description>
+  </item>
+  <item>
+    <title>Counting without numbers</title>
+    <link>https://example.org/stories/5995</link>
+    <guid isPermaLink="false">https://news.example.org/item?id=5995</guid>
+    <comments>https://news.example.org/item?id=5995</comments>
+    <pubDate>Fri, 18 Dec 2026 11:55:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 70 in round 1</p><p>In 2026, # Comments: 123</p>]]></description>
+  </item>
+  <item>
+    <title>A postcard from orbit</title>
+    <link>https://example.org/stories/5994</link>
+    <guid isPermaLink="false">https://news.example.org/item?id=5994</guid>
+    <comments>https://news.example.org/item?id=5994</comments>
+    <pubDate>Fri, 18 Dec 2026 11:54:00 GMT</pubDate>
+  </item>
+  <item>
+    <title>Measuring a coastline</title>
+    <link>https://example.org/stories/5993</link>
+    <guid isPermaLink="false">https://news.example.org/item?id=5993</guid>
+    <comments>https://news.example.org/item?id=5993</comments>
+    <pubDate>Fri, 18 Dec 2026 11:53:00 GMT</pubDate>
+    <description><![CDATA[<p>Article URL: <a href="https://example.org/stories/5993">https://example.org/stories/5993</a></p>
+      <p>Comments URL: <a href="https://news.example.org/item?id=5993">https://news.example.org/item?id=5993</a></p>
+      <p>Points: 17.5</p>
+      <p># Comments: 3</p>]]></description>
+  </item>
+  <item>
+    <title>A tiny compiler</title>
+    <link>https://example.org/stories/5992</link>
+    <guid isPermaLink="false">https://news.example.org/item?id=5992</guid>
+    <comments>https://news.example.org/item?id=5992</comments>
+    <pubDate>Fri, 18 Dec 2026 11:52:00 GMT</pubDate>
+    <description><![CDATA[<p>Article URL: <a href="https://example.org/stories/5992">https://example.org/stories/5992</a></p>
+      <p>Comments URL: <a href="https://news.example.org/item?id=5992">https://news.example.org/item?id=5992</a></p>
+      <p>Points: 240</p>
+      <p># Comments: 19</p>]]></description>
+  </item>
+  <item>
+    <title>Printing a map at home</title>
+    <link>https://example.org/stories/5991</link>
+    <guid isPermaLink="false">https://news.example.org/item?id=5991</guid>
+    <comments>https://news.example.org/item?id=5991</comments>
+    <pubDate>Fri, 18 Dec 2026 11:51:00 GMT</pubDate>
+    <description><![CDATA[<p>Article URL: <a href="https://example.org/stories/5991">https://example.org/stories/5991</a></p>
+      <p>Comments URL: <a href="https://news.example.org/item?id=5991">https://news.example.org/item?id=5991</a></p>
+      <p>Points: 141</p>
+      <p># Comments: 64</p>]]></description>
+  </item>
+  <item>
+    <title>A microscope for a phone</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5990</guid>
+    <pubDate>Fri, 18 Dec 2026 11:50:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 160</p><p># Comments: 40</p>]]></description>
+  </item>
+  <item>
+    <title>How a mechanical loom stores patterns</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5989</guid>
+    <pubDate>Fri, 18 Dec 2026 11:49:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 177</p><p># Comments: 53</p>]]></description>
+  </item>
+  <item>
+    <title>Restoring a weather satellite receiver</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5988</guid>
+    <pubDate>Fri, 18 Dec 2026 11:48:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 194</p><p># Comments: 29</p>]]></description>
+  </item>
+  <item>
+    <title>A first look at the new station clock</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5987</guid>
+    <pubDate>Fri, 18 Dec 2026 11:47:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 211</p><p># Comments: 42</p>]]></description>
+  </item>
+  <item>
+    <title>Making type from old maps</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5986</guid>
+    <pubDate>Fri, 18 Dec 2026 11:46:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 228</p><p># Comments: 55</p>]]></description>
+  </item>
+  <item>
+    <title>The shape of a bell</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5985</guid>
+    <pubDate>Fri, 18 Dec 2026 11:45:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 125</p><p># Comments: 31</p>]]></description>
+  </item>
+  <item>
+    <title>A window manager for paper</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5984</guid>
+    <pubDate>Fri, 18 Dec 2026 11:44:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 142</p><p># Comments: 44</p>]]></description>
+  </item>
+  <item>
+    <title>Assembling a computer from relays</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5983</guid>
+    <pubDate>Fri, 18 Dec 2026 11:43:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 159</p><p># Comments: 57</p>]]></description>
+  </item>
+  <item>
+    <title>A compiler in a notebook</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5982</guid>
+    <pubDate>Fri, 18 Dec 2026 11:42:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 176</p><p># Comments: 33</p>]]></description>
+  </item>
+  <item>
+    <title>Composting with a temperature probe</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5981</guid>
+    <pubDate>Fri, 18 Dec 2026 11:41:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 193</p><p># Comments: 46</p>]]></description>
+  </item>
+  <item>
+    <title>Repairing a pocket radio</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5980</guid>
+    <pubDate>Fri, 18 Dec 2026 11:40:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 210</p><p># Comments: 22</p>]]></description>
+  </item>
+  <item>
+    <title>A keyboard for one hand</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5979</guid>
+    <pubDate>Fri, 18 Dec 2026 11:39:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 227</p><p># Comments: 35</p>]]></description>
+  </item>
+  <item>
+    <title>Turning a dial into a mouse</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5978</guid>
+    <pubDate>Fri, 18 Dec 2026 11:38:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 124</p><p># Comments: 48</p>]]></description>
+  </item>
+  <item>
+    <title>Working with long shadows</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5977</guid>
+    <pubDate>Fri, 18 Dec 2026 11:37:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 141</p><p># Comments: 24</p>]]></description>
+  </item>
+  <item>
+    <title>Finding the source of a hum</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5976</guid>
+    <pubDate>Fri, 18 Dec 2026 11:36:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 158</p><p># Comments: 37</p>]]></description>
+  </item>
+  <item>
+    <title>A ten year experiment with solar cells</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5975</guid>
+    <pubDate>Fri, 18 Dec 2026 11:35:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 175</p><p># Comments: 50</p>]]></description>
+  </item>
+  <item>
+    <title>A telescope built from scrap</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5974</guid>
+    <pubDate>Fri, 18 Dec 2026 11:34:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 192</p><p># Comments: 26</p>]]></description>
+  </item>
+  <item>
+    <title>My first kernel patch</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5973</guid>
+    <pubDate>Fri, 18 Dec 2026 11:33:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 209</p><p># Comments: 39</p>]]></description>
+  </item>
+  <item>
+    <title>Mapping the wind</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5972</guid>
+    <pubDate>Fri, 18 Dec 2026 11:32:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 226</p><p># Comments: 52</p>]]></description>
+  </item>
+  <item>
+    <title>A little museum of large numbers</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5971</guid>
+    <pubDate>Fri, 18 Dec 2026 11:31:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 123</p><p># Comments: 28</p>]]></description>
+  </item>
+  <item>
+    <title>Dial tones around the world</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5970</guid>
+    <pubDate>Fri, 18 Dec 2026 11:30:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 140</p><p># Comments: 41</p>]]></description>
+  </item>
+  <item>
+    <title>An archive of shipping forecasts</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5969</guid>
+    <pubDate>Fri, 18 Dec 2026 11:29:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 157</p><p># Comments: 54</p>]]></description>
+  </item>
+  <item>
+    <title>The case for smaller build logs</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5968</guid>
+    <pubDate>Fri, 18 Dec 2026 11:28:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 174</p><p># Comments: 30</p>]]></description>
+  </item>
+  <item>
+    <title>Where train wheels wear out</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5967</guid>
+    <pubDate>Fri, 18 Dec 2026 11:27:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 191</p><p># Comments: 43</p>]]></description>
+  </item>
+  <item>
+    <title>An atlas of footpaths</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5966</guid>
+    <pubDate>Fri, 18 Dec 2026 11:26:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 208</p><p># Comments: 56</p>]]></description>
+  </item>
+  <item>
+    <title>My home weather station</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5965</guid>
+    <pubDate>Fri, 18 Dec 2026 11:25:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 225</p><p># Comments: 32</p>]]></description>
+  </item>
+  <item>
+    <title>Lessons from a year of bike repairs</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5964</guid>
+    <pubDate>Fri, 18 Dec 2026 11:24:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 122</p><p># Comments: 45</p>]]></description>
+  </item>
+  <item>
+    <title>Writing a parser by hand</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5963</guid>
+    <pubDate>Fri, 18 Dec 2026 11:23:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 139</p><p># Comments: 21</p>]]></description>
+  </item>
+  <item>
+    <title>Making a pencil sharpener</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5962</guid>
+    <pubDate>Fri, 18 Dec 2026 11:22:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 156</p><p># Comments: 34</p>]]></description>
+  </item>
+  <item>
+    <title>An emulator for a lost machine</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5961</guid>
+    <pubDate>Fri, 18 Dec 2026 11:21:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 173</p><p># Comments: 47</p>]]></description>
+  </item>
+  <item>
+    <title>Building a small wooden press</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5960</guid>
+    <pubDate>Fri, 18 Dec 2026 11:20:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 190</p><p># Comments: 23</p>]]></description>
+  </item>
+  <item>
+    <title>A visual guide to bearings</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5959</guid>
+    <pubDate>Fri, 18 Dec 2026 11:19:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 207</p><p># Comments: 36</p>]]></description>
+  </item>
+  <item>
+    <title>Drawing a curve with string</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5958</guid>
+    <pubDate>Fri, 18 Dec 2026 11:18:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 224</p><p># Comments: 49</p>]]></description>
+  </item>
+  <item>
+    <title>Heat pumps in old buildings</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5957</guid>
+    <pubDate>Fri, 18 Dec 2026 11:17:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 121</p><p># Comments: 25</p>]]></description>
+  </item>
+  <item>
+    <title>Measuring the speed of a river</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5956</guid>
+    <pubDate>Fri, 18 Dec 2026 11:16:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 138</p><p># Comments: 38</p>]]></description>
+  </item>
+  <item>
+    <title>Reading a damaged tape</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5955</guid>
+    <pubDate>Fri, 18 Dec 2026 11:15:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 155</p><p># Comments: 51</p>]]></description>
+  </item>
+  <item>
+    <title>A history of the return key</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5954</guid>
+    <pubDate>Fri, 18 Dec 2026 11:14:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 172</p><p># Comments: 27</p>]]></description>
+  </item>
+  <item>
+    <title>Using sound to study trees</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5953</guid>
+    <pubDate>Fri, 18 Dec 2026 11:13:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 189</p><p># Comments: 40</p>]]></description>
+  </item>
+  <item>
+    <title>Running a server on batteries</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5952</guid>
+    <pubDate>Fri, 18 Dec 2026 11:12:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 206</p><p># Comments: 53</p>]]></description>
+  </item>
+  <item>
+    <title>Designing a folding desk</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5951</guid>
+    <pubDate>Fri, 18 Dec 2026 11:11:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 223</p><p># Comments: 29</p>]]></description>
+  </item>
+  <item>
+    <title>How to photograph a rainbow</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5950</guid>
+    <pubDate>Fri, 18 Dec 2026 11:10:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 120</p><p># Comments: 42</p>]]></description>
+  </item>
+  <item>
+    <title>Listening to the night sky</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5949</guid>
+    <pubDate>Fri, 18 Dec 2026 11:09:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 137</p><p># Comments: 55</p>]]></description>
+  </item>
+  <item>
+    <title>A guide to marine charts</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5948</guid>
+    <pubDate>Fri, 18 Dec 2026 11:08:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 154</p><p># Comments: 31</p>]]></description>
+  </item>
+  <item>
+    <title>A pocket sundial</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5947</guid>
+    <pubDate>Fri, 18 Dec 2026 11:07:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 171</p><p># Comments: 44</p>]]></description>
+  </item>
+  <item>
+    <title>Estimating the height of a cloud</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5946</guid>
+    <pubDate>Fri, 18 Dec 2026 11:06:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 188</p><p># Comments: 57</p>]]></description>
+  </item>
+  <item>
+    <title>Printing photos in a tent</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5945</guid>
+    <pubDate>Fri, 18 Dec 2026 11:05:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 205</p><p># Comments: 33</p>]]></description>
+  </item>
+  <item>
+    <title>A survey of tree houses</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5944</guid>
+    <pubDate>Fri, 18 Dec 2026 11:04:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 222</p><p># Comments: 46</p>]]></description>
+  </item>
+  <item>
+    <title>Measuring latency with a camera</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5943</guid>
+    <pubDate>Fri, 18 Dec 2026 11:03:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 119</p><p># Comments: 22</p>]]></description>
+  </item>
+  <item>
+    <title>Testing a lighthouse lens</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5942</guid>
+    <pubDate>Fri, 18 Dec 2026 11:02:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 136</p><p># Comments: 35</p>]]></description>
+  </item>
+  <item>
+    <title>A mill powered by tides</title>
+    <guid isPermaLink="false">https://news.example.org/item?id=5941</guid>
+    <pubDate>Fri, 18 Dec 2026 11:01:00 GMT</pubDate>
+    <description><![CDATA[<p>Points: 310</p><p># Comments: 135</p>]]></description>
+  </item>
+</channel>
+</rss>
