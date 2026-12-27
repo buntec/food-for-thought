@@ -901,3 +901,77 @@ fn database_files_that_cannot_be_restricted_are_refused() {
     assert_eq!(open(), None);
     assert_eq!(mode(&data.join("fft.sqlite3")), 0o600);
 }
+
+#[tokio::test]
+async fn article_fields_upgrade_preserves_articles_and_indexes_typed_observations() {
+    let dir = tempdir().unwrap();
+    let old = Storage::initialize(dir.path(), &MIGRATIONS[..17]).unwrap();
+    old.write(|db| {
+        db.execute_batch(
+            "INSERT INTO feeds(url,source,config,etag) VALUES('https://a','feed','null','v1');
+         INSERT INTO transforms VALUES(1,0,'scores','{}');
+         INSERT INTO entry_identities(id,feed_id,publisher_hash) VALUES(42,1,zeroblob(32));
+         INSERT INTO entries(id,feed_id,title) VALUES(42,1,'Story');
+         INSERT INTO entry_state VALUES(42,1,10,11);
+         INSERT INTO tags(name) VALUES('keep');
+         INSERT INTO entry_tags(entry_id,tag_id) VALUES(42,1);",
+        )
+    })
+    .await
+    .unwrap();
+    drop(old);
+    let db = Storage::open(dir.path()).await.unwrap();
+    assert_eq!(db.feed(1).await.unwrap().state.etag.as_deref(), Some("v1"));
+    assert_eq!(db.transforms(Some(1)).await.unwrap()[0].name, "scores");
+    assert_eq!(db.tags().await.unwrap()[0].count, 1);
+    let entry = db.entries(1).await.unwrap().pop().unwrap();
+    assert_eq!(
+        (entry.id, entry.read_at, entry.starred_at),
+        (42, Some(10), Some(11))
+    );
+    assert!(entry.fields.is_empty());
+    assert!(db.field_definitions(1).await.unwrap().is_empty());
+    db.write(|db| {
+        assert!(
+            db.prepare(
+                "SELECT 1 FROM entry_identities WHERE id=42 AND publisher_hash=zeroblob(32)"
+            )?
+            .exists([])?
+        );
+        db.execute(
+            "INSERT INTO feed_fields VALUES(1,'scores.n','number','Score')",
+            [],
+        )?;
+        assert!(
+            db.execute(
+                "INSERT INTO entry_fields VALUES(42,1,'scores.n','text','1')",
+                []
+            )
+            .is_err()
+        );
+        assert!(
+            db.execute(
+                "INSERT INTO entry_fields VALUES(42,1,'scores.n','number','1')",
+                []
+            )
+            .is_err()
+        );
+        db.execute(
+            "INSERT INTO entry_fields VALUES(42,1,'scores.n','number',1.5)",
+            [],
+        )?;
+        let plan: String = db.query_row(
+            "EXPLAIN QUERY PLAN SELECT entry_id FROM entry_fields
+             WHERE feed_id=1 AND key='scores.n' AND value>=1 ORDER BY value DESC,entry_id DESC",
+            [],
+            |r| r.get(3),
+        )?;
+        assert!(
+            plan.contains("COVERING INDEX fields_by_value") && plan.contains("value>"),
+            "{plan}"
+        );
+        Ok(())
+    })
+    .await
+    .unwrap();
+}

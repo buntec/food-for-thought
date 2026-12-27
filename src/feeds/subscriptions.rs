@@ -1,4 +1,4 @@
-use super::{Discovery, FeedConfig, FetchResult, Problem, identity};
+use super::{Discovery, FeedConfig, FetchResult, Problem};
 use crate::storage::{Storage, StorageError};
 use reqwest::Url;
 use rusqlite::{OptionalExtension, params};
@@ -356,8 +356,7 @@ impl Storage {
             if result.permanent_url.is_some() {
                 remember_requested_url(&tx, id, &config.url)?;
             }
-            batch.record(&tx, id)?;
-            identity::store(&tx, id, &result.entries, batch.plan)?;
+            batch.store(&tx, id)?;
             tx.commit()?;
             Ok((id, true))
         })

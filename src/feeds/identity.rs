@@ -393,6 +393,7 @@ pub(super) fn store(
         )?;
     }
     let mut added = 0;
+    let mut changed = Vec::new();
     let mut items = plan.items;
     sort_by_arrival(&mut items, entries);
     for item in items {
@@ -454,6 +455,7 @@ pub(super) fn store(
                 WHERE id=?1 AND feed_id=?2 AND (url,title,author,published_at,updated_at,content)
                 IS NOT (?3,?4,?5,?6,?7,?8)")?.execute(fields)?;
         }
+        changed.push((key, entry));
         tx.execute(
             "DELETE FROM entry_tags WHERE entry_id=? AND origin!='manual'",
             [key],
@@ -471,6 +473,7 @@ pub(super) fn store(
             .execute((origin, key, name))?;
         }
     }
+    super::fields::replace(tx, feed, &changed)?;
     Ok(added)
 }
 
