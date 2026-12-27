@@ -20,6 +20,7 @@
 | `fft tags`, `fft tag` | List and edit [tags](#tags) |
 | `fft retention` | Delete old articles [automatically](#entry-retention) |
 | `fft transforms` | Choose plugins that [edit or drop](#transforms) articles |
+| `fft extract-fields` | [Preview or save fields](#extract-fields-from-stored-articles) from one feed's stored articles |
 | `fft plugin` | [Develop](#develop-a-plugin) and inspect plugins |
 | `fft config` | Check the [configuration](configuration.md) and show where it is |
 | `fft set-password` | Set the password for [remote access](remote-access.md#password) |
@@ -234,6 +235,44 @@ Use `--set '[]'` to clear the selected list. fft checks the files and options be
 the list. Assignments leave subscription identity and existing articles intact.
 See the [examples](../examples/README.md) and the [API reference](plugin-api.md#transform).
 The reader API has [the same lists](api.md#transforms-and-plugins), and `fft plugin list` as GET /api/plugins.
+
+## Extract fields from stored articles
+
+To fill in or recompute fields after assigning a transform, preview the changes first.
+These commands assume the [Hacker News transform](../examples/README.md#hacker-news) on feed 12.
+
+```sh
+fft extract-fields 12 hackernews --limit 25
+fft extract-fields 12 hackernews --limit 25 --apply
+```
+
+Use a plugin assigned exactly once across the global and feed transform lists.
+Its field declarations must match the feed's catalog. If they differ, check the
+file and assignments. A full refresh or reassignment updates the catalog and
+can remove values for deleted or retyped keys.
+
+Each run reads one page, newest arrivals first. The default is 50 articles.
+`--limit` accepts 1–100. Large articles can shorten a page. If the report gives
+`--before 123`, use `fft extract-fields 12 hackernews --limit 25 --before 123` to
+preview the next page. Add `--apply` to save that page. Apply reads current
+data and runs the plugin again. New arrivals can change the first page.
+
+Only the selected transform runs, with its assigned options. HTTP, plugin
+storage and logging are unavailable. Returned article edits and tags have no
+effect. A drop, no values or unchanged values count as a skip. Only explicit,
+changed values are saved. Missing keys keep any previous values, even when
+the plugin also serves as the source. Stored HTML may already have been
+rewritten or shortened. Extraction cannot recover missing text or fresher counts.
+
+With `--json`, the report includes `feed_id`, `plugin`, `preview`, counts of `updated`,
+`skipped` and `failed` entries, and `next_before` (null at the end). Each item in
+`entries` has an `id`, a `status` and the changed `fields`, skip `reason` or `error`.
+In a preview, updated means would update. Treat plugin output as private.
+A failed entry gives exit 1 even when other entries succeeded. Successful
+changes on one page commit together. If a concurrent change invalidates the
+page, fft reports the proposed writes as failures and saves none. Retry the
+same page after a conflict or interruption. Repeating unchanged observations
+makes no writes.
 
 ## Develop a plugin
 

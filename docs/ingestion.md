@@ -435,6 +435,39 @@ use `feeds::fields::definitions` and `feeds::fields::values` inside the same rea
 Storage is bounded by live articles and current plugin declarations, with at most 16 fields
 per plugin per feed, 1 KiB per text value and no history.
 
+### Stored article extraction (T523)
+
+`feeds::ExtractFields::run` backs [`fft extract-fields`](cli.md#extract-fields-from-stored-articles).
+The default CLI action previews proposed values. Apply is a separate invocation.
+Require one transform assignment by name across both scopes, so there is one
+unambiguous set of options. A source alone cannot extract fields from a stored
+article. Never call fetch, discover declarations for other plugins or replay
+the editing chain.
+
+Read the feed config, assignment, transform change counter, selected catalog,
+article inputs, publisher hashes and selected observations in a short transaction.
+Use descending arrival IDs with an exclusive continuation. Stop at the page
+limit (at most 100) or after reaching 8 MiB of input text, including the article
+that crossed the threshold. A worker size failure still advances the cursor.
+Use the latest remembered publisher ID as in plugin tests. Stored HTML may
+already include edits and omissions.
+
+Release the reader before loading or running the plugin. Use the assigned
+transform sandbox with no host services. Check the executing manifest on
+every call and validate `fields` with the ingestion validator. Keep only explicit
+changes by qualified key. Omission preserves a value, as the stored data may
+be incomplete. Ignore edits and tags. A nil return skips the article. An error
+leaves its observations intact and does not affect the feed's diagnostics.
+
+Apply checks the snapshot again under BEGIN IMMEDIATE, anchored at the first
+ID to allow newer arrivals. A change to any transform list in the library
+invalidates the page, even removal followed by identical reassignment.
+So do a changed subscription config, declaration, input, fingerprint or selected
+observation, or a missing feed or article. Read state, stars and tags are
+independent. Upsert only changed observations in one transaction, with the
+usual edited events. A crash cannot commit half a page. No scheduling,
+identity, payload or catalog writes.
+
 ## Tag edits
 
 Each visible assignment has one or more origins in `entry_tags`. Count distinct

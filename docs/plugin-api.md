@@ -165,6 +165,12 @@ fft reloads the plugin for every call. During one fetch, keep each field's type 
 [limit](#limits) on distinct keys per plugin across all calls. A transform that returns an entry with a
 conflicting declaration fails even if it omitted the value. A label change keeps the key and type.
 
+For [explicit extraction from stored articles](cli.md#extract-fields-from-stored-articles),
+fft invokes just the assigned transform. HTTP, KV and log calls raise errors.
+Only returned `fields` can update the library. Return nil to skip the article.
+An omitted field keeps its previous observation. The input may already reflect
+edits made by this or another transform.
+
 ## Context
 
 Both hooks get a fresh `ctx`. Its functions take a dot, as in `ctx.log("hi")`. The methods of pages and elements

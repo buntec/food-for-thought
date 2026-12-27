@@ -2,6 +2,7 @@
 mod css;
 pub use css::{CssSelectors, SelectorError, SelectorField};
 pub(crate) mod fields;
+pub use fields::extract::{ExtractFields, Extraction, ExtractionReport};
 pub use fields::{FieldDefinition, FieldType, FieldValue};
 mod folders;
 use folders::ensure_folder;

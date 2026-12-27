@@ -104,24 +104,27 @@ pub fn sample(dir: &Path, feed: i64) -> Result<(String, Vec<Entry>), StorageErro
     require_current_schema(&tx)?;
     let url = tx.query_row("SELECT url FROM feeds WHERE id=?", [feed], |r| r.get(0))?;
     let entries = tx
-        .prepare(
-            "SELECT e.*,
-        (SELECT substr(key,4) FROM entry_keys WHERE entry_id=e.id AND key GLOB 'id:*'
-         ORDER BY seen DESC,key LIMIT 1) AS source_id
-        FROM entries e WHERE feed_id=? ORDER BY id",
-        )?
-        .query_map([feed], |r| {
-            Ok(Entry {
-                source_id: r.get("source_id")?,
-                url: r.get("url")?,
-                title: r.get("title")?,
-                author: r.get("author")?,
-                published_at: r.get("published_at")?,
-                updated_at: r.get("updated_at")?,
-                content: r.get("content")?,
-                fields: Default::default(),
-            })
-        })?
+        .prepare(&format!("{STORED} WHERE e.feed_id=? ORDER BY e.id"))?
+        .query_map([feed], stored_entry)?
         .collect::<rusqlite::Result<_>>()?;
     Ok((url, entries))
+}
+
+/// Only the latest remembered publisher ID is available for a stored article.
+pub(super) const STORED: &str = "SELECT e.*,i.publisher_hash,
+    (SELECT substr(key,4) FROM entry_keys WHERE entry_id=e.id AND key GLOB 'id:*'
+     ORDER BY seen DESC,key LIMIT 1) AS source_id
+    FROM entries e JOIN entry_identities i ON i.id=e.id";
+
+pub(super) fn stored_entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
+    Ok(Entry {
+        source_id: r.get("source_id")?,
+        url: r.get("url")?,
+        title: r.get("title")?,
+        author: r.get("author")?,
+        published_at: r.get("published_at")?,
+        updated_at: r.get("updated_at")?,
+        content: r.get("content")?,
+        fields: Default::default(),
+    })
 }

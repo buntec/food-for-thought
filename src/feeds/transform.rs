@@ -138,6 +138,17 @@ pub(crate) fn output(
     )))
 }
 
+pub(super) fn input(entry: &Entry) -> Value {
+    debug_assert!(entry.fields.is_empty());
+    let mut input = serde_json::to_value(entry).expect("serializable entry");
+    let fields = input.as_object_mut().unwrap();
+    fields.retain(|_, v| !v.is_null());
+    if let Some(id) = fields.remove("source_id") {
+        fields.insert("id".into(), id);
+    }
+    input
+}
+
 impl PluginSource {
     /// Merge the hook's declarations into the same map for the whole fetch,
     /// starting with the source's definitions. Only explicit values overwrite.
@@ -150,14 +161,9 @@ impl PluginSource {
     ) -> Result<Option<(Entry, Vec<String>)>, crate::plugins::PluginError> {
         // Keep earlier contributions outside Luau, even for another use of this plugin.
         let mut contributions = std::mem::take(&mut current.fields);
-        let mut input = serde_json::to_value(&current).expect("serializable entry");
-        let fields = input.as_object_mut().unwrap();
-        fields.retain(|_, v| !v.is_null());
-        if let Some(id) = fields.remove("source_id") {
-            fields.insert("id".into(), id);
-        }
+        let input = input(&current);
         self.plugins
-            .transform(&self.host, name, config, &input, |value, manifest| {
+            .transform(Some(&self.host), name, config, &input, |value, manifest| {
                 let Some((mut entry, tags)) = output(value, &current, &manifest)? else {
                     return Ok(None);
                 };

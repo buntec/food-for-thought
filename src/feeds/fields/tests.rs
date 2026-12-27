@@ -561,3 +561,220 @@ async fn hackernews_reads_rss_descriptions_and_updates_the_same_story() {
     assert_eq!(new.fields[POINTS], FieldValue::Number(125.0));
     assert_eq!(new.fields[COMMENTS], FieldValue::Number(140.0));
 }
+
+#[tokio::test]
+async fn hackernews_extracts_stored_pages_without_refresh_and_retries_interrupted_writes() {
+    let mut lib = Library::new().await;
+    let db = &lib.db;
+    let plugins = &lib.source.plugins;
+    std::fs::copy(
+        "examples/hackernews.lua",
+        plugins.directory().join("hackernews.lua"),
+    )
+    .unwrap();
+    let feed = db
+        .add_feed(
+            feeds::FeedConfig::builtin("https://hnrss.org/frontpage".into()),
+            None,
+        )
+        .await
+        .unwrap();
+    lib.scheduler = Scheduler::new(
+        db.clone(),
+        Rss(include_bytes!("../../../examples/hackernews/frontpage.xml")),
+    )
+    .with_plugins(lib.source.clone());
+    lib.refresh(feed, 60).await;
+    lib.assign(Some(feed), r#"[{"name":"hackernews"}]"#).await;
+    lib.refresh(feed, 0).await;
+    let original = db.entries(feed).await.unwrap();
+    assert!(original.iter().all(|e| e.fields.is_empty()));
+    let start = lib.changes().await;
+    let run = |apply, before, limit| {
+        feeds::ExtractFields {
+            feed_id: feed,
+            plugin: "hackernews".into(),
+            before,
+            limit,
+            apply,
+        }
+        .run(db, plugins)
+    };
+    let preview = run(false, None, 100).await.unwrap();
+    assert_eq!(
+        (preview.updated, preview.skipped, preview.failed),
+        (58, 2, 0)
+    );
+    assert!(preview.preview && preview.next_before.is_none());
+    assert_eq!(db.entries(feed).await.unwrap(), original);
+    assert_eq!(lib.changes().await, start);
+
+    // An interruption after a successful INSERT cannot leave half a page.
+    db.write(|db| {
+        db.execute_batch(
+            "CREATE TRIGGER interrupt BEFORE INSERT ON entry_fields
+        WHEN EXISTS(SELECT 1 FROM entry_fields)
+        BEGIN SELECT raise(ABORT,'interrupted'); END;",
+        )
+    })
+    .await
+    .unwrap();
+    assert!(run(true, None, 10).await.is_err());
+    assert_eq!(db.entries(feed).await.unwrap(), original);
+    assert_eq!(lib.changes().await, start);
+    db.write(|db| db.execute_batch("DROP TRIGGER interrupt"))
+        .await
+        .unwrap();
+    let first = run(true, None, 10).await.unwrap();
+    assert_eq!(first.next_before, Some(original[50].id));
+    let rest = run(true, first.next_before, 100).await.unwrap();
+    assert_eq!(first.updated + rest.updated, 58);
+    assert_eq!(first.skipped + rest.skipped, 2);
+    assert_eq!(rest.next_before, None);
+    let stored = db.entries(feed).await.unwrap();
+    let clock = stored
+        .iter()
+        .find(|e| e.title.as_deref() == Some("Ask HN: How do you test a clock?"))
+        .unwrap();
+    assert_eq!(clock.fields["hackernews.points"], FieldValue::Number(99.0));
+    assert_eq!(
+        clock.fields["hackernews.comments"],
+        FieldValue::Number(27.0)
+    );
+    let after = lib.changes().await;
+    assert_eq!(after.0, start.0);
+    assert!(after.1 > start.1);
+    let again = run(true, None, 100).await.unwrap();
+    assert_eq!((again.updated, again.skipped, again.failed), (0, 60, 0));
+    assert_eq!(lib.changes().await, after);
+    lib.refresh(feed, 0).await;
+    assert_eq!(db.entries(feed).await.unwrap(), stored);
+}
+
+#[tokio::test]
+async fn extraction_uses_stored_edits_and_only_changes_explicit_valid_fields() {
+    let lib = Library::new().await;
+    let db = &lib.db;
+    let plugins = &lib.source.plugins;
+    lib.publish(
+        r#"{id="a",title="A",content="original",fields={points=12}},
+        {id="b",title="B"},{id="c",title="C"},{id="d",title="D"},{id="e",title="E"}"#,
+    );
+    lib.install(
+        "edit",
+        r#"transform=function(_,e)
+        if e.content then e.content="stored" end
+        e.tags={"editor"} return e end"#,
+    );
+    lib.assign(None, r#"[{"name":"edit"}]"#).await;
+    let feed = lib.subscribe().await;
+    let id = db.entries(feed).await.unwrap().last().unwrap().id;
+    db.set_entry_state(id, Some(true), Some(true))
+        .await
+        .unwrap();
+    db.change_tags(TagChange::Add {
+        name: "manual".into(),
+        ids: vec![id],
+    })
+    .await
+    .unwrap();
+    let install = |output: &str| {
+        lib.install(
+            "rank",
+            &format!(
+                r#"
+        fields={{score={{type="number",label="Score"}}, ok={{type="boolean",label="OK"}}}},
+        config={{n="number"}},
+        transform=function(ctx,e)
+            assert(e.fields==nil and e.tags==nil and ctx.config.url=="https://example.org/")
+            if e.id=="b" then return nil end
+            if e.id=="c" then error("bad story") end
+            if e.id=="d" then return {{fields={{score="12"}}}} end
+            if e.id=="e" then return {{fields={{foreign=42}}}} end
+            assert(e.id=="a" and e.content=="stored")
+            e.title="overwrite" e.content=nil e.tags={{"plugin"}} e.id="other"
+            e.fields={output}
+            return e
+        end"#
+            ),
+        )
+    };
+    install("{score=ctx.config.n,ok=false}");
+    let run = |plugin: &str| {
+        feeds::ExtractFields {
+            feed_id: feed,
+            plugin: plugin.into(),
+            before: None,
+            limit: 10,
+            apply: true,
+        }
+        .run(db, plugins)
+    };
+    assert!(run("news").await.is_err()); // No fetch on a source-only assignment.
+    assert!(run("rank").await.is_err());
+    assert!(run("edit").await.is_err());
+    let list = r#"[{"name":"rank","config":{"n":9}}]"#;
+    lib.assign(Some(feed), list).await;
+    // Executing other assignments would fail this operation.
+    lib.install("edit", "transform=function() error('unexpected') end");
+    let mut expected = db.entries(feed).await.unwrap();
+    let before = format!("{:?}", db.feed(feed).await.unwrap());
+    let fingerprints = || {
+        db.read(|db| {
+            db.prepare("SELECT publisher_hash FROM entry_identities ORDER BY id")?
+                .query_map([], |r| r.get::<_, Vec<u8>>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+    };
+    let hashes = fingerprints().await.unwrap();
+    let report = run("rank").await.unwrap();
+    assert_eq!((report.updated, report.skipped, report.failed), (1, 1, 3));
+    for detail in [
+        "drop ignored",
+        "bad story",
+        "finite number",
+        "undeclared fields.foreign",
+    ] {
+        assert!(format!("{report:?}").contains(detail), "{report:?}");
+    }
+    let a = expected.last_mut().unwrap();
+    assert_eq!(a.fields["news.points"], FieldValue::Number(12.0));
+    a.fields
+        .insert("rank.score".into(), FieldValue::Number(9.0));
+    a.fields
+        .insert("rank.ok".into(), FieldValue::Boolean(false));
+    assert_eq!(db.entries(feed).await.unwrap(), expected);
+    install("{score=0}");
+    assert_eq!(run("rank").await.unwrap().updated, 1);
+    expected
+        .last_mut()
+        .unwrap()
+        .fields
+        .insert("rank.score".into(), FieldValue::Number(0.0));
+    for output in ["{}", "{ok=12}", "{score=99,other=true}"] {
+        install(output);
+        assert_eq!(run("rank").await.unwrap().updated, 0);
+        assert_eq!(db.entries(feed).await.unwrap(), expected);
+    }
+    assert_eq!(format!("{:?}", db.feed(feed).await.unwrap()), before);
+    assert_eq!(fingerprints().await.unwrap(), hashes);
+    let tags = db.tags().await.unwrap();
+    assert_eq!(tags.len(), 2);
+    assert!(
+        tags.iter()
+            .any(|tag| tag.name == "manual" && tag.count == 1)
+    );
+    assert!(
+        tags.iter()
+            .any(|tag| tag.name == "editor" && tag.count == 5)
+    );
+    lib.assign(None, list).await;
+    assert!(run("rank").await.is_err());
+    lib.assign(None, "[]").await;
+    lib.install(
+        "rank",
+        r#"fields={score={type="text",label="Score"}},transform=function() return nil end"#,
+    );
+    assert!(run("rank").await.is_err());
+    assert_eq!(db.entries(feed).await.unwrap(), expected);
+}

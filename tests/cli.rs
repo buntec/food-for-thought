@@ -1467,6 +1467,92 @@ mod subscriptions {
     const JSON: &str = r#"{"version":"https://jsonfeed.org/version/1","title":"Notes","items":[{"id":"1","title":"Note","content_text":"Hello","date_published":"2025-01-01T00:00:00Z"}]}"#;
 
     #[tokio::test]
+    async fn extract_fields_is_offline_previews_and_reports_partial_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let dir = root.join("config/plugins");
+        std::fs::create_dir_all(&dir).unwrap();
+        let called = Arc::new(AtomicBool::new(false));
+        let marker = called.clone();
+        let site = serve_fixture(Router::new().route("/", get(|| async { RSS })).route(
+            "/probe",
+            get(move || {
+                marker.store(true, Ordering::SeqCst);
+                async { "unexpected" }
+            }),
+        ))
+        .await;
+        run(root, &["add", &site], 0).await;
+        std::fs::write(
+            dir.join("score.lua"),
+            r#"
+            return {api_version=1,name="score",hosts={"127.0.0.1"},
+                fields={x={type="number",label="X"}},
+                transform=function(ctx,e)
+                    if e.title=="Old" then ctx.kv.set("key","new") end
+                    assert(not pcall(ctx.kv.get, "key"))
+                    assert(not pcall(ctx.http.get, ctx.config.url.."probe"))
+                    assert(not pcall(ctx.log, "secret"))
+                    e.fields={x=42}
+                    return e
+                end}"#,
+        )
+        .unwrap();
+        run(
+            root,
+            &["transforms", "--all", "--set", r#"[{"name":"score"}]"#],
+            0,
+        )
+        .await;
+        let db = fft_core::storage::Storage::open(root.join("data"))
+            .await
+            .unwrap();
+        db.write(|db| db.execute("INSERT INTO plugin_kv VALUES('score','key','original')", []))
+            .await
+            .unwrap();
+        let preview = run(root, &["extract-fields", "1", "score", "--limit", "1"], 0).await;
+        assert_eq!(preview["preview"], true);
+        assert_eq!(preview["next_before"], 2);
+        assert_eq!(
+            preview["entries"][0],
+            json!({"id":2,"status":"updated","fields":{"score.x":42.0}})
+        );
+        assert!(db.entry_fields(vec![1, 2]).await.unwrap().is_empty());
+        let applied = run(root, &["extract-fields", "1", "score", "--apply"], 1).await;
+        assert_eq!(applied["preview"], false);
+        assert_eq!(applied["failed"], 1);
+        assert_eq!(applied["updated"], 1);
+        assert_eq!(applied["skipped"], 0);
+        assert!(
+            applied["entries"][1]["error"]
+                .as_str()
+                .unwrap()
+                .contains("host unavailable")
+        );
+        let fields = db.entry_fields(vec![1, 2]).await.unwrap();
+        assert_eq!(fields.len(), 1);
+        assert_eq!(
+            fields[&2]["score.x"],
+            fft_core::feeds::FieldValue::Number(42.0)
+        );
+        let retry = run(
+            root,
+            &["extract-fields", "1", "score", "--before", "2", "--apply"],
+            1,
+        )
+        .await;
+        assert_eq!(retry["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(retry["entries"][0]["id"], 1);
+        assert!(retry["next_before"].is_null());
+        assert_eq!(db.read(|db| db.query_row("SELECT value FROM plugin_kv",[],|r|r.get::<_,String>(0))).await.unwrap(),"original");
+        assert!(!called.load(Ordering::SeqCst));
+        assert!(db.feed(1).await.unwrap().last_error.is_none());
+        for bad in ["0", "101"] {
+            run(root, &["extract-fields", "1", "score", "--limit", bad], 2).await;
+        }
+    }
+
+    #[tokio::test]
     async fn transforms_preserve_builtin_fields_outside_the_source_schema() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();

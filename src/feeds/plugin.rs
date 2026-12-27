@@ -149,7 +149,7 @@ fn seconds(v: &Value, key: &str, previous: Option<i64>) -> Result<i64, String> {
 
 pub(crate) const TEXT_LIMIT: usize = 1024;
 
-fn article_fields(
+pub(super) fn article_fields(
     value: Option<Value>,
     manifest: &Manifest,
 ) -> Result<BTreeMap<String, FieldValue>, String> {

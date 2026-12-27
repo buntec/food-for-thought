@@ -2,9 +2,10 @@ use crate::CliError;
 use fft_core::{
     feeds::{
         AddressChange, AddressError, Candidate, ConfigChange, ConfigError, CssSelectors,
-        DEFAULT_INTERVAL, Discovery, Entry, EntryFilter, FeedChange, FeedChangeError, FeedConfig,
-        FeedSource, MarkRead, PluginSource, Refresh, Scheduler, Skip, SourceSettings, StateChange,
-        TransformError, clean_name, discover, find_address, find_config, subscribe_plugin,
+        DEFAULT_INTERVAL, Discovery, Entry, EntryFilter, ExtractFields, Extraction,
+        ExtractionReport, FeedChange, FeedChangeError, FeedConfig, FeedSource, MarkRead,
+        PluginSource, Refresh, Scheduler, Skip, SourceSettings, StateChange, TransformError,
+        clean_name, discover, find_address, find_config, subscribe_plugin,
     },
     network::NetworkConfig,
     plugins::Plugins,
@@ -120,6 +121,22 @@ pub enum Command {
         /// Ordered array of objects with a name and optional config
         #[arg(long, value_name = "JSON")]
         set: Option<String>,
+    },
+    /// Preview field changes from stored articles using one assigned transform offline
+    ExtractFields {
+        /// Feed ID
+        id: i64,
+        /// Assigned transform name
+        plugin: String,
+        /// Save changed values. By default only preview
+        #[arg(long)]
+        apply: bool,
+        /// Maximum number of articles, newest arrivals first
+        #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(u32).range(1..=100))]
+        limit: u32,
+        /// Continue before this entry ID (exclusive)
+        #[arg(long, value_parser = clap::value_parser!(i64).range(1..))]
+        before: Option<i64>,
     },
     /// Import subscriptions from an OPML file without fetching them
     Import { file: std::path::PathBuf },
@@ -356,6 +373,54 @@ fn feed_error(id: Option<i64>, error: StorageError) -> CliError {
     error.into()
 }
 
+fn transform_error(id: Option<i64>, error: TransformError) -> CliError {
+    match error {
+        TransformError::Invalid(message) => CliError::Message(plain(&message)),
+        TransformError::Storage(e) => feed_error(id, e),
+    }
+}
+
+fn print_extraction(report: ExtractionReport, json: bool) -> Result<()> {
+    let mut out = io::stdout().lock();
+    if json {
+        writeln!(out, "{}", json!(report))?;
+    } else {
+        let action = if report.preview {
+            "would update"
+        } else {
+            "updated"
+        };
+        if report.preview {
+            writeln!(out, "Preview only. Use --apply to save changes.")?;
+        }
+        for entry in report.entries {
+            match entry {
+                Extraction::Updated { id, fields } => {
+                    writeln!(out, "{id}  {action}  {}", plain(&json!(fields).to_string()))?
+                }
+                Extraction::Skipped { id, reason } => writeln!(out, "{id}  skipped  {reason}")?,
+                Extraction::Failed { id, error } => {
+                    writeln!(out, "{id}  failed  {}", plain(&error))?
+                }
+            }
+        }
+        writeln!(
+            out,
+            "{action} {} entries, skipped {}, failed {}",
+            report.updated, report.skipped, report.failed
+        )?;
+        if let Some(id) = report.next_before {
+            writeln!(out, "Continue with --before {id}")?;
+        }
+    }
+    if report.failed > 0 {
+        return Err(CliError::Message(
+            "field extraction failed for one or more entries".into(),
+        ));
+    }
+    Ok(())
+}
+
 impl Command {
     /// Checks that clap can't make: IDs given in several groups, for example
     /// around a global option, count together, and --html conflicts with the
@@ -395,6 +460,26 @@ impl Command {
     ) -> Result<()> {
         let interactive = interactive(json);
         match self {
+            Self::ExtractFields {
+                id,
+                plugin,
+                apply,
+                limit,
+                before,
+            } => {
+                let request = ExtractFields {
+                    feed_id: id,
+                    plugin,
+                    apply,
+                    limit,
+                    before,
+                };
+                let report = request
+                    .run(&db, &plugins)
+                    .await
+                    .map_err(|e| transform_error(Some(id), e))?;
+                print_extraction(report, json)
+            }
             Self::Transforms { id, set, .. } => {
                 let Some(set) = set else {
                     let steps = db.transforms(id).await.map_err(|e| feed_error(id, e))?;
@@ -405,10 +490,7 @@ impl Command {
                 let count = db
                     .assign_transforms(Some(&plugins), id, &set)
                     .await
-                    .map_err(|e| match e {
-                        TransformError::Invalid(message) => CliError::Message(plain(&message)),
-                        TransformError::Storage(e) => feed_error(id, e),
-                    })?;
+                    .map_err(|e| transform_error(id, e))?;
                 if json {
                     writeln!(io::stdout(), "{}", json!({"feed_id":id,"transforms":count}))?;
                 } else {
