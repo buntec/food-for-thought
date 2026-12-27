@@ -41,5 +41,10 @@
     "typescript-eslint": "^8.0.0",
     "vite": "^8.0.0",
     "vitest": "^4.1.0"
+  },
+  "overrides": {
+    "linkedom": {
+      "htmlparser2": "^11.0.0"
+    }
   }
 }
