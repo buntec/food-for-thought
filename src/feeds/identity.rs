@@ -259,16 +259,18 @@ pub(super) struct Item {
 }
 
 // Older databases contain only publisher payloads. Compare those directly
-// until the first post-migration observation seeds the fingerprint.
+// until the first post-migration observation seeds the fingerprint. Any
+// source fields are new because the legacy payload could not include them.
 fn changed(tx: &Transaction<'_>, id: i64, entry: &Entry, hash: &[u8; 32]) -> Result<bool> {
-    Ok(tx.prepare_cached("SELECT CASE WHEN publisher_hash IS NULL THEN
+    Ok(tx.prepare_cached("SELECT CASE WHEN publisher_hash IS NULL THEN ?10 OR
         (url,title,author,published_at,updated_at,content,
           (SELECT key FROM entry_keys WHERE entry_id=?1 AND key GLOB 'id:*' ORDER BY seen DESC LIMIT 1))
         IS NOT (?2,?3,?4,?5,?6,?7,?8)
         ELSE publisher_hash IS NOT ?9 END
         FROM entry_identities JOIN entries USING(id) WHERE id=?1")?
         .query_row(params![id,entry.url,entry.title,entry.author,entry.published_at,
-            entry.updated_at,entry.content,nonempty(&entry.source_id).map(|s|format!("id:{s}")),hash],
+            entry.updated_at,entry.content,nonempty(&entry.source_id).map(|s|format!("id:{s}")),hash,
+            !entry.fields.is_empty()],
             |r|r.get(0)).optional()?.unwrap_or(false))
 }
 
@@ -480,6 +482,59 @@ mod tests {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+
+    #[tokio::test]
+    async fn source_fields_change_the_publisher_fingerprint_but_keep_the_identity() {
+        use crate::feeds::FieldValue;
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = Storage::open(dir.path()).await.unwrap();
+        let config = FeedConfig::builtin("https://example.org/".into());
+        let feed = db.add_feed(config, None).await.unwrap();
+        db.write(move |db| {
+            let tx = db.transaction()?;
+            let mut entry = Entry {
+                title: Some("Story".into()),
+                ..Default::default()
+            };
+            let observe = |entry: &Entry| plan(&tx, feed, std::slice::from_ref(entry));
+            let first = observe(&entry)?;
+            // The pre-fields publisher fingerprint must still match on upgrade.
+            let previous = concat!(
+                r#"{"source_id":null,"url":null,"title":"Story","author":null,"#,
+                r#""published_at":null,"updated_at":null,"content":null}"#,
+            );
+            let hash: [u8; 32] = Sha256::digest(previous).into();
+            assert_eq!(first.items[0].hash, hash);
+            assert_eq!(store(&tx, feed, std::slice::from_ref(&entry), first)?, 1);
+            let original = observe(&entry)?;
+            let id = original.items[0].existing.unwrap();
+            assert!(!original.items[0].changed);
+
+            tx.execute(
+                "UPDATE entry_identities SET publisher_hash=NULL WHERE id=?1",
+                [id],
+            )?;
+            assert!(!observe(&entry)?.items[0].changed);
+            // First observation on a legacy row, then a value-only update and removal.
+            for points in [Some(0.0), Some(42.0), None] {
+                entry.fields.clear();
+                if let Some(n) = points {
+                    entry
+                        .fields
+                        .insert("scores.points".into(), FieldValue::Number(n));
+                }
+                let update = observe(&entry)?;
+                assert_eq!(update.items[0].existing, Some(id));
+                assert!(update.items[0].changed, "{points:?}");
+                assert_eq!(store(&tx, feed, std::slice::from_ref(&entry), update)?, 0);
+                assert!(!observe(&entry)?.items[0].changed);
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
 
     #[tokio::test]
     async fn work_per_entry_stays_bounded_as_shared_history_grows() {

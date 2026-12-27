@@ -1,7 +1,7 @@
 //! Installed plugin files and where the library uses them, for `fft plugin list`
 //! and GET /api/plugins.
 use super::{Manifest, Plugins};
-use crate::feeds::preview::Inventory;
+use crate::feeds::{FieldDefinition, preview::Inventory};
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, btree_map::Entry},
@@ -41,6 +41,8 @@ pub struct PluginInfo {
     /// Declared options by name, with their type: `string`, `number` or
     /// `boolean`, and a trailing `?` if optional.
     pub config: BTreeMap<String, String>,
+    /// Article field declarations by plugin-qualified key.
+    pub fields: BTreeMap<String, FieldDefinition>,
     pub feeds: Vec<PluginUsage>,
     /// Broken files, missing files or hooks, invalid options and the last refresh errors of
     /// feeds that use it. Paths include the file and line.
@@ -76,6 +78,7 @@ impl Plugins {
                     }
                     row.hosts = m.hosts.clone();
                     row.config = m.config.clone();
+                    row.fields = m.fields.clone();
                     row.manifest = Some(m);
                 }
                 Err(e) => {

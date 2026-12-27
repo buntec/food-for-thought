@@ -252,7 +252,9 @@ To read a plugin's declaration, fft runs the top level of its file in the [plugi
 as the CLI does. These routes never call a `fetch` or `transform` hook. GET /plugins loads every `.lua` file in
 the config directory's `plugins` folder. `hooks` has `fetch` for a
 source and `transform` for a transform, or both. `config` declares the options by name, with type `string`,
-`number` or `boolean`, ending in `?` if optional. `feeds` lists where it is assigned: a source subscription has
+`number` or `boolean`, ending in `?` if optional. `fields` maps qualified article keys such as
+`scores.points` to their [declarations](plugin-api.md#articlefield) with `type` and `label`. It is empty if no
+fields are declared or the plugin cannot load. `feeds` lists where it is assigned: a source subscription has
 the hook `fetch`, a transform the hook `transform`, and the global list has `global: true` and a null `id`.
 `problems` has broken files, assignments to missing files or hooks, options that no longer match and the
 last refresh errors of the feeds that use the plugin. A broken file has a null `api_version`. Show problems as

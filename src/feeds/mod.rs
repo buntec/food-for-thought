@@ -1,6 +1,8 @@
 //! Feed ingestion. All dates are Unix seconds.
 mod css;
 pub use css::{CssSelectors, SelectorError, SelectorField};
+mod fields;
+pub use fields::{FieldDefinition, FieldType, FieldValue};
 mod folders;
 use folders::ensure_folder;
 pub use folders::{Folder, FolderSummary};
@@ -39,6 +41,7 @@ mod tests;
 use crate::storage::{Storage, StorageError};
 use rusqlite::{Row, params};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::pin::Pin;
 
 /// How many entries of one response to use, in the publisher's order, which usually
@@ -95,10 +98,15 @@ pub struct Entry {
     pub updated_at: Option<i64>,
     /// Original, potentially unsafe HTML.
     pub content: Option<String>,
+    /// Validated contributions by plugin-qualified key. Preserve old publisher hashes when empty.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub fields: BTreeMap<String, FieldValue>,
 }
 
 #[derive(Debug, Default)]
 pub struct FetchResult {
+    /// Qualified declarations, including fields omitted by every entry.
+    pub field_definitions: BTreeMap<String, FieldDefinition>,
     pub entries: Vec<Entry>,
     /// None preserves the previous details (e.g. HTTP 304).
     pub details: Option<FeedDetails>,

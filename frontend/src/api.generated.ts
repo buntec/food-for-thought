@@ -76,6 +76,8 @@ export type PluginUsage = {
  * Null for the global transform list.
  */
 id: number | null, url: string | null, hook: PluginHook, global: boolean, };
+export type FieldType = "number" | "text" | "boolean" | "timestamp";
+export type FieldDefinition = { type: FieldType, label: string, };
 export type PluginInfo = { name: string,
 /**
  * Null if the file can't be loaded.
@@ -85,7 +87,11 @@ api_version: number | null, hooks: Array<PluginHook>, hosts: Array<string>,
  * Declared options by name, with their type: `string`, `number` or
  * `boolean`, and a trailing `?` if optional.
  */
-config: { [key in string]: string }, feeds: Array<PluginUsage>,
+config: { [key in string]: string },
+/**
+ * Article field declarations by plugin-qualified key.
+ */
+fields: { [key in string]: FieldDefinition }, feeds: Array<PluginUsage>,
 /**
  * Broken files, missing files or hooks, invalid options and the last refresh errors of
  * feeds that use it. Paths include the file and line.

@@ -378,6 +378,24 @@ does for the failed item. Both failed and skipped items stay as published until
 the publisher changes them. The retry deadline delays future fetches and
 does not trigger a backfill.
 
+## Article fields (T515)
+
+The host validates [article fields](plugin-api.md#articlefield) against the declaration returned by the same
+worker invocation. `Manifest.fields` and `FetchResult.field_definitions` map qualified keys to type and label,
+including declarations without values. The latter collects declarations from the source and transforms
+that return entries. It cannot describe a transform that never ran. Each transform must keep the types
+already declared in that batch and respect the per-plugin limit across calls. A conflict follows the
+transform failure path and leaves the previous declarations intact. `Entry.fields` carries typed values.
+Only source values enter the publisher fingerprint, before transforms. Empty maps serialize as absent to
+keep existing fingerprints stable. Both signs of numeric zero produce the same fingerprint. For a legacy
+entry without a publisher hash, any source values count as a change on first observation.
+Identity matching uses none of these fields.
+
+Each transform starts without `fields`. Its explicit values replace earlier ones for the same qualified
+key, including when a source also runs as a transform. Other keys survive fresh entry tables.
+Only a complete chain replaces the publisher entry in the batch. A failed or skipped chain keeps the
+source values, and a drop discards the edited payload as usual. Field storage is separate.
+
 ## Tag edits
 
 Each visible assignment has one or more origins in `entry_tags`. Count distinct

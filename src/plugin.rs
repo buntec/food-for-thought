@@ -211,6 +211,14 @@ fn print_list(rows: Vec<PluginInfo>, dir: &Path, json: bool) -> Result<()> {
                     .join(", "),
                 row.hosts.join(", ")
             )?;
+            for (key, declaration) in row.fields {
+                writeln!(
+                    out,
+                    "  field {key} ({}) {}",
+                    declaration.kind.as_str(),
+                    declaration.label.escape_debug()
+                )?;
+            }
             for feed in row.feeds {
                 match feed.id {
                     Some(id) => writeln!(
@@ -306,8 +314,12 @@ impl Test {
         let mut failure = None;
         if transform {
             options["url"] = url.into();
-            for (index, entry) in entries.iter().enumerate() {
-                match source.apply_transform(&m.name, &options, entry).await {
+            let mut definitions = Default::default();
+            for (index, entry) in entries.into_iter().enumerate() {
+                match source
+                    .apply_transform(&m.name, &options, entry, &mut definitions)
+                    .await
+                {
                     Ok(Some((entry, tags))) => {
                         let mut value = json!(entry);
                         value["tags"] = json!(tags);

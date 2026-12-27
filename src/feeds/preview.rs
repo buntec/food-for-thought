@@ -119,6 +119,7 @@ pub fn sample(dir: &Path, feed: i64) -> Result<(String, Vec<Entry>), StorageErro
                 published_at: r.get("published_at")?,
                 updated_at: r.get("updated_at")?,
                 content: r.get("content")?,
+                fields: Default::default(),
             })
         })?
         .collect::<rusqlite::Result<_>>()?;

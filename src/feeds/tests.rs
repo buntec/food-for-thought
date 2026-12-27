@@ -19,6 +19,7 @@ impl Source for Fake {
             }
             Ok(FetchResult {
                 truncated: false,
+                field_definitions: Default::default(),
                 entries: self.0.clone(),
                 details: Some(FeedDetails {
                     title: Some(format!("page {page}")),
@@ -69,6 +70,106 @@ fn item(id: &str, url: &str) -> Entry {
         url: Some(url.into()),
         ..Default::default()
     }
+}
+
+#[tokio::test]
+async fn prepare_merges_article_fields_only_for_complete_chains() {
+    use crate::{http::HttpClient, plugins::Plugins};
+
+    let (dir, db, id) = setup().await;
+    let plugins = Plugins::new(dir.path(), Default::default());
+    std::fs::create_dir(plugins.directory()).unwrap();
+    let install = |name: &str, body: &str| {
+        std::fs::write(
+            plugins.directory().join(format!("{name}.lua")),
+            format!("return {{api_version=1,name='{name}',hosts={{}},{body}}}"),
+        )
+        .unwrap();
+    };
+    install(
+        "news",
+        r#"
+        fields={points={type="number",label="Points"}},
+        fetch=function()
+            return {entries={
+                {id="ok",title="First",fields={points=0}},
+                {id="bad",title="Second",fields={points=2}}
+            }}
+        end"#,
+    );
+    install(
+        "global",
+        r#"
+        fields={paid={type="boolean",label="Paid"}},
+        transform=function(ctx,e)
+            return {title="Edited",fields={paid=false},tags={"edited"}}
+        end"#,
+    );
+    install(
+        "localize",
+        r#"
+        fields={points={type="text",label="Score"}},
+        transform=function(ctx,e)
+            assert(e.title=="Edited" and e.fields==nil)
+            return {title="Final",fields={points="many"}}
+        end"#,
+    );
+    install(
+        "optional",
+        r#"
+        fields={at={type="timestamp",label="Deadline"}},
+        transform=function(ctx,e)
+            if e.id=="bad" then error("broken") end
+            return e
+        end"#,
+    );
+    db.set_transforms(
+        None,
+        Transform::parse_list(r#"[{"name":"global"}]"#).unwrap(),
+    )
+    .await
+    .unwrap();
+    db.set_transforms(
+        Some(id),
+        Transform::parse_list(r#"[{"name":"localize"},{"name":"optional"}]"#).unwrap(),
+    )
+    .await
+    .unwrap();
+    let source = PluginSource::new(plugins, HttpClient::new().unwrap(), db.clone());
+    let config = FeedConfig {
+        url: "https://example.org".into(),
+        source: "plugin:news".into(),
+        config: json!({}),
+    };
+    let result = source.fetch(&config, &FetchState::default()).await.unwrap();
+    let published = result.entries[1].clone();
+    let batch = transform::prepare(&db, Some(id), &config.url, result, Some(&source))
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&batch.result.field_definitions).unwrap(),
+        json!({
+            "news.points":{"type":"number","label":"Points"},
+            "global.paid":{"type":"boolean","label":"Paid"},
+            "localize.points":{"type":"text","label":"Score"},
+            "optional.at":{"type":"timestamp","label":"Deadline"}
+        })
+    );
+    let [ok, failed] = batch.plan.items.as_slice() else {
+        panic!("expected two planned entries")
+    };
+    let edited = &batch.result.entries[ok.index];
+    assert_eq!(edited.title.as_deref(), Some("Final"));
+    assert_eq!(
+        edited.fields,
+        BTreeMap::from([
+            ("news.points".into(), FieldValue::Number(0.0)),
+            ("global.paid".into(), FieldValue::Boolean(false)),
+            ("localize.points".into(), FieldValue::Text("many".into())),
+        ])
+    );
+    assert_eq!(batch.result.entries[failed.index], published);
+    assert!(failed.changed && !failed.drop_entry && failed.tags.is_empty());
 }
 
 #[tokio::test]

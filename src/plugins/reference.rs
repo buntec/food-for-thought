@@ -79,7 +79,7 @@ fn rows(heading: &str) -> BTreeMap<String, String> {
         .lines()
         .filter_map(|l| {
             let (name, rest) = l.strip_prefix("| `")?.split_once("` | `")?;
-            Some((name.into(), rest.split_once("` |")?.0.into()))
+            Some((name.into(), rest.split_once("` |")?.0.replace("\\|", "|")))
         })
         .collect()
 }
@@ -93,7 +93,7 @@ fn context() -> (Lua, Table) {
     let lua = vm::sandbox(Arc::new(AtomicUsize::new(1)), || false).unwrap();
     api::install(&lua).unwrap();
     let manifest = serde_json::from_value(serde_json::json!({
-        "name": "site", "api_version": 1, "hosts": [], "config": {},
+        "name": "site", "api_version": 1, "hosts": [], "config": {}, "fields": {},
         "fetch": true, "fetch_line": 1, "transform": false, "transform_line": 1,
     }))
     .unwrap();
@@ -287,6 +287,7 @@ fn data_fields_match() {
         ("string", json!("https://example.org/")),
         ("number", json!(1)),
         ("boolean", json!(true)),
+        ("{[string]: number | string | boolean}", json!({"score": 1})),
         ("{string}", json!(["a"])),
         ("{Entry}", json!([{"title": "a"}])),
         ("{[string]: string}", json!({"a": "string"})),
@@ -300,13 +301,29 @@ fn data_fields_match() {
         }
         base
     };
+    let manifest = super::Manifest {
+        name: "sample".into(),
+        fields: BTreeMap::from([(
+            "sample.score".into(),
+            feeds::FieldDefinition {
+                kind: feeds::FieldType::Number,
+                label: "Score".into(),
+            },
+        )]),
+        ..Default::default()
+    };
     let transformed = |field: &str, value| {
         // An entry needs one of these two besides the field in question.
         let base = json!({"url": "https://example.org/", "title": "a"});
-        transform::output(with(base, field, value), &Default::default()).is_ok()
+        transform::output(with(base, field, value), &Default::default(), &manifest).is_ok()
     };
-    let fetched =
-        |field: &str, value| plugin::result(with(json!({"entries": []}), field, value)).is_ok();
+    let fetched = |field: &str, value| {
+        plugin::result(
+            with(json!({"entries": []}), field, value),
+            Default::default(),
+        )
+        .is_ok()
+    };
     let mut entry = plugin::ENTRY_FIELDS.to_vec();
     entry.push(transform::TAGS);
     check_fields("Entry", &entry, &samples, transformed);
@@ -317,7 +334,7 @@ fn data_fields_match() {
         let null = Some(serde_json::Value::Null);
         assert_eq!(transformed(field, null), *field != "tags", "{field}");
         let source = with(json!({"title": "a"}), field, Some(json!([])));
-        assert!(*field != "tags" || plugin::entry(source, None).is_err());
+        assert!(*field != "tags" || plugin::entry(source, None, &manifest).is_err());
     }
     for field in plugin::FEED_FIELDS {
         let null = Some(serde_json::Value::Null);
@@ -330,6 +347,10 @@ fn data_fields_match() {
         ("string", value("'sample'")),
         ("number", value("1")),
         ("boolean", value("true")),
+        (
+            "{[string]: ArticleField}",
+            value("{score = {type = 'number', label = 'Score'}}"),
+        ),
         ("{string}", value("{'example.org'}")),
         ("{[string]: string}", value("{option = 'string'}")),
         ("function", value("function() end")),
@@ -346,6 +367,21 @@ fn data_fields_match() {
         super::Manifest::parse("sample", &plugin).is_ok()
     };
     check_fields("Plugin", &manifest::FIELDS, &samples, parse);
+
+    let declared = rows("ArticleField");
+    assert_eq!(
+        declared.keys().cloned().collect::<BTreeSet<_>>(),
+        set(manifest::FIELD_MEMBERS)
+    );
+    assert_eq!(declared["label"], "string");
+    let editor = definitions();
+    for (member, kind) in &declared {
+        assert_eq!(editor["ArticleField"][member], format!(": {kind}"));
+    }
+    for kind in declared["type"].split(" | ") {
+        let sample = value(&format!("{{score = {{type = {kind}, label = 'Score'}}}}"));
+        assert!(parse("fields", Some(sample)), "{kind}");
+    }
 
     let config = definitions().remove("Config").unwrap();
     assert_eq!(
@@ -372,7 +408,10 @@ fn bounds_are_enforced() {
         (last + 1, false),
     ] {
         let entry = serde_json::json!({"title": "a", "updated_at": seconds});
-        assert_eq!(feeds::plugin::entry(entry, None).is_ok(), valid);
+        assert_eq!(
+            feeds::plugin::entry(entry, None, &Default::default()).is_ok(),
+            valid
+        );
     }
     let label = "a".repeat(manifest::LABEL_LIMIT);
     let mut longest = [label.as_str(); 4].join(".");
@@ -470,6 +509,10 @@ fn limits_match() {
         ("Plugin file", bytes(super::SOURCE_LIMIT as usize)),
         ("Plugin name", bytes(manifest::NAME_LIMIT)),
         ("Hosts, and options", manifest::DECLARATIONS.to_string()),
+        ("Article fields", manifest::FIELD_LIMIT.to_string()),
+        ("Article field key", bytes(manifest::NAME_LIMIT)),
+        ("Article field label", bytes(manifest::FIELD_LABEL_LIMIT)),
+        ("Article field text", bytes(feeds::plugin::TEXT_LIMIT)),
         ("Host name", bytes(manifest::HOST_LIMIT)),
         ("Part of a host", bytes(manifest::LABEL_LIMIT)),
         ("Dates", {

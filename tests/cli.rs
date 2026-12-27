@@ -581,6 +581,7 @@ mod serve {
         std::fs::write(
             dir.join("daily.lua"),
             r#"return {api_version=1,name="daily",hosts={"example.org"},
+            fields={points={type="number",label="Points"}},
             fetch=function(ctx) return {entries={}} end}"#,
         )
         .unwrap();
@@ -715,6 +716,11 @@ mod serve {
                 .contains("broken.lua:")
         );
         assert_eq!(plugins[1]["hooks"], json!(["fetch"]));
+        assert_eq!(
+            plugins[1]["fields"],
+            json!({"daily.points":{"type":"number","label":"Points"}})
+        );
+        assert_eq!(plugins[2]["fields"], json!({}));
         assert_eq!(plugins[1]["hosts"], json!(["example.org"]));
         assert_eq!(
             plugins[1]["feeds"],
@@ -3084,6 +3090,80 @@ mod subscriptions {
         )
         .await;
         assert!(!root.join("data").exists());
+    }
+
+    #[tokio::test]
+    async fn article_fields_in_plugin_tools_and_failed_chains() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let dir = root.join("config/plugins");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("scores.lua");
+        std::fs::write(&path, r#"return {name="scores",api_version=1,hosts={},
+            fields={points={type="number",label="Points"}, paid={type="boolean",label="Paid"},
+                    at={type="timestamp",label="Time"}, note={type="text",label="Note"}},
+            fetch=function()
+                return {entries={{title="Published",fields={points=-0.0,paid=false,at=253402300799,note="Hello"}},
+                    {title="Drop"}, {title="No fields"}}}
+            end,
+            transform=function(ctx,e)
+                assert(e.fields == nil)
+                if e.title == "Drop" then return nil end
+                e.fields={paid=false}
+                e.tags={"added"}
+                e.title="Edited"
+                return e
+            end}"#).unwrap();
+        let file = path.to_str().unwrap();
+        let text = super::success(super::fft(root).args(["plugin", "list"]));
+        assert!(text.contains("scores.points (number) Points"), "{text}");
+        let text = super::success(super::fft(root).args(["plugin", "test", file]));
+        assert!(text.contains(r#""scores.paid":false"#), "{text}");
+        let fetch = run(root, &["plugin", "test", file], 0).await;
+        assert_eq!(
+            fetch["entries"][0]["fields"],
+            json!({
+                "scores.points":0.0, "scores.paid":false, "scores.at":253402300799_i64, "scores.note":"Hello"
+            })
+        );
+        assert!(fetch["entries"][2].get("fields").is_none());
+        let transform = run(root, &["plugin", "test", file, "--transform"], 0).await;
+        assert_eq!(
+            transform["entries"][0]["fields"],
+            json!({"scores.paid":false})
+        );
+        assert_eq!(transform["entries"][0]["tags"], json!(["added"]));
+
+        std::fs::write(
+            dir.join("bad.lua"),
+            r#"return {name="bad",api_version=1,hosts={},
+            transform=function(ctx,e) e.fields={points=1} return e end}"#,
+        )
+        .unwrap();
+        let chain = r#"[{"name":"scores"},{"name":"bad"}]"#;
+        run(root, &["transforms", "--all", "--set", chain], 0).await;
+        run(root, &["add", "example.org", "--plugin", "scores"], 0).await;
+        let db = fft_core::storage::Storage::open(root.join("data"))
+            .await
+            .unwrap();
+        let error = db.feed(1).await.unwrap().last_error.unwrap();
+        assert!(
+            error.contains("entry 1") && error.contains("undeclared fields.points"),
+            "{error}"
+        );
+        let entries = db.entries(1).await.unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.title.as_deref() == Some("Published"))
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.title.as_deref() == Some("No fields"))
+        );
+        assert_eq!(run(root, &["tags"], 0).await, json!([]));
     }
 
     #[tokio::test]

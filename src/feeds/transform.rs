@@ -1,6 +1,8 @@
-use super::{Entry, FetchError, FetchResult, MAX_ENTRIES, PluginSource, identity, plugin};
+use super::{
+    Entry, FetchError, FetchResult, FieldDefinition, MAX_ENTRIES, PluginSource, identity, plugin,
+};
 use crate::{
-    plugins::Plugins,
+    plugins::{Manifest, Plugins},
     storage::{Storage, StorageError},
 };
 use rusqlite::params;
@@ -104,6 +106,7 @@ fn empty_config() -> Value {
 pub(crate) fn output(
     mut value: Value,
     previous: &Entry,
+    manifest: &Manifest,
 ) -> Result<Option<(Entry, Vec<String>)>, String> {
     if value.is_null() {
         return Ok(None);
@@ -123,32 +126,43 @@ pub(crate) fn output(
             .collect::<Result<_, _>>()?,
         _ => return Err("tags must be a dense array".into()),
     };
-    Ok(Some((plugin::entry(value, Some(previous))?, tags)))
+    Ok(Some((
+        plugin::entry(value, Some(previous), manifest)?,
+        tags,
+    )))
 }
 
 impl PluginSource {
+    /// Merge the hook's declarations into the same map for the whole fetch,
+    /// starting with the source's definitions. Only explicit values overwrite.
     pub async fn apply_transform(
         &self,
         name: &str,
         config: &Value,
-        current: &Entry,
+        mut current: Entry,
+        definitions: &mut std::collections::BTreeMap<String, FieldDefinition>,
     ) -> Result<Option<(Entry, Vec<String>)>, crate::plugins::PluginError> {
-        let mut input = serde_json::to_value(current).expect("serializable entry");
+        // Keep earlier contributions outside Luau, even for another use of this plugin.
+        let mut contributions = std::mem::take(&mut current.fields);
+        let mut input = serde_json::to_value(&current).expect("serializable entry");
         let fields = input.as_object_mut().unwrap();
         fields.retain(|_, v| !v.is_null());
         if let Some(id) = fields.remove("source_id") {
             fields.insert("id".into(), id);
         }
-        let mut result = self
-            .plugins
-            .transform(&self.host, name, config, &input, |value| {
-                output(value, current)
+        self.plugins
+            .transform(&self.host, name, config, &input, |value, manifest| {
+                let Some((mut entry, tags)) = output(value, &current, &manifest)? else {
+                    return Ok(None);
+                };
+                manifest.merge_fields(definitions)?;
+                entry.source_id = current.source_id;
+                // Last explicit value wins. Omission leaves earlier values intact.
+                contributions.extend(entry.fields);
+                entry.fields = contributions;
+                Ok(Some((entry, tags)))
             })
-            .await?;
-        if let Some((entry, _)) = &mut result {
-            entry.source_id = current.source_id.clone();
-        }
-        Ok(result)
+            .await
     }
 }
 
@@ -226,7 +240,15 @@ pub(super) async fn prepare(
             }
             let mut config = step.config.clone();
             config["url"] = url.into();
-            match source.apply_transform(&step.name, &config, &current).await {
+            match source
+                .apply_transform(
+                    &step.name,
+                    &config,
+                    current,
+                    &mut batch.result.field_definitions,
+                )
+                .await
+            {
                 Ok(Some((edited, tags))) => {
                     current = edited;
                     for tag in tags {
