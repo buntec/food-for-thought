@@ -22,15 +22,22 @@ return {
 
     transform = function(_ctx: Context, entry: Entry): Entry
         local html = entry.content or ""
-        -- Skip any story text before the discussion link.
-        local start = html:find("<p>%s*Comments URL:")
-        if start then
-            html = html:sub(start)
+        -- A story can quote another description. Use the last discussion link.
+        local start = 1
+        for position in html:gmatch("<p>%s*Comments URL:()") do
+            start = position
         end
-        entry.fields = {
-            points = count(html, "Points"),
-            comments = count(html, "#%s+Comments"),
-        }
+        local metadata = html:sub(start)
+        local fields: {[string]: number | string | boolean} = {}
+        local points = count(metadata, "Points")
+        local comments = count(metadata, "#%s+Comments")
+        if points ~= nil then
+            fields.points = points
+        end
+        if comments ~= nil then
+            fields.comments = comments
+        end
+        entry.fields = fields
         return entry
     end,
 }
