@@ -151,6 +151,10 @@ Omit a value with nil or `ctx.json.null`. Undeclared keys are errors even with J
 trimming and never converts between types. For example, use `tonumber` on a score taken from page text.
 The usual fetch and transform error rules apply.
 
+See [hackernews.lua](../examples/hackernews.lua) for a transform that reads two numbers from
+RSS description HTML, and [the example instructions](../examples/README.md#hacker-news) to try it offline
+or assign it to one subscription.
+
 fft collects contributions in order, starting with the source, then global and per-feed transforms.
 Each hook supplies only its own values. Returning a new entry table leaves earlier contributions intact.
 If a plugin runs more than once, including as both source and transform, its last explicit value for each key

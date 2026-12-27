@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/">
+<channel>
+  <title>Hacker News (sample front page)</title>
+  <link>https://news.example.org/</link>
+  <description>Synthetic stories for offline tests</description>
+  <item>
+    <dc:creator>watchmaker</dc:creator>
+    <title>Ask HN: How do you test a clock?</title>
+    <link>https://news.example.org/item?id=6000</link>
+    <guid isPermaLink="false">https://news.example.org/item?id=6000</guid>
+    <comments>https://news.example.org/item?id=6000</comments>
+    <pubDate>Fri, 18 Dec 2026 12:00:00 GMT</pubDate>
+    <description><![CDATA[<p>My <a href="https://example.org/clock/42">24-hour clock</a> prints these test results:</p>
+      <p>Points: 888</p><p># Comments: 777</p><hr>
+      <p>Comments URL: <a href="https://news.example.org/item?id=6000">https://news.example.org/item?id=6000</a></p>
+      <p>Points: 186</p>
+      <p># Comments: 150</p>]]></description>
+  </item>
+</channel>
+</rss>

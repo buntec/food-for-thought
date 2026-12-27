@@ -283,6 +283,12 @@ fft transforms 2 --set '[{"name":"harbour"}]'
 `--set` replaces the feed's whole list of transforms. From now on new and changed notices get the tag. Existing ones
 stay as they are.
 
+Transforms can also add [typed article fields](plugin-api.md#articlefield) to an ordinary RSS feed.
+The [Hacker News example](../examples/README.md#hacker-news) shows how to test, copy and assign
+a transform to your existing front page subscription. It reads Points and Comments from the HTML
+in `entry.content` without fetching the linked pages. Run `fft refresh ID` or wait for the next refresh.
+Existing stories acquire values when the publisher changes them. Counts stop updating when a story leaves the feed.
+
 ### 7. Clean up
 
 Stop the site with Ctrl-C. Copy anything you want to keep to the `plugins` folder of your real
