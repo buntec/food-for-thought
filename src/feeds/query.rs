@@ -260,7 +260,21 @@ fn read_ids(
 
 impl Scope<'_> {
     fn narrow(&self, sql: &mut String, args: &mut Vec<Value>, ordered: Option<&str>) {
-        self.filter.narrow(sql, args);
+        // The feed is fixed. Probe its folder once and check tag membership
+        // by entry ID. The general IN subqueries can build library-wide lists
+        // on every page and displace the ordered field scan.
+        let mut filter = *self.filter;
+        if let Some(folder) = filter.folder_id.take() {
+            sql.push_str(" AND (SELECT folder_id FROM feeds WHERE id=?)=?");
+            args.extend([self.feed.into(), folder.into()]);
+        }
+        if let Some(tag) = filter.tag_id.take() {
+            sql.push_str(
+                " AND EXISTS (SELECT 1 FROM entry_tags WHERE entry_id=s.entry_id AND tag_id=?)",
+            );
+            args.push(tag.into());
+        }
+        filter.narrow(sql, args);
         for p in &self.predicates {
             // On the ordered scan the observation is already in scope, so a
             // range on the sort key can use the same covering index.

@@ -481,6 +481,25 @@ async fn query_plans_seek_ordered_values_and_probe_other_fields_by_entry() {
             plan.contains("PRIMARY KEY (entry_id=? AND key=?)"),
             "{plan}"
         );
+        // Checking one feed and a page of IDs must not enumerate every
+        // feed in the folder or every article with this tag.
+        let mut tagged = q.clone();
+        tagged.filter.folder_id = Some(1);
+        tagged.filter.tag_id = Some(1);
+        let (scope, _) = tagged.scope(&tx, Some(&cursor))?;
+        let plan = explain(scope.ordered(tagged.sort.as_ref().unwrap(), 11, 51)?)?;
+        assert!(!plan.contains("LIST SUBQUERY"), "{plan}");
+        assert!(plan.contains("(value,entry_id)"), "{plan}");
+        assert!(
+            plan.contains("SEARCH feeds USING INTEGER PRIMARY KEY"),
+            "{plan}"
+        );
+        assert!(
+            plan.lines().any(|step| step.contains("SEARCH entry_tags")
+                && step.contains("entry_id=?")
+                && step.contains("tag_id=?")),
+            "{plan}"
+        );
         let missing = FieldCursor {
             id: 9,
             value: None,
