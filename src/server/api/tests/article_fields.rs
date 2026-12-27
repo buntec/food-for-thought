@@ -368,3 +368,25 @@ async fn cursor_keeps_the_original_snapshot_and_predicates_after_deletions() {
     let last = read(&app, &format!("{query}&snapshot=8&cursor={cursor}")).await;
     assert_eq!(ids(&last), [4]);
 }
+
+#[tokio::test]
+async fn invalid_utf8_cannot_turn_into_a_literal_text_match() {
+    let (_dir, db, app) = library().await;
+    db.write(|db| {
+        db.execute(
+            "UPDATE entry_fields SET value=char(65533) WHERE entry_id=1 AND key='p.code'",
+            [],
+        )
+    })
+    .await
+    .unwrap();
+    let predicates = json!([{"key":"p.code","test":{"text_eq":"\u{fffd}"}}]);
+    let path = format!(
+        "entries?feed_id=1&predicates={}",
+        encoded(&predicates.to_string())
+    );
+    assert_eq!(ids(&read(&app, &path).await), [1]);
+    let invalid = path.replace("%EF%BF%BD", "%FF");
+    let err = request(&app, "GET", &invalid, Value::Null, 400).await;
+    assert_eq!(err["code"], "invalid_request");
+}

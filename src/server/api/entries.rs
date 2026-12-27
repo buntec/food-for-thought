@@ -3,7 +3,10 @@ use crate::feeds::{
     EntryFilter, FieldDefinition, FieldValue, MarkRead, StateChange, fields as stored,
     query::FieldQuery, state,
 };
-use axum::extract::{Query, RawQuery};
+use axum::{
+    extract::{Query, RawQuery},
+    http::Uri,
+};
 use rusqlite::params_from_iter;
 use std::collections::BTreeMap;
 
@@ -153,6 +156,7 @@ fn search_page(
 
 pub(super) async fn list(
     Extension(db): Db,
+    uri: Uri,
     Query(mut q): Query<EntryQuery>,
 ) -> Result<Json<EntryPage>, ApiError> {
     let limit = q.limit.unwrap_or(50);
@@ -165,6 +169,11 @@ pub(super) async fn list(
         return Err(Code::InvalidRequest.into());
     }
     if q.predicates.is_some() || q.sort.is_some() || q.cursor.is_some() {
+        // Query decodes malformed UTF-8 lossily. A replacement character
+        // could match real text or change the saved cursor boundary.
+        percent_encoding::percent_decode_str(uri.query().unwrap_or_default())
+            .decode_utf8()
+            .map_err(|_| Code::InvalidRequest)?;
         return fields::list(db, q, limit).await;
     }
     Ok(Json(
