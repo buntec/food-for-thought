@@ -7,11 +7,21 @@ use std::collections::BTreeMap;
 #[cfg(test)]
 mod tests;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
 pub struct FieldSort {
     pub key: String,
+    #[serde(rename = "type", deserialize_with = "sort_type")]
     pub kind: FieldType,
     pub descending: bool,
+}
+
+// A sort names its type with a string. Serde's default enum decoder
+// would also accept an object such as {"number":null}.
+fn sort_type<'de, D: serde::Deserializer<'de>>(input: D) -> Result<FieldType, D::Error> {
+    use serde::{Deserialize, de::IntoDeserializer};
+    FieldType::deserialize(String::deserialize(input)?.into_deserializer())
 }
 
 #[derive(Clone, Debug)]

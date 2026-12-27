@@ -36,11 +36,14 @@ pub struct FieldDefinition {
 
 /// Values serialize as scalars. Use the declaration to distinguish seconds from numbers.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(untagged)]
 pub enum FieldValue {
     Number(f64),
     Text(String),
     Boolean(bool),
+    // Unix seconds already share the TypeScript number variant.
+    #[cfg_attr(test, ts(skip))]
     Timestamp(i64),
 }
 

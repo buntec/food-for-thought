@@ -6,7 +6,9 @@ use quick_xml::escape::escape;
 use reqwest::Url;
 use scraper::{ElementRef, Node, node::Element};
 use serde::Serialize;
+use std::collections::BTreeMap;
 
+use crate::feeds::{FieldValue, fields};
 use crate::fragment::{discard_html, discard_math, fragment, hidden, styles};
 use crate::http::HttpClient;
 use crate::storage::{Storage, StorageError};
@@ -39,6 +41,8 @@ pub struct Article {
     pub read: bool,
     pub starred: bool,
     pub tag_ids: Vec<i64>,
+    #[serde(skip)]
+    pub fields: BTreeMap<String, FieldValue>,
     /// Tag names in order.
     pub tags: Vec<String>,
     #[serde(skip)]
@@ -73,7 +77,8 @@ impl Storage {
     pub async fn article(&self, id: i64) -> Result<Option<Article>, StorageError> {
         use rusqlite::OptionalExtension;
         self.read(move |db| {
-            db.query_row(
+            let tx = db.unchecked_transaction()?;
+            tx.query_row(
                 "SELECT e.id,e.feed_id,e.title,e.url,e.author,e.published_at,e.updated_at,e.fetched_at,
                         s.read_at IS NOT NULL,s.starred_at IS NOT NULL,
                         (SELECT json_group_array(DISTINCT tag_id) FROM entry_tags WHERE entry_id=e.id),
@@ -106,6 +111,7 @@ impl Storage {
                         read: r.get(8)?,
                         starred: r.get(9)?,
                         tag_ids: serde_json::from_str(&list(10)?).expect("SQLite integer array"),
+                        fields: fields::values(&tx, &[id])?.remove(&id).unwrap_or_default(),
                         tags: serde_json::from_str(&list(11)?).expect("SQLite text array"),
                         content: r.get(12)?,
                         base,
