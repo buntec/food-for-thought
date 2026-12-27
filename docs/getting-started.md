@@ -59,6 +59,9 @@ If a site has no feed, [follow the page itself](plugins.md) with CSS selectors o
 - Folders, feeds and tags are in the sidebar. The **…** button next to a feed or folder has its actions.
 - Press <kbd>?</kbd> for the keyboard shortcuts, such as <kbd>j</kbd> and <kbd>k</kbd> for the next and previous article.
 - [Search](search.md) covers titles, authors and the text of all articles.
+- For a feed with [plugin fields](plugins.md#6-change-entries-with-a-transform), choose **Columns** beside search. Check the
+  fields you want, such as Points and Comments, then close the dialog. This browser remembers each feed's choices.
+  Narrow lists show the labeled values below the title. A dash means the value is missing.
 - fft keeps every article. To delete old ones that you have read, set a limit in **Settings** under
   [Entry retention](cli.md#entry-retention).
 

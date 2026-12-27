@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import type { CssPreview, Entry, Feed, Health, ImportReport, Preview, RefreshResult, Subscription, TailscaleStatus } from '../src/api.generated'
+import type { CssPreview, Entry, EntryPage, Feed, Health, ImportReport, Preview, RefreshResult, Subscription, TailscaleStatus } from '../src/api.generated'
 
 // Black and white on a transparent background, each invisible in one color scheme without some help.
 const icons = { black: '#000', white: '#fff' }
@@ -51,11 +51,22 @@ export const tailscale = {
   } },
 } satisfies Record<string, TailscaleStatus>
 
+const fieldDefinitions = {
+  'hn.points': { label: 'Points', type: 'number' },
+  'hn.comments': { label: 'Comments', type: 'number' },
+  'test.flag': { label: 'Verified', type: 'boolean' },
+  'test.time': { label: 'Deadline', type: 'timestamp' },
+  'test.note': { label: '<Note>', type: 'text' },
+  'other.points': { label: 'Score', type: 'number' },
+  'test.score': { label: 'Score', type: 'number' },
+  'test.long': { label: 'Long'.repeat(32), type: 'text' },
+} satisfies EntryPage['field_definitions']
+
 /** Serves feeds, folders and 120 entries. Every third entry and feed 2 have a very long title, and feeds 2 and 8 fail.
  * Feed 1 has a black icon, feed 2 none, feed 3 a white one and feed 4 one that doesn't load, and so on.
  * Any address leads to a site with two similar feeds. A page's preview has long texts and warnings. Refreshes find nothing new.
  * Tailscale access is off unless given, and turning it on or off takes effect at once. Signing out needs `hasPassword`. */
-export async function serve(page: Page, { feeds: count = 12, entries: total = 120, isSignedIn = true, hasPassword = false, delay = 0, access = tailscale.off as TailscaleStatus } = {}) {
+export async function serve(page: Page, { fields = false, feeds: count = 12, entries: total = 120, isSignedIn = true, hasPassword = false, delay = 0, access = tailscale.off as TailscaleStatus } = {}) {
   const feeds = Array.from({ length: count }, (_, i): Feed => {
     const isFailing = i === 1 || i === 7
     return {
@@ -71,6 +82,10 @@ export async function serve(page: Page, { feeds: count = 12, entries: total = 12
     id: total - i, title: i % 3 === 1 ? longTitle : 'Story ' + (total - i), feed_id: 1 + i % 2, author: 'Someone',
     tag_ids: [] as number[], read: i % 4 === 3, starred: i % 5 === 4, published_at: null, fetched_at: 1700000000, url: 'https://example.org/article',
   }) as Entry)
+  if (fields && entries.length) entries[0].fields = {
+    'hn.points': 0, 'hn.comments': 27, 'test.flag': false, 'test.time': 0,
+    'test.note': '<img src=x>' + 'x'.repeat(900), 'other.points': 1234, 'test.score': 3.5,
+  }
   const content_html = '<h2>Section</h2><p>Text with <a href="https://example.org">a link</a> and <code>code</code>.</p>'
     + `<pre>${'wide code '.repeat(30)}</pre><pre>short</pre><table><tr><th>Head</th><td>${'long'.repeat(100)}</td></tr></table>`
     + '<blockquote><p>Quote</p></blockquote><p>Another paragraph of the article.</p>'.repeat(20) + '<p>The end</p>'
@@ -126,7 +141,9 @@ export async function serve(page: Page, { feeds: count = 12, entries: total = 12
             && !(params.has('unread') && entry.read) && !(params.has('starred') && !entry.starred))
           const page = found.slice(0, 50).map(entry => params.has('q')
             ? { ...entry, excerpt: ['A ', 'Story', ' from the archive'] } : entry)
-          return { entries: page, snapshot: total, next_before: found.length > 50 ? page.at(-1)!.id : null }
+          const feed = Number(params.get('feed_id'))
+          return { field_definitions: fields && [1, 2, 5].includes(feed) ? fieldDefinitions : undefined,
+            entries: page, snapshot: total, next_before: found.length > 50 ? page.at(-1)!.id : null }
         }
         case 'entries/lookup': return entries.filter(entry => request.postDataJSON().ids.includes(entry.id))
         case 'entries/state': {

@@ -1,0 +1,129 @@
+import { useLayoutEffect, useMemo, useState, type RefObject } from 'react'
+import { CheckboxList, CheckboxListItem } from '@astryxdesign/core/CheckboxList'
+import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog'
+import { HStack, Layout, LayoutContent, StackItem } from '@astryxdesign/core/Layout'
+import { Text } from '@astryxdesign/core/Text'
+import { VisuallyHidden } from '@astryxdesign/core/VisuallyHidden'
+import type { Entry, EntryPage, FieldDefinition, FieldType, FieldValue } from './api.generated'
+
+export type Column = FieldDefinition & { key: string, width: number }
+
+export function columnsFor(definitions: EntryPage['field_definitions']): Column[] {
+  const fields = Object.entries(definitions ?? {})
+  const labels = new Set<string>()
+  const repeated = new Set<string>()
+  for (const [, { label }] of fields) {
+    if (labels.has(label)) repeated.add(label)
+    labels.add(label)
+  }
+  return fields.map(([key, definition]) => {
+    const { type } = definition
+    const label = repeated.has(definition.label) ? `${definition.label} (${key})` : definition.label
+    const width = type === 'timestamp' ? 12 : type === 'text' || label.length > 10 ? 10 : 5.5
+    return { key, label, type, width }
+  })
+}
+
+function readKeys(feed: number): string[] {
+  try {
+    const keys: unknown = JSON.parse(localStorage.getItem('columns:' + feed) ?? '[]')
+    if (Array.isArray(keys)) return keys.filter(key => typeof key === 'string')
+  } catch {
+    // Storage may be blocked or contain invalid JSON.
+  }
+  return []
+}
+
+export function useColumns(feed: number | undefined, definitions: EntryPage['field_definitions']) {
+  const [choices, setChoices] = useState(() => new Map<number, string[]>())
+  const keys = useMemo(() => feed === undefined ? [] : choices.get(feed) ?? readKeys(feed), [feed, choices])
+  const available = useMemo(() => columnsFor(feed === undefined ? undefined : definitions), [feed, definitions])
+  const visible = available.filter(column => keys.includes(column.key))
+  function change(next: string[]) {
+    if (feed === undefined) return
+    setChoices(previous => new Map(previous).set(feed, next))
+    try {
+      localStorage.setItem('columns:' + feed, JSON.stringify(next))
+    } catch {
+      // Keep the choice in this tab.
+    }
+  }
+  return { available, visible, change }
+}
+
+export function ColumnPicker({ available, visible, change, isOpen, close }: ReturnType<typeof useColumns> & { isOpen: boolean, close: () => void }) {
+  return <Dialog isOpen={isOpen} onOpenChange={close}>
+    <Layout header={<DialogHeader title="Article columns" onOpenChange={close} />}
+      content={<LayoutContent isScrollable>
+        <CheckboxList label="Show in this feed" value={visible.map(column => column.key)} onChange={change}>
+          {available.map(({ key, label, type }) => <CheckboxListItem key={key} value={key}
+            label={<Text wordBreak="break-word">{label}</Text>} description={type}
+            style={{ minHeight: 'var(--size-element-md)' }} />)}
+        </CheckboxList>
+      </LayoutContent>} />
+  </Dialog>
+}
+
+const numbers = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 17 })
+const timestamps = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' })
+
+export function formatField(type: FieldType, value: FieldValue | undefined) {
+  switch (type) {
+    case 'number': return typeof value === 'number' && Number.isFinite(value) ? numbers.format(value) : undefined
+    case 'timestamp': {
+      if (typeof value !== 'number' || !Number.isInteger(value)) return
+      const date = new Date(value * 1000)
+      return Number.isFinite(date.getTime()) ? timestamps.format(date) : undefined
+    }
+    case 'boolean': return typeof value === 'boolean' ? value ? 'Yes' : 'No' : undefined
+    case 'text': return typeof value === 'string' && value.trim() ? value : undefined
+  }
+}
+
+// Measure the list itself. Even a desktop window can have a phone-sized list
+// beside the article. Reserve room for the headline, row insets and gaps.
+export function useWideColumns(section: RefObject<HTMLElement | null>, columns: Column[]) {
+  const minimum = Math.max(25, columns.reduce((sum, column) => sum + column.width + 0.5, 16))
+  const [width, setWidth] = useState(0)
+  const enabled = columns.length > 0
+  useLayoutEffect(() => {
+    const element = section.current
+    if (!element || !enabled) return
+    const observer = new ResizeObserver(([entry]) => {
+      setWidth(entry.contentRect.width / parseFloat(getComputedStyle(document.documentElement).fontSize))
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [section, enabled])
+  return enabled && width >= minimum
+}
+
+export function ColumnHeadings({ columns }: { columns: Column[] }) {
+  return <HStack gap={2} padding={2} aria-hidden style={{
+    position: 'sticky', top: 0, zIndex: 2, background: 'var(--color-background-surface)',
+  }}>
+    <StackItem size="fill"><Text type="label">Article</Text></StackItem>
+    {columns.map(({ key, label, width, type }) => <StackItem key={key} style={{ width: width + 'rem' }}>
+      <Text type="label" maxLines={2} wordBreak="break-word" justify={type === 'number' ? 'end' : 'start'}>{label}</Text>
+    </StackItem>)}
+  </HStack>
+}
+
+export function FieldValues({ columns, entry, wide }: { columns: Column[], entry: Entry, wide: boolean }) {
+  return <HStack as="span" gap={2} wrap={wide ? 'nowrap' : 'wrap'} vAlign="center">
+    {columns.map(({ key, label, type, width }) => {
+      const value = formatField(type, entry.fields?.[key])
+      const content = value ?? <><VisuallyHidden>Missing</VisuallyHidden><Text type="inherit" aria-hidden>—</Text></>
+      return wide ? <StackItem as="span" key={key} style={{ width: width + 'rem' }}>
+        <VisuallyHidden>{label} </VisuallyHidden>
+        <Text type="supporting" maxLines={2} wordBreak="break-word" hasTabularNumbers
+          justify={type === 'number' ? 'end' : 'start'}>{content}</Text>
+      </StackItem> : <HStack as="span" key={key} maxWidth="100%" gap={1}>
+        <StackItem as="span" size="static" style={{ maxWidth: '12rem' }}>
+          <Text type="supporting" weight="semibold" maxLines={2} wordBreak="break-word">{label}</Text>
+        </StackItem>
+        <Text type="supporting" maxLines={2} wordBreak="break-word" hasTabularNumbers>{content}</Text>
+      </HStack>
+    })}
+  </HStack>
+}
