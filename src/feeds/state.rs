@@ -105,6 +105,9 @@ pub(crate) fn snapshot(db: &rusqlite::Connection) -> rusqlite::Result<i64> {
     db.query_row("SELECT coalesce(max(id),0) FROM entries", [], |r| r.get(0))
 }
 
+pub(super) const MARK_READ: &str =
+    "UPDATE entry_state AS s SET read_at=unixepoch() WHERE s.read_at IS NULL AND s.entry_id<=?";
+
 impl Storage {
     /// The highest entry ID so far, as a bound for [`Storage::mark_read`].
     pub async fn entry_snapshot(&self) -> Result<i64, StorageError> {
@@ -168,9 +171,7 @@ impl Storage {
         if scope.snapshot < 0 {
             return Err(rusqlite::Error::InvalidQuery.into());
         }
-        let mut sql = String::from(
-            "UPDATE entry_state AS s SET read_at=unixepoch() WHERE s.read_at IS NULL AND s.entry_id<=?",
-        );
+        let mut sql = String::from(MARK_READ);
         let mut args = vec![scope.snapshot];
         EntryFilter {
             feed_id: scope.feed_id,
