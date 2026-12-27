@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useState, type RefObject } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { CheckboxList, CheckboxListItem } from '@astryxdesign/core/CheckboxList'
 import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog'
 import { HStack, Layout, LayoutContent, StackItem } from '@astryxdesign/core/Layout'
@@ -52,10 +52,15 @@ export function useColumns(feed: number | undefined, definitions: EntryPage['fie
 }
 
 export function ColumnPicker({ available, visible, change, isOpen, close }: ReturnType<typeof useColumns> & { isOpen: boolean, close: () => void }) {
+  const group = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    // A refresh may have removed the focused checkbox while the dialog was open.
+    if (isOpen && document.activeElement === document.body) group.current?.querySelector('input')?.focus()
+  }, [available, isOpen])
   return <Dialog isOpen={isOpen} onOpenChange={close}>
     <Layout header={<DialogHeader title="Article columns" onOpenChange={close} />}
       content={<LayoutContent isScrollable>
-        <CheckboxList label="Show in this feed" value={visible.map(column => column.key)} onChange={change}>
+        <CheckboxList ref={group} label="Show in this feed" value={visible.map(column => column.key)} onChange={change}>
           {available.map(({ key, label, type }) => <CheckboxListItem key={key} value={key}
             label={<Text wordBreak="break-word">{label}</Text>} description={type}
             style={{ minHeight: 'var(--size-element-md)' }} />)}

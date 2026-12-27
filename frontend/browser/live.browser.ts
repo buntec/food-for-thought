@@ -167,6 +167,26 @@ test('field edits refresh the catalog and retained read rows without an arrival'
   await expect(story).not.toHaveAccessibleName(/Votes/)
 })
 
+test('removing the focused column choice or button keeps keyboard focus in the reader', async ({ page }) => {
+  library.definitions = {
+    'one.points': { label: 'Points', type: 'number' },
+    'one.score': { label: 'Score', type: 'number' },
+  }
+  await page.goto('/#feed-1/all')
+  const columns = page.getByRole('button', { name: 'Columns' })
+  await columns.press('Enter')
+  await page.getByRole('checkbox', { name: 'Points' }).focus()
+  delete library.definitions['one.points']
+  library.send({ type: 'entries', added: 0 })
+  await expect(page.getByRole('checkbox', { name: 'Score' })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(columns).toBeFocused()
+  library.definitions = {}
+  library.send({ type: 'entries', added: 0 })
+  await expect(columns).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'All', exact: true })).toBeFocused()
+})
+
 test('new entries while reading leave the list and article in place', async ({ page }) => {
   await region(page).evaluate(el => el.parentElement!.scrollTop = 900)
   await row(page, 83).click()

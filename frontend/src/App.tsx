@@ -506,10 +506,13 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
   })
   const isManaging = !!managing || !!editing || choosing
   const wasManaging = useRef(false)
+  const columnsFocused = useRef(false)
   useEffect(() => {
-    if (wasManaging.current && !isManaging) leaveDialog()
+    // A live catalog edit can also remove the focused Columns button.
+    if ((wasManaging.current && !isManaging) || (!columns.available.length && columnsFocused.current)) leaveDialog()
+    if (!columns.available.length) columnsFocused.current = false
     wasManaging.current = isManaging
-  }, [isManaging])
+  }, [isManaging, columns.available.length])
   // Removing the current feed closes its dialog and the drawer together. If the drawer is gone first,
   // the dialog still returns the focus to a button in it, where it would be lost.
   const leaveClosed = useEffectEvent(() => {
@@ -796,6 +799,7 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
         </HStack>
         <SearchBar key={q} query={q} submit={value => { leave(searchUrl(value, byDate)); focusTab() }}>
           {columns.available.length > 0 && <Button size="sm" variant="secondary" label="Columns"
+            onFocus={() => { columnsFocused.current = true }} onBlur={() => { columnsFocused.current = false }}
             aria-haspopup="dialog" style={{ flexShrink: 0 }} onClick={() => chooseColumns(hash)} />}
         </SearchBar>
         <HStack gap={2} vAlign="center">
