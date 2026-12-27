@@ -1,13 +1,14 @@
 use super::{
-    Entry, FeedConfig, FeedDetails, FetchError, FetchFuture, FetchResult, FetchState, MAX_ENTRIES,
-    Source,
+    Entry, FeedConfig, FeedDetails, FetchError, FetchFuture, FetchResult, FetchState, FieldType,
+    FieldValue, MAX_ENTRIES, Source,
 };
 use crate::{
     http::HttpClient,
-    plugins::{Host, Plugins},
+    plugins::{Host, Manifest, Plugins},
     storage::Storage,
 };
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 
 #[derive(Clone)]
 pub struct PluginSource {
@@ -68,7 +69,7 @@ impl Source for PluginSource {
 }
 
 pub(crate) const FEED_FIELDS: [&str; 3] = ["title", "site_url", "entries"];
-pub(crate) const ENTRY_FIELDS: [&str; 7] = [
+pub(crate) const ENTRY_FIELDS: [&str; 8] = [
     "id",
     "url",
     "title",
@@ -76,6 +77,7 @@ pub(crate) const ENTRY_FIELDS: [&str; 7] = [
     "published_at",
     "updated_at",
     "content",
+    "fields",
 ];
 /// Unix seconds that SQLite datetime(..., 'unixepoch') can display.
 pub(crate) const DATES: std::ops::RangeInclusive<i64> = -210_866_760_000..=253_402_300_799;
@@ -122,25 +124,83 @@ fn link(fields: &mut Fields, key: &str) -> Result<Option<String>, String> {
 fn date(fields: &mut Fields, key: &str, previous: Option<i64>) -> Result<Option<i64>, String> {
     match fields.remove(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(v) => {
-            // Luau numbers include -0.0, which also represents the epoch.
-            let seconds = v
-                .as_f64()
-                .filter(|n| n.fract() == 0.0)
-                .ok_or_else(|| format!("{key} must be integer Unix seconds (use ctx.date)"))?;
-            if let Some(original) = previous
-                && seconds == original as f64
-            {
-                return Ok(Some(original));
-            }
-            if !(*DATES.start() as f64..=*DATES.end() as f64).contains(&seconds) {
-                return Err(format!(
-                    "{key} is outside SQLite's date range (check for milliseconds and use Unix seconds)"
-                ));
-            }
-            Ok(Some(seconds as i64))
-        }
+        Some(v) => seconds(&v, key, previous).map(Some),
     }
+}
+
+fn seconds(v: &Value, key: &str, previous: Option<i64>) -> Result<i64, String> {
+    // Luau numbers include -0.0, which also represents the epoch.
+    let seconds = v
+        .as_f64()
+        .filter(|n| n.fract() == 0.0)
+        .ok_or_else(|| format!("{key} must be integer Unix seconds (use ctx.date)"))?;
+    if let Some(original) = previous
+        && seconds == original as f64
+    {
+        return Ok(original);
+    }
+    if !(*DATES.start() as f64..=*DATES.end() as f64).contains(&seconds) {
+        return Err(format!(
+            "{key} is outside SQLite's date range (check for milliseconds and use Unix seconds)"
+        ));
+    }
+    Ok(seconds as i64)
+}
+
+pub(crate) const TEXT_LIMIT: usize = 1024;
+
+fn article_fields(
+    value: Option<Value>,
+    manifest: &Manifest,
+) -> Result<BTreeMap<String, FieldValue>, String> {
+    let mut output = BTreeMap::new();
+    let values = match value {
+        None | Some(Value::Null) => return Ok(output),
+        Some(Value::Object(values)) => values,
+        _ => return Err("fields must be a table keyed by declared field names".into()),
+    };
+    for (key, value) in values {
+        let qualified = format!("{}.{key}", manifest.name);
+        let Some(declaration) = manifest.fields.get(&qualified) else {
+            return Err(format!(
+                "undeclared fields.{} (use a key from this plugin's fields declaration)",
+                key[..key.floor_char_boundary(80)].escape_debug()
+            ));
+        };
+        if value.is_null() {
+            continue;
+        }
+        let path = format!("fields.{key}");
+        let field = match declaration.kind {
+            FieldType::Number => FieldValue::Number(
+                value
+                    .as_f64()
+                    .filter(|n| n.is_finite())
+                    .ok_or_else(|| format!("{path} must be a finite number"))?,
+            ),
+            FieldType::Boolean => FieldValue::Boolean(
+                value
+                    .as_bool()
+                    .ok_or_else(|| format!("{path} must be a boolean"))?,
+            ),
+            FieldType::Timestamp => FieldValue::Timestamp(seconds(&value, &path, None)?),
+            FieldType::Text => {
+                let text = value
+                    .as_str()
+                    .filter(|s| s.len() <= TEXT_LIMIT && !s.contains('\0'))
+                    .ok_or_else(|| {
+                        format!("{path} must be a string of at most {TEXT_LIMIT} bytes without NUL")
+                    })?
+                    .trim();
+                if text.is_empty() {
+                    continue;
+                }
+                FieldValue::Text(text.into())
+            }
+        };
+        output.insert(qualified, field);
+    }
+    Ok(output)
 }
 
 fn check_keys(fields: &Fields, known: &[&str]) -> Result<(), String> {
@@ -170,7 +230,11 @@ fn text_field(
     parse(fields, key)
 }
 
-pub(crate) fn entry(value: Value, previous: Option<&Entry>) -> Result<Entry, String> {
+pub(crate) fn entry(
+    value: Value,
+    previous: Option<&Entry>,
+    manifest: &Manifest,
+) -> Result<Entry, String> {
     let Value::Object(mut fields) = value else {
         return Err("expected an entry table".into());
     };
@@ -178,6 +242,7 @@ pub(crate) fn entry(value: Value, previous: Option<&Entry>) -> Result<Entry, Str
     let blank = Entry::default();
     let old = previous.unwrap_or(&blank);
     let item = Entry {
+        fields: article_fields(fields.remove("fields"), manifest)?,
         source_id: text_field(&mut fields, "id", old.source_id.as_ref(), string)?,
         url: text_field(&mut fields, "url", old.url.as_ref(), link)?,
         title: text_field(&mut fields, "title", old.title.as_ref(), display_text)?,
@@ -193,7 +258,7 @@ pub(crate) fn entry(value: Value, previous: Option<&Entry>) -> Result<Entry, Str
     Ok(item)
 }
 
-pub(crate) fn result(value: Value) -> Result<FetchResult, String> {
+pub(crate) fn result(value: Value, manifest: Manifest) -> Result<FetchResult, String> {
     let Value::Object(mut fields) = value else {
         return Err("fetch must return a table with entries".into());
     };
@@ -213,9 +278,12 @@ pub(crate) fn result(value: Value) -> Result<FetchResult, String> {
     let entries = items
         .into_iter()
         .enumerate()
-        .map(|(i, v)| entry(v, None).map_err(|e| format!("fetch.entries[{}]: {e}", i + 1)))
+        .map(|(i, v)| {
+            entry(v, None, &manifest).map_err(|e| format!("fetch.entries[{}]: {e}", i + 1))
+        })
         .collect::<Result<_, _>>()?;
     Ok(FetchResult {
+        field_definitions: manifest.fields,
         entries,
         details: Some(details),
         truncated,
@@ -234,9 +302,28 @@ mod tests {
             url: Some("https://user@example.org/x".into()),
             ..Entry::default()
         };
-        assert!(entry(json!({"url":"https://user@example.org/y"}), Some(&original)).is_err());
-        assert!(entry(json!({"author":"writer"}), Some(&original)).is_err());
-        let edited = entry(json!({"title":"new title"}), Some(&original)).unwrap();
+        assert!(
+            entry(
+                json!({"url":"https://user@example.org/y"}),
+                Some(&original),
+                &Manifest::default()
+            )
+            .is_err()
+        );
+        assert!(
+            entry(
+                json!({"author":"writer"}),
+                Some(&original),
+                &Manifest::default()
+            )
+            .is_err()
+        );
+        let edited = entry(
+            json!({"title":"new title"}),
+            Some(&original),
+            &Manifest::default(),
+        )
+        .unwrap();
         assert_eq!(edited.url, None);
         assert_eq!(edited.title.as_deref(), Some("new title"));
     }
@@ -258,7 +345,11 @@ mod tests {
                     |row| row.get(0),
                 )
                 .unwrap();
-            let item = entry(json!({"title":"story","published_at":seconds}), None);
+            let item = entry(
+                json!({"title":"story","published_at":seconds}),
+                None,
+                &Manifest::default(),
+            );
             assert_eq!(item.is_ok(), displayable, "{seconds}");
         }
     }
@@ -274,7 +365,7 @@ mod tests {
             json!({"entries":[],"site_url":"https:/news"}),
             json!({"entries":[],"extra":1}),
         ] {
-            assert!(result(invalid).is_err());
+            assert!(result(invalid, Manifest::default()).is_err());
         }
         for (item, hint) in [
             (json!({}), "url, title or content"),
@@ -295,12 +386,21 @@ mod tests {
             (json!({"content":[]}), "content"),
             (json!({"headline":"wrong"}), "headline"),
         ] {
-            let error = result(json!({"entries":[{"title":"ok"},item]})).unwrap_err();
+            let error = result(
+                json!({"entries":[{"title":"ok"},item]}),
+                Manifest::default(),
+            )
+            .unwrap_err();
             assert!(
                 error.contains("entries[2]") && error.contains(hint),
                 "{error}"
             );
         }
-        assert!(result(json!({"entries":{}})).unwrap().entries.is_empty());
+        assert!(
+            result(json!({"entries":{}}), Manifest::default())
+                .unwrap()
+                .entries
+                .is_empty()
+        );
     }
 }

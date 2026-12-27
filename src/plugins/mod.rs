@@ -184,7 +184,7 @@ impl Plugins {
         host: &Host,
         name: &str,
         config: &crate::feeds::FeedConfig,
-        validate: impl FnOnce(serde_json::Value) -> Result<T, String>,
+        validate: impl FnOnce(serde_json::Value, Manifest) -> Result<T, String>,
     ) -> Result<T, PluginError> {
         let path = self.path(name)?;
         let mut options = config.config.clone();
@@ -211,10 +211,11 @@ impl Plugins {
                 }),
             )
             .await?;
-        validate(output.value).map_err(|message| PluginError {
+        let line = output.manifest.fetch_line;
+        validate(output.value, output.manifest).map_err(|message| PluginError {
             path,
             rate_limit: output.rate_limit,
-            detail: format!("{}: {message}", output.manifest.fetch_line),
+            detail: format!("{line}: {message}"),
         })
     }
 
@@ -224,7 +225,7 @@ impl Plugins {
         name: &str,
         config: &serde_json::Value,
         entry: &serde_json::Value,
-        validate: impl FnOnce(serde_json::Value) -> Result<T, String>,
+        validate: impl FnOnce(serde_json::Value, Manifest) -> Result<T, String>,
     ) -> Result<T, PluginError> {
         let path = self.path(name)?;
         let output = self
@@ -238,10 +239,11 @@ impl Plugins {
                 }),
             )
             .await?;
-        validate(output.value).map_err(|message| PluginError {
+        let line = output.manifest.transform_line;
+        validate(output.value, output.manifest).map_err(|message| PluginError {
             path,
             rate_limit: output.rate_limit,
-            detail: format!("{}: transform: {message}", output.manifest.transform_line),
+            detail: format!("{line}: transform: {message}"),
         })
     }
 

@@ -26,6 +26,7 @@ return {
 | `name` | `string` | The filename without `.lua`: 1–64 ASCII letters, digits, `-` or `_`, starting with a letter or digit |
 | `hosts` | `{string}` | Every host the plugin fetches from, including those it is redirected to. `{}` if there are none. See below |
 | `config` | `{[string]: string}?` | Options by name. See below |
+| `fields` | `{[string]: ArticleField}?` | [Article fields](#articlefield) by local key, shared by both hooks |
 | `fetch` | `((ctx: Context) -> Feed)?` | Makes the plugin a source for `fft add URL --plugin NAME` |
 | `transform` | `((ctx: Context, entry: Entry) -> Entry?)?` | Makes the plugin a transform for `fft transforms` |
 
@@ -58,7 +59,7 @@ look as expected, for example with `assert(#entries > 0, "no articles found")`.
 
 `transform(ctx, entry)` gets one new or changed [entry](#entry) at a time, from any kind of feed. Change it and
 return it, or return nil to drop it. Return the entry you were given rather than a new table, so that fields
-you don't use survive. Absent fields are nil, and `tags` is always absent at first. fft keeps the original `id`
+you don't use survive. Absent fields are nil, and both `tags` and `fields` are always absent at first. fft keeps the original `id`
 whatever you return, but still rejects one that isn't valid, such as `""`.
 
 **Dropping is permanent.** When the hook returns nil,
@@ -79,7 +80,7 @@ fft respects [reader edits](ingestion.md#tag-edits). It skips tags removed from 
 or merged names to the surviving tag and ignores deleted names until the reader reuses them.
 
 Transforms run in order, the global list first, and each sees the changes of the one before. After an error the
-entry is stored as published, without changes or tags from any transform, and `fft list` shows the error.
+entry is stored as published, without edits, tags or article fields from any transform, and `fft list` shows the error.
 If a site asked the failed transform to wait, fft skips that transform for the rest of the refresh. Entries that reach it
 are also stored as published. Existing articles aren't transformed until their publisher changes them.
 
@@ -104,15 +105,57 @@ As in entries, blank strings and unknown fields are errors, and JSON null counts
 | `published_at` | `number?` | Whole Unix seconds [in range](#limits), as from [`ctx.date`](#ctxdatetext-string-number) |
 | `updated_at` | `number?` | Like `published_at` |
 | `content` | `string?` | HTML, so escape plain text. Use absolute URLs. fft sanitizes it for display |
+| `fields` | `{[string]: number \| string \| boolean}?` | Values for this plugin’s [article fields](#articlefield). Output only |
 | `tags` | `{string}?` | Tags to add. Only for transforms, and an error in `fetch` |
 
 Set at least one of `url`, `title` and `content`. Leave out what you don't have: blank strings and unknown fields
-are errors. JSON null counts as absent, except for `tags`.
+are errors. JSON null counts as absent, except for `tags`. Custom text values in `fields` have their own blank rule below.
 
 Leave `tags` out or use a list without gaps, which may be empty. Tags are case-sensitive and can't be blank or contain
 NUL characters. fft trims spaces around them.
 
 A transform may return any field of a feed's entry unchanged, even if it breaks these rules.
+
+## ArticleField
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `type` | `"number" \| "text" \| "boolean" \| "timestamp"` | The kind of value the hook can supply |
+| `label` | `string` | Plain text for display. fft trims it. Blank labels and control characters are errors |
+
+Declare fields once in the plugin table. Each key follows the same rules as a plugin name, including case.
+Keep a key stable when changing its label. fft prefixes it with the plugin name, so the key below becomes
+`scores.points`. Use only the local key inside the plugin.
+
+```luau
+return {
+    api_version = 1,
+    name = "scores",
+    hosts = {},
+    fields = { points = { type = "number", label = "Points" } },
+    transform = function(ctx, entry)
+        entry.fields = { points = 42 }
+        return entry
+    end,
+}
+```
+
+A source can return the same `fields` table on each entry in `fetch`. All values are optional.
+
+- `number` accepts a finite Luau number, including fractions and zero.
+- `text` accepts a UTF-8 string without NUL. fft trims surrounding whitespace. Empty or whitespace-only text counts as omitted.
+- `boolean` accepts `true` or `false`, including an explicit `false` when the answer is known.
+- `timestamp` accepts whole Unix seconds in the [same range](#limits) as `published_at`. Use `ctx.date` for dates in strings.
+
+Omit a value with nil or `ctx.json.null`. Undeclared keys are errors even with JSON null. fft checks sizes before
+trimming and never converts between types. For example, use `tonumber` on a score taken from page text.
+The usual fetch and transform error rules apply.
+
+fft collects contributions in order, starting with the source, then global and per-feed transforms.
+Each hook supplies only its own values. Returning a new entry table leaves earlier contributions intact.
+If a plugin runs more than once, including as both source and transform, its last explicit value for each key
+wins. Omitting a key leaves any earlier value from this run alone. A failed chain keeps only the publisher's
+values. A drop follows the [usual rules](#transform). Try `fft plugin test FILE --json` to see qualified keys.
 
 ## Context
 
@@ -256,6 +299,10 @@ Running out of time, calls or total memory ends the run, even inside `pcall`.
 | Plugin file | 256 KiB |
 | Plugin name | 64 bytes |
 | Hosts, and options, per plugin | 128 |
+| Article fields per plugin | 16 |
+| Article field key | 64 bytes |
+| Article field label | 128 bytes |
+| Article field text value | 1 KiB |
 | Host name | 253 bytes |
 | Part of a host name between dots | 63 bytes |
 | Dates, as Unix seconds, inclusive | -210866760000 to 253402300799 |

@@ -431,6 +431,7 @@ fn parse(response: &Response) -> Result<(FeedDetails, Vec<Entry>, bool), FetchEr
                 published_at: entry.published.map(|d| d.timestamp()),
                 updated_at: entry.updated.map(|d| d.timestamp()),
                 content,
+                fields: Default::default(),
             })
         })
         .collect::<Result<_, _>>()?;

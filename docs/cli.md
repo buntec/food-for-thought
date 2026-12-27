@@ -284,8 +284,9 @@ a new path to record again.
 
 With `--json`, `new` prints `name`, `file` and `types`, the path
 of the definitions. `types` prints only the latter. `list` returns an array with
-`name`, `api_version`, `hooks`, `hosts`, `config`, `feeds` and `problems`. `config` has the declared
-options and their types. Global transforms
+`name`, `api_version`, `hooks`, `hosts`, `config`, `fields`, `feeds` and `problems`. `config` has the declared
+options and their types. `fields` maps qualified keys such as `scores.points` to
+[article field declarations](plugin-api.md#articlefield) with `type` and `label`. Global transforms
 have `global: true` and a null feed ID. Broken files and missing assignments
 appear alongside healthy files and the listing still succeeds. Problems
 marked “last refresh” come from the library. A successful refresh without
@@ -299,7 +300,8 @@ library, run `fft list` to upgrade it. A newer library requires a newer fft.
 For CI, check the exit status of `test --json`. A run prints `details`,
 `entries`, a `dropped` count, `truncated` and `logs` on stdout. `truncated` is true
 if the plugin returned more entries than fft uses. `entries` then has those it uses. Look for `source_id` for the
-publisher ID and `tags` for transform contributions. On failure, stderr
+publisher ID and `tags` for transform contributions. When either hook emits article fields,
+the entry's `fields` maps qualified keys to scalar values. Timestamps are whole Unix seconds. On failure, stderr
 contains a JSON object with `error`. Logs and partial results may still appear
 on stdout. Exit 1 means a failed run or setup error and exit 2 means invalid
 command syntax. A valid empty result succeeds, so assert the expected entries

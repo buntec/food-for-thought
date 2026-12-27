@@ -19,6 +19,7 @@ impl Source for Fake {
             }
             Ok(FetchResult {
                 truncated: false,
+                field_definitions: Default::default(),
                 entries: self.0.clone(),
                 details: Some(FeedDetails {
                     title: Some(format!("page {page}")),

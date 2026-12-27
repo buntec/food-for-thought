@@ -62,6 +62,12 @@ export type Context = {
 	},
 }
 
+--- A field declared by a plugin. Its key stays the same when its label changes.
+export type ArticleField = {
+	type: "number" | "text" | "boolean" | "timestamp",
+	label: string,
+}
+
 --- An article. Set at least one of url, title and content.
 export type Entry = {
 	--- The site's own ID for the article, if it has one.
@@ -78,6 +84,8 @@ export type Entry = {
 	updated_at: number?,
 	--- HTML. Escape plain text.
 	content: string?,
+	--- Output only, keyed as in this plugin's declaration. Timestamps are whole Unix seconds.
+	fields: { [string]: number | string | boolean }?,
 	--- Tags to add to the article. Only for transforms.
 	tags: { string }?,
 }
@@ -100,6 +108,8 @@ export type Plugin = {
 	hosts: { string },
 	--- Options by name, with the type "string", "number" or "boolean". Add ? if optional.
 	config: { [string]: string }?,
+	--- Optional article fields for both hooks, by local key.
+	fields: { [string]: ArticleField }?,
 	fetch: ((ctx: Context) -> Feed)?,
 	transform: ((ctx: Context, entry: Entry) -> Entry?)?,
 }

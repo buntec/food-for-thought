@@ -1,24 +1,28 @@
+use crate::feeds::{FieldDefinition, FieldType};
 use mlua::{Error, Result, Table, Value};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(test, derive(Default))]
 pub struct Manifest {
     pub name: String,
     pub api_version: u32,
     pub hosts: Vec<String>,
     pub config: BTreeMap<String, String>,
+    pub fields: BTreeMap<String, FieldDefinition>,
     pub fetch: bool,
     pub(super) fetch_line: usize,
     pub transform: bool,
     pub(super) transform_line: usize,
 }
 
-pub(super) const FIELDS: [&str; 6] = [
+pub(super) const FIELDS: [&str; 7] = [
     "name",
     "api_version",
     "hosts",
     "config",
+    "fields",
     "fetch",
     "transform",
 ];
@@ -118,6 +122,83 @@ fn schema(value: Value) -> Result<BTreeMap<String, String>> {
     Ok(fields)
 }
 
+pub(super) const FIELD_LIMIT: usize = 16;
+pub(super) const FIELD_LABEL_LIMIT: usize = 128;
+pub(super) const FIELD_MEMBERS: [&str; 2] = ["type", "label"];
+
+fn article_fields(name: &str, value: Value) -> Result<BTreeMap<String, FieldDefinition>> {
+    let mut fields = BTreeMap::new();
+    let table = match value {
+        Value::Nil => return Ok(fields),
+        Value::Table(table) => table,
+        _ => return Err(Error::runtime("fields must map names to declarations")),
+    };
+    for pair in table.pairs::<Value, Value>() {
+        if fields.len() == FIELD_LIMIT {
+            return Err(Error::runtime(format!(
+                "declare at most {FIELD_LIMIT} article fields"
+            )));
+        }
+        let (key, declaration) = pair?;
+        let key = key
+            .as_string()
+            .and_then(|s| s.to_str().ok())
+            .ok_or_else(|| Error::runtime("fields must have string keys"))?;
+        if !valid_name(&key) {
+            return Err(Error::runtime(format!(
+                "invalid fields key {:?}, use 1–{NAME_LIMIT} ASCII letters, digits, - or _, starting with a letter or digit",
+                &key[..key.floor_char_boundary(80)]
+            )));
+        }
+        let Value::Table(declaration) = declaration else {
+            return Err(Error::runtime(format!(
+                "fields.{key} must be a table with type and label"
+            )));
+        };
+        for pair in declaration.pairs::<Value, Value>() {
+            let (member, _) = pair?;
+            let member = member
+                .as_string()
+                .and_then(|s| s.to_str().ok())
+                .ok_or_else(|| {
+                    Error::runtime(format!("fields.{key} accepts only type and label"))
+                })?;
+            if !FIELD_MEMBERS.contains(&member.as_ref()) {
+                return Err(Error::runtime(format!(
+                    "unknown fields.{key} member {:?}",
+                    &member[..member.floor_char_boundary(80)]
+                )));
+            }
+        }
+        let kind: Value = declaration.raw_get("type")?;
+        let kind = match kind.as_string().and_then(|s| s.to_str().ok()).as_deref() {
+            Some("number") => FieldType::Number,
+            Some("text") => FieldType::Text,
+            Some("boolean") => FieldType::Boolean,
+            Some("timestamp") => FieldType::Timestamp,
+            _ => {
+                return Err(Error::runtime(format!(
+                    "fields.{key}.type must be number, text, boolean or timestamp"
+                )));
+            }
+        };
+        let label: Value = declaration.raw_get("label")?;
+        let label = label.as_string().and_then(|s| s.to_str().ok())
+            .filter(|s| s.len() <= FIELD_LABEL_LIMIT && !s.trim().is_empty() && !s.contains(char::is_control))
+            .ok_or_else(|| Error::runtime(format!(
+                "fields.{key}.label must be a nonblank string of at most {FIELD_LABEL_LIMIT} bytes without control characters"
+            )))?;
+        fields.insert(
+            format!("{name}.{key}"),
+            FieldDefinition {
+                kind,
+                label: label.trim().into(),
+            },
+        );
+    }
+    Ok(fields)
+}
+
 impl Manifest {
     pub(super) fn parse(name: &str, table: &Table) -> Result<Self> {
         match table.raw_get::<Value>("api_version")? {
@@ -163,6 +244,7 @@ impl Manifest {
             api_version: 1,
             hosts: hosts(table.raw_get("hosts")?)?,
             config: schema(table.raw_get("config")?)?,
+            fields: article_fields(name, table.raw_get("fields")?)?,
             transform_line: table
                 .raw_get::<Option<mlua::Function>>("transform")?
                 .and_then(|f| f.info().line_defined)
