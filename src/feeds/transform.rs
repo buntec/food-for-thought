@@ -175,17 +175,19 @@ impl PluginSource {
 pub(super) struct Batch {
     pub result: FetchResult,
     pub plan: identity::Plan,
+    catalog: Option<BTreeMap<String, FieldDefinition>>,
     observed: BTreeSet<String>,
     warning: Option<String>,
     retry: Option<i64>,
 }
 
+fn has_payload(result: &FetchResult) -> bool {
+    result.details.is_some() || !result.entries.is_empty() || !result.field_definitions.is_empty()
+}
+
 impl Batch {
     pub fn store(mut self, tx: &rusqlite::Transaction<'_>, feed: i64) -> rusqlite::Result<usize> {
-        if self.result.details.is_some()
-            || !self.result.entries.is_empty()
-            || !self.result.field_definitions.is_empty()
-        {
+        if has_payload(&self.result) {
             let source: String =
                 tx.query_row("SELECT source FROM feeds WHERE id=?", [feed], |r| r.get(0))?;
             if let Some(name) = source.strip_prefix("plugin:") {
@@ -193,7 +195,13 @@ impl Batch {
             }
         }
         if !self.observed.is_empty() {
-            fields::reconcile(tx, feed, &self.observed, &self.result.field_definitions)?;
+            fields::reconcile(
+                tx,
+                feed,
+                &self.observed,
+                &self.result.field_definitions,
+                self.catalog.as_ref(),
+            )?;
         }
         if let Some(message) = &self.warning {
             tx.execute(
@@ -225,12 +233,19 @@ pub(super) async fn prepare(
         .read(move |conn| {
             let tx = conn.unchecked_transaction()?;
             let plan = identity::plan(&tx, feed.unwrap_or(0), &result.entries)?;
-            let mut chain = assignments(&tx, None)?;
-            if feed.is_some() {
-                chain.extend(assignments(&tx, feed)?);
+            let mut chain = Vec::new();
+            let mut catalog = None;
+            // A 304 cannot change the catalog or run the chain.
+            if feed.is_none() || has_payload(&result) {
+                chain = assignments(&tx, None)?;
+                if let Some(id) = feed {
+                    chain.extend(assignments(&tx, feed)?);
+                    catalog = Some(fields::definitions(&tx, id)?);
+                }
             }
             Ok((
                 Batch {
+                    catalog,
                     result,
                     plan,
                     observed: BTreeSet::new(),
@@ -241,9 +256,7 @@ pub(super) async fn prepare(
             ))
         })
         .await?;
-    if chain.is_empty()
-        || (feed.is_some() && batch.result.details.is_none() && batch.result.entries.is_empty())
-    {
+    if chain.is_empty() {
         return Ok(batch);
     }
     let Some(source) = plugins else {
@@ -391,11 +404,11 @@ impl Storage {
                 )?;
             }
             match feed {
-                Some(id) => fields::reconcile(&tx, id, &observed, &incoming)?,
+                Some(id) => fields::reconcile(&tx, id, &observed, &incoming, None)?,
                 None => {
                     let mut feeds = tx.prepare("SELECT id FROM feeds")?;
                     for id in feeds.query_map([], |r| r.get(0))? {
-                        fields::reconcile(&tx, id?, &observed, &incoming)?;
+                        fields::reconcile(&tx, id?, &observed, &incoming, None)?;
                     }
                 }
             }

@@ -408,6 +408,9 @@ the hook on stored articles. New and publisher-changed items go through the norm
   full response, collect declarations even if the feed is empty or every value is missing.
   For a transform that returned no entries, inspect its manifest once outside the transaction,
   subject to the same type and key limits. A 304 leaves the catalog and observations alone.
+  Snapshot the catalog with the assignments before running transforms. If a concurrent
+  assignment changes a plugin's declarations before commit, keep its newer catalog and
+  accept only batch values whose keys and types still match.
 - **Ownership.** Removing the last use of a plugin on a feed immediately deletes its declarations
   and values. Check the source, global list and per-feed list together, including at fetch commit.
   If the plugin still serves another role, keep the last combined observations. Reassignment

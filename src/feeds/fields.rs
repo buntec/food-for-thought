@@ -133,12 +133,25 @@ pub(super) fn reconcile(
     feed: i64,
     observed: &BTreeSet<String>,
     incoming: &Definitions,
+    snapshot: Option<&Definitions>,
 ) -> Result<()> {
     let active = active(tx, feed)?;
     let previous = definitions(tx, feed)?;
+    // A reassignment can publish a different manifest under the same name
+    // while hooks run. Keep that plugin's whole catalog together, including
+    // deletions. Merging individual keys could also exceed the 16-key limit.
+    let mut concurrent = BTreeSet::new();
+    if let Some(before) = snapshot {
+        for key in before.keys().chain(previous.keys()) {
+            if before.get(key) != previous.get(key) {
+                concurrent.insert(owner(key));
+            }
+        }
+    }
     for (key, old) in &previous {
         if !active.contains(owner(key))
             || (observed.contains(owner(key))
+                && !concurrent.contains(owner(key))
                 && incoming.get(key).is_none_or(|new| new.kind != old.kind))
         {
             tx.prepare_cached("DELETE FROM feed_fields WHERE feed_id=? AND key=?")?
@@ -146,7 +159,10 @@ pub(super) fn reconcile(
         }
     }
     for (key, def) in incoming {
-        if active.contains(owner(key)) && previous.get(key) != Some(def) {
+        if active.contains(owner(key))
+            && !concurrent.contains(owner(key))
+            && previous.get(key) != Some(def)
+        {
             tx.prepare_cached(
                 "INSERT INTO feed_fields(feed_id,key,kind,label) VALUES(?,?,?,?)
                  ON CONFLICT(feed_id,key) DO UPDATE SET label=excluded.label",
@@ -182,7 +198,7 @@ pub(super) fn replace(
         [serde_json::to_string(&ids).expect("integer IDs")],
     )?;
     // Retention may have removed the payload while hooks ran. An assignment
-    // may also have disappeared. Neither may be resurrected by this batch.
+    // may also have removed or retyped a field. Only write compatible values.
     // Bind native values in bounded batches to preserve exact f64 values
     // and avoid a separate statement for every article.
     let mut pending = changed.iter().flat_map(|(id, entry)| {
@@ -202,7 +218,7 @@ pub(super) fn replace(
              INSERT INTO entry_fields(entry_id,feed_id,key,kind,value)
              SELECT i.id,e.feed_id,i.key,i.kind,i.value FROM incoming i
              JOIN entries e ON e.id=i.id
-             JOIN feed_fields f ON f.feed_id=e.feed_id AND f.key=i.key
+             JOIN feed_fields f ON f.feed_id=e.feed_id AND f.key=i.key AND f.kind=i.kind
              WHERE e.feed_id=?"
         );
         let args = rows

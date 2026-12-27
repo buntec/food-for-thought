@@ -392,3 +392,54 @@ async fn bulk_values_cross_write_batches_and_stay_feed_local() {
         assert_eq!(entry.fields["news.n"], FieldValue::Number(i as f64 + 1.5));
     }
 }
+
+#[tokio::test]
+async fn refresh_cannot_revert_a_concurrent_assignment_catalog_edit() {
+    let lib = Library::new().await;
+    let db = &lib.db;
+    lib.install(
+        "rank",
+        r#"
+        fields={n={type="number",label="Rank"}, ok={type="boolean",label="OK"},
+                old={type="text",label="Old"}},
+        transform=function(ctx,e) e.fields={n=7,ok=false,old="old"} return e end"#,
+    );
+    lib.assign(None, RANK).await;
+    lib.publish("");
+    let feed = lib.subscribe().await;
+    lib.publish(r#"{id="a",title="Story",fields={points=42}}"#);
+    let config = db.feed(feed).await.unwrap().config;
+    let result = lib
+        .source
+        .fetch(&config, &Default::default())
+        .await
+        .unwrap();
+    let batch = feeds::transform::prepare(db, Some(feed), &config.url, result, Some(&lib.source))
+        .await
+        .unwrap();
+
+    lib.install(
+        "rank",
+        r#"
+        fields={n={type="timestamp",label="Deadline"},ok={type="boolean",label="Approved"}},
+        transform=function(ctx,e) return e end"#,
+    );
+    lib.assign(None, RANK).await;
+    let current = db.field_definitions(feed).await.unwrap();
+    assert_eq!(current["rank.n"].kind, FieldType::Timestamp);
+    db.write(move |db| {
+        let tx = db.transaction()?;
+        feeds::store_success(&tx, feed, batch, 100, 3600)?;
+        tx.commit()
+    })
+    .await
+    .unwrap();
+    assert_eq!(db.field_definitions(feed).await.unwrap(), current);
+    assert_eq!(
+        db.entries(feed).await.unwrap()[0].fields,
+        BTreeMap::from([
+            ("news.points".into(), FieldValue::Number(42.0)),
+            ("rank.ok".into(), FieldValue::Boolean(false)),
+        ])
+    );
+}
