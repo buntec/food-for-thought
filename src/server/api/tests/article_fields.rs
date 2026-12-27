@@ -249,6 +249,10 @@ async fn invalid_sorts_mixed_modes_and_mismatched_cursors_are_bad_requests() {
             "entries?feed_id=1&sort={}",
             encoded(r#"["p.points","number",false]"#)
         ),
+        format!(
+            "entries?feed_id=1&sort={}",
+            encoded(r#"{"key":"p.points","type":{"number":null},"descending":false}"#)
+        ),
         "entries?feed_id=1&sort=null".into(),
         "entries?feed_id=1&predicates=%7B".into(),
     ] {
