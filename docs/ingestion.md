@@ -435,6 +435,45 @@ use `feeds::fields::definitions` and `feeds::fields::values` inside the same rea
 Storage is bounded by live articles and current plugin declarations, with at most 16 fields
 per plugin per feed, 1 KiB per text value and no history.
 
+### Querying fields (T517)
+
+Use `feeds::query::FieldQuery` for one feed with a field sort or at least one field predicate.
+Keep ordinary lists and full-text search on their existing paths. Call `page` inside the read
+transaction that loads article metadata. The result contains ordered IDs, the feed catalog,
+all observations for those IDs in one batch, the arrival snapshot and an optional next cursor.
+For a separate batch by ID use `Storage::entry_fields`.
+
+All predicates must match, including repeated tests on the same key and the existing feed,
+folder, tag, unread and starred filters. A missing observation fails every comparison.
+Validate the qualified key and type against the current feed catalog on each request.
+Reject invalid input, including more than 16 predicates, reversed ranges and stale types.
+
+- Numbers are finite f64 values. Use `=`, `!=`, `<`, `<=`, `>`, `>=` or an inclusive range.
+- Timestamps are whole Unix seconds from −210866760000 through 253402300799.
+  Before and after are strict. Equality matches one second. Ranges include both ends.
+- Booleans compare by equality and sort false before true in ascending order.
+- Text uses case-sensitive binary ordering, equality, prefix and substring matching.
+  No normalization or pattern syntax applies. Bind the literal input, including spaces,
+  percent signs, underscores and backslashes. Reject blank strings, NUL and more than
+  1024 UTF-8 bytes.
+
+Request 1 to 200 rows. With a field sort, ties use arrival ID in the same direction
+as the value. Missing observations follow all present ones, newest ID first in both
+directions. Without a field sort, use descending ID throughout. SQLite scans the ordered
+observations first and only looks for missing rows to fill the remaining page and lookahead.
+Both scans apply all filters and the inclusive arrival cutoff before their limits.
+
+Repeat the original snapshot, filters and sort with the returned cursor. It records the feed,
+sort, typed value or missing status, and ID. Resume strictly beyond that tuple even when
+the boundary article changes or disappears. Later arrivals stay out. Existing articles use
+their current values and state, so moving across the boundary can repeat or skip an ID.
+Readers should deduplicate open lists by ID and restart paging to show the current order.
+
+Pass the same query and original snapshot to `Storage::mark_fields_read`. It requires at
+least one field predicate and checks the catalog again under the writer lock. Only currently
+matching unread articles through the cutoff change. Never retry an invalid scope with fewer
+constraints. A deliberate action without field predicates uses `Storage::mark_read`.
+
 ## Tag edits
 
 Each visible assignment has one or more origins in `entry_tags`. Count distinct

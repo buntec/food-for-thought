@@ -28,6 +28,7 @@ mod identity;
 pub(crate) use identity::digest_hex;
 mod problem;
 pub use problem::Problem;
+pub mod query;
 mod scheduler;
 pub(crate) mod state;
 pub(crate) use scheduler::store_interval;
