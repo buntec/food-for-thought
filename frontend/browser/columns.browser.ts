@@ -152,3 +152,15 @@ test('Back restores the wide list offset after row measurement', async ({ page }
   await expect(list(page).getByText('Article', { exact: true })).toBeVisible()
   expect(await offset()).toBe(before)
 })
+
+test('Shift+Tab keeps focused links below the sticky headings', async ({ page }) => {
+  await openWideList(page, ['test.long'])
+  const header = list(page).locator(':scope > [aria-hidden="true"]')
+  await row(page, 16).focus()
+  for (let i = 15; i >= 12; i--) {
+    await page.keyboard.press('Shift+Tab')
+    await expect(row(page, i)).toBeFocused()
+    const box = await header.boundingBox()
+    expect((await row(page, i).boundingBox())!.y).toBeGreaterThan(box!.y + box!.height)
+  }
+})

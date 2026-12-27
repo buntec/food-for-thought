@@ -144,7 +144,9 @@ function Rows({ entries, columns, names, selected, cursor, request, onFocus, ico
     if (nearEnd && more) load()
   }, [nearEnd, more, load, loads])
 
-  return <LayoutContent ref={ref} padding={4} isScrollable>
+  // Reserve space on the scroller so native Tab navigation to links and
+  // shortcut navigation to rows both clear the sticky headings.
+  return <LayoutContent ref={ref} padding={4} isScrollable style={{ scrollPaddingBlockStart: wide ? '4rem' : undefined }}>
     <section ref={section} aria-label="Entries">
       {wide && <ColumnHeadings columns={columns} />}
       <List style={{ height: rows.getTotalSize(), position: 'relative', overflow: 'visible', overflowAnchor: 'none' }}>
@@ -168,7 +170,7 @@ function Rows({ entries, columns, names, selected, cursor, request, onFocus, ico
             aria-posinset={row.index + 1} aria-setsize={isComplete ? entries.length : -1}
             onFocus={() => onFocus(entry.id)}
             style={{ position: 'absolute', insetInline: 0, top: row.start,
-              scrollMarginBlock: wide ? '4rem var(--spacing-4)' : 'var(--spacing-4)',
+              scrollMarginBlock: wide ? '0 var(--spacing-4)' : 'var(--spacing-4)',
               // The next row may not cut off the focus ring.
               zIndex: entry.id === cursor ? 1 : undefined }}
             href={url + '/' + entry.id} isSelected={selected === entry.id}
