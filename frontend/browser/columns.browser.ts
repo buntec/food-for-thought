@@ -110,3 +110,45 @@ test('wide headers align with values and give way to inline labels in a narrow s
   await expect(row(page, 17)).toBeFocused()
   await expect(row(page, 17)).toBeInViewport()
 })
+
+async function openWideList(page: Page, keys: string[]) {
+  await page.setViewportSize({ width: 1680, height: 900 })
+  await serve(page, { fields: true })
+  await page.addInitScript(keys => localStorage.setItem('columns:1', JSON.stringify(keys)), keys)
+  await page.goto('/#feed-1/all')
+  await expect(list(page).getByText('Article', { exact: true })).toBeVisible()
+  await list(page).evaluate(el => el.parentElement!.scrollTop = 900)
+  await expect(row(page, 16)).toBeInViewport()
+}
+
+test('two-line headings stay flush with the scroller and clear of upward keyboard navigation', async ({ page }) => {
+  await openWideList(page, ['test.long'])
+  const header = list(page).locator(':scope > [aria-hidden="true"]')
+  const wrapped = await header.getByText('Long'.repeat(32)).boundingBox()
+  const single = await header.getByText('Article').boundingBox()
+  expect(wrapped!.height).toBeGreaterThan(single!.height)
+  await row(page, 16).focus()
+  for (let i = 0; i < 4; i++) await page.keyboard.press('p')
+  await expect(row(page, 12)).toBeFocused()
+  const edge = await list(page).evaluate(el => el.parentElement!.getBoundingClientRect().top)
+  const headings = await header.boundingBox()
+  const focused = await list(page).locator('[data-index="12"]').boundingBox()
+  expect.soft(headings!.y).toBeCloseTo(edge, 0)
+  expect(focused!.y).toBeGreaterThan(headings!.y + headings!.height)
+})
+
+test('Back restores the wide list offset after row measurement', async ({ page }) => {
+  await openWideList(page, ['hn.points', 'hn.comments'])
+  // The virtualizer measures on the frame after ResizeObserver fires.
+  const offset = () => list(page).evaluate(async el => {
+    for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame)
+    return el.parentElement!.scrollTop
+  })
+  const before = await offset()
+  expect(before).toBeGreaterThan(0)
+  await page.goto('/#feed-2/all')
+  await expect(row(page)).toHaveAttribute('href', /feed-2/)
+  await page.goBack()
+  await expect(list(page).getByText('Article', { exact: true })).toBeVisible()
+  expect(await offset()).toBe(before)
+})

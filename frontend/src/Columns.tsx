@@ -89,9 +89,13 @@ export function useWideColumns(section: RefObject<HTMLElement | null>, columns: 
   useLayoutEffect(() => {
     const element = section.current
     if (!element || !enabled) return
-    const observer = new ResizeObserver(([entry]) => {
-      setWidth(entry.contentRect.width / parseFloat(getComputedStyle(document.documentElement).fontSize))
-    })
+    const measure = () => {
+      const rem = parseFloat(getComputedStyle(document.documentElement).fontSize)
+      setWidth(element.getBoundingClientRect().width / rem)
+    }
+    // Choose the layout before the virtualizer measures restored rows.
+    measure()
+    const observer = new ResizeObserver(measure)
     observer.observe(element)
     return () => observer.disconnect()
   }, [section, enabled])
@@ -100,7 +104,9 @@ export function useWideColumns(section: RefObject<HTMLElement | null>, columns: 
 
 export function ColumnHeadings({ columns }: { columns: Column[] }) {
   return <HStack gap={2} padding={2} aria-hidden style={{
-    position: 'sticky', top: 0, zIndex: 2, background: 'var(--color-background-surface)',
+    // Cover the scrollport's top padding so rows cannot show above the headings.
+    position: 'sticky', top: 'calc(-1 * var(--container-padding-block-start))',
+    zIndex: 2, background: 'var(--color-background-surface)',
   }}>
     <StackItem size="fill"><Text type="label">Article</Text></StackItem>
     {columns.map(({ key, label, width, type }) => <StackItem key={key} style={{ width: width + 'rem' }}>
