@@ -362,7 +362,8 @@ matches the whole publisher response and snapshots assignments. The worker runs
 outside database transactions. The final write stores the original identity keys,
 SHA-256 of the publisher fields, edited payload and tag assignments together.
 Unchanged entries and tombstones skip the chain. Editing a file, changing options
-or removing a transform has no effect until the publisher changes the entry.
+or removing a transform leaves existing titles, bodies and tags alone until the publisher
+changes the entry. The [field catalog](#article-fields-t515) can change sooner.
 Migration 010 compares existing payloads directly on first observation.
 
 If a hook fails or returns invalid data, discard the chain's edits and tags for
@@ -394,7 +395,45 @@ Identity matching uses none of these fields.
 Each transform starts without `fields`. Its explicit values replace earlier ones for the same qualified
 key, including when a source also runs as a transform. Other keys survive fresh entry tables.
 Only a complete chain replaces the publisher entry in the batch. A failed or skipped chain keeps the
-source values, and a drop discards the edited payload as usual. Field storage is separate.
+source values, and a drop discards the edited payload as usual.
+
+### Stored fields (T516)
+
+Migration 018 starts with an empty catalog and no observations. It leaves validators, publisher
+fingerprints and existing articles alone. Assigning a transform or editing a file never runs
+the hook on stored articles. New and publisher-changed items go through the normal chain.
+
+- **Catalog.** The CLI and reader API save the validated declarations when replacing a
+  transform list. A global assignment affects every feed. On subscription and each successful
+  full response, collect declarations even if the feed is empty or every value is missing.
+  For a transform that returned no entries, inspect its manifest once outside the transaction,
+  subject to the same type and key limits. A 304 leaves the catalog and observations alone.
+  Snapshot the catalog with the assignments before running transforms. If a concurrent
+  assignment changes a plugin's declarations before commit, keep its newer catalog and
+  accept only batch values whose keys and types still match.
+- **Ownership.** Removing the last use of a plugin on a feed immediately deletes its declarations
+  and values. Check the source, global list and per-feed list together, including at fetch commit.
+  If the plugin still serves another role, keep the last combined observations. Reassignment
+  alone cannot restore deleted values.
+- **Manifest changes.** Renaming a label preserves the observations. Removing a key deletes
+  them. Changing its type deletes all its values on that feed before installing the new type,
+  including values on absent and starred articles. Switching back cannot recover them.
+  An unavailable transform keeps its last catalog until a valid declaration or removal.
+  A source failure leaves the entire catalog and all values intact.
+- **Payload.** Commit the catalog and the winning payload together, including on the first
+  subscription. For each new or changed live entry replace the complete set of values.
+  Omitted keys disappear, including transform contributions after a failed or skipped chain.
+  A field-only publisher edit keeps the arrival ID, read and starred timestamps and manual
+  tags. It sends an entries change with zero arrivals when nothing else arrives.
+  Unchanged and absent items and protected starred drops keep their last observations
+  within the current catalog. Drops and retention delete values with the payload.
+  Tombstones hold no values. Unsubscribing removes the catalog as well.
+
+Use `Storage::field_definitions(feed)` for the catalog and `Storage::entry_fields(ids)` for
+a batch of entries. `Storage::entries` includes each article's fields. For a consistent page,
+use `feeds::fields::definitions` and `feeds::fields::values` inside the same read transaction.
+Storage is bounded by live articles and current plugin declarations, with at most 16 fields
+per plugin per feed, 1 KiB per text value and no history.
 
 ## Tag edits
 

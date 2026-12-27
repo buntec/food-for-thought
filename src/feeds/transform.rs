@@ -1,5 +1,6 @@
 use super::{
-    Entry, FetchError, FetchResult, FieldDefinition, MAX_ENTRIES, PluginSource, identity, plugin,
+    Entry, FetchError, FetchResult, FieldDefinition, MAX_ENTRIES, PluginSource, fields, identity,
+    plugin,
 };
 use crate::{
     plugins::{Manifest, Plugins},
@@ -7,6 +8,7 @@ use crate::{
 };
 use rusqlite::params;
 use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One assignment in an ordered global or per-feed list.
 #[derive(serde::Deserialize, serde::Serialize, Clone, Debug)]
@@ -65,6 +67,10 @@ impl Transform {
     /// Evaluates each file once in the sandbox for its declaration, without
     /// calling a hook, so that a long list costs no more than its plugins.
     pub async fn check_list(plugins: &Plugins, steps: &[Self]) -> Result<(), TransformError> {
+        Self::manifests(plugins, steps).await.map(|_| ())
+    }
+
+    async fn manifests(plugins: &Plugins, steps: &[Self]) -> Result<Vec<Manifest>, TransformError> {
         let mut manifests = std::collections::HashMap::new();
         for (index, step) in steps.iter().enumerate() {
             let at = |problem: String| invalid(format!("transform {}: {problem}", index + 1));
@@ -87,7 +93,7 @@ impl Transform {
                 .check_config(&step.config)
                 .map_err(|e| at(format!("{}: {e}", step.name)))?;
         }
-        Ok(())
+        Ok(manifests.into_values().collect())
     }
 }
 
@@ -169,12 +175,34 @@ impl PluginSource {
 pub(super) struct Batch {
     pub result: FetchResult,
     pub plan: identity::Plan,
+    catalog: Option<BTreeMap<String, FieldDefinition>>,
+    observed: BTreeSet<String>,
     warning: Option<String>,
     retry: Option<i64>,
 }
 
+fn has_payload(result: &FetchResult) -> bool {
+    result.details.is_some() || !result.entries.is_empty() || !result.field_definitions.is_empty()
+}
+
 impl Batch {
-    pub fn record(&self, tx: &rusqlite::Transaction<'_>, feed: i64) -> rusqlite::Result<()> {
+    pub fn store(mut self, tx: &rusqlite::Transaction<'_>, feed: i64) -> rusqlite::Result<usize> {
+        if has_payload(&self.result) {
+            let source: String =
+                tx.query_row("SELECT source FROM feeds WHERE id=?", [feed], |r| r.get(0))?;
+            if let Some(name) = source.strip_prefix("plugin:") {
+                self.observed.insert(name.to_owned());
+            }
+        }
+        if !self.observed.is_empty() {
+            fields::reconcile(
+                tx,
+                feed,
+                &self.observed,
+                &self.result.field_definitions,
+                self.catalog.as_ref(),
+            )?;
+        }
         if let Some(message) = &self.warning {
             tx.execute(
                 "UPDATE feeds SET last_error=?1,
@@ -183,7 +211,7 @@ impl Batch {
                 params![message, self.retry, feed],
             )?;
         }
-        Ok(())
+        identity::store(tx, feed, &self.result.entries, self.plan)
     }
 }
 
@@ -205,14 +233,22 @@ pub(super) async fn prepare(
         .read(move |conn| {
             let tx = conn.unchecked_transaction()?;
             let plan = identity::plan(&tx, feed.unwrap_or(0), &result.entries)?;
-            let mut chain = assignments(&tx, None)?;
-            if feed.is_some() {
-                chain.extend(assignments(&tx, feed)?);
+            let mut chain = Vec::new();
+            let mut catalog = None;
+            // A 304 cannot change the catalog or run the chain.
+            if feed.is_none() || has_payload(&result) {
+                chain = assignments(&tx, None)?;
+                if let Some(id) = feed {
+                    chain.extend(assignments(&tx, feed)?);
+                    catalog = Some(fields::definitions(&tx, id)?);
+                }
             }
             Ok((
                 Batch {
+                    catalog,
                     result,
                     plan,
+                    observed: BTreeSet::new(),
                     warning: None,
                     retry: None,
                 },
@@ -250,6 +286,7 @@ pub(super) async fn prepare(
                 .await
             {
                 Ok(Some((edited, tags))) => {
+                    batch.observed.insert(step.name.clone());
                     current = edited;
                     for tag in tags {
                         contributions.push((tag, format!("transform:{}", step.name)));
@@ -284,6 +321,21 @@ pub(super) async fn prepare(
         item.tags = contributions;
         *original = current;
     }
+    // Empty feeds, unchanged articles, drops and failures may leave us
+    // without a hook manifest. Inspect each such file once, outside SQLite.
+    let names: BTreeSet<_> = chain.into_iter().map(|step| step.name).collect();
+    for name in names {
+        if !batch.observed.contains(&name)
+            && let Ok(manifest) = source.plugins.load(&name).await
+            && manifest.transform
+            && manifest
+                .merge_fields(&mut batch.result.field_definitions)
+                .is_ok()
+        {
+            // Include successful declarations of zero fields.
+            batch.observed.insert(name);
+        }
+    }
     Ok(batch)
 }
 
@@ -309,12 +361,14 @@ impl Storage {
         let steps = Transform::parse_list(list)?;
         // A stale client learns that the feed is gone before plugin errors.
         self.read(move |db| check_feed(db, feed)).await?;
-        if !steps.is_empty() {
+        let manifests = if steps.is_empty() {
+            vec![]
+        } else {
             let plugins = plugins.ok_or(StorageError::MissingRuntime)?;
-            Transform::check_list(plugins, &steps).await?;
-        }
+            Transform::manifests(plugins, &steps).await?
+        };
         let count = steps.len();
-        self.set_transforms(feed, steps).await?;
+        self.replace_transforms(feed, steps, manifests).await?;
         Ok(count)
     }
 
@@ -324,6 +378,21 @@ impl Storage {
         feed: Option<i64>,
         steps: Vec<Transform>,
     ) -> Result<(), StorageError> {
+        self.replace_transforms(feed, steps, vec![]).await
+    }
+
+    async fn replace_transforms(
+        &self,
+        feed: Option<i64>,
+        steps: Vec<Transform>,
+        manifests: Vec<Manifest>,
+    ) -> Result<(), StorageError> {
+        let mut observed = BTreeSet::new();
+        let mut incoming = BTreeMap::new();
+        for manifest in manifests {
+            observed.insert(manifest.name);
+            incoming.extend(manifest.fields);
+        }
         self.write(move |db| {
             let tx = db.transaction()?;
             check_feed(&tx, feed)?;
@@ -333,6 +402,15 @@ impl Storage {
                     "INSERT INTO transforms(feed_id,position,name,config) VALUES(?,?,?,?)",
                     params![feed, position as i64, step.name, step.config.to_string()],
                 )?;
+            }
+            match feed {
+                Some(id) => fields::reconcile(&tx, id, &observed, &incoming, None)?,
+                None => {
+                    let mut feeds = tx.prepare("SELECT id FROM feeds")?;
+                    for id in feeds.query_map([], |r| r.get(0))? {
+                        fields::reconcile(&tx, id?, &observed, &incoming, None)?;
+                    }
+                }
             }
             tx.commit()
         })

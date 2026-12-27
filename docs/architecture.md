@@ -48,10 +48,12 @@ Every food-for-thought epic holds a copy of this file. Epic E26 commits it to th
   - `feed_urls`: former URLs after permanent redirects, scoped to the subscription and removed on unsubscribe
   - `entry_identities` and `entry_keys` map publisher IDs and fallback keys to stable integers within a feed
   - `entries`: identity, feed, URL, title, author, dates, original content
+  - `feed_fields` holds the [article field catalog](ingestion.md#article-fields-t515) by feed and qualified key. `entry_fields` holds one observation per live entry and key. Composite foreign keys tie it to the same feed, entry and declared type. Deleting either parent cascades.
   - `entry_state`: immutable feed ID for filtered indexes, read and starred timestamps. Separate, so that feed updates never touch it
   - `folders` use non-reusable IDs so stale requests cannot target a replacement folder
   - `tags` and `entry_tags` track visible assignments by origin. `removed_tags` and `transform_tag_names` preserve [user edits](ingestion.md#tag-edits) across refreshes.
   - `plugin_kv`, `entries_fts`
+- Migration 018 uses a checked `ANY` column in a STRICT table so values retain their SQLite types. Bind numbers as REAL, text as TEXT, booleans as integer 0 or 1 and timestamps as integer Unix seconds. A missing value has no row. The primary key supports page lookups by entry ID and `fields_by_value(feed_id,key,value,entry_id)` covers comparisons and ordered scans in either direction. Read a page's fields together in its read transaction. Write them in bounded batches in the payload transaction. Changes to either table increment `library_changes.edited`. Only an entry insert increments `added`.
 - [Full-text search](search.md) uses a stored-content FTS5 table keyed by entry ID. SQLite triggers maintain it on payload changes and deletion, including cascades. Storage registers the same fft_text function for migration and ingestion. Rebuild the index in a migration when changing text extraction or token boundaries.
 - Entries have stable integer IDs, which keeps a Google Reader-compatible API possible later. Reader pages and mark-read operations use the maximum arrival ID from the initial list as an inclusive cutoff.
 - Store original HTML and sanitize it when serving, so sanitizer fixes apply to old entries. The [entry detail route](api.md#reading) and `fft show` rebuild an allowlisted fragment with HTTP(S) images as the only embeds. The CLI's plain text is made from that fragment, never from the original. Keep the shell CSP as a second layer.

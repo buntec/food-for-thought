@@ -1,7 +1,7 @@
 //! Feed ingestion. All dates are Unix seconds.
 mod css;
 pub use css::{CssSelectors, SelectorError, SelectorField};
-mod fields;
+pub(crate) mod fields;
 pub use fields::{FieldDefinition, FieldType, FieldValue};
 mod folders;
 use folders::ensure_folder;
@@ -183,6 +183,7 @@ fn feed(row: &Row<'_>) -> rusqlite::Result<Feed> {
 
 #[derive(Debug, PartialEq)]
 pub struct StoredEntry {
+    pub fields: BTreeMap<String, FieldValue>,
     pub id: i64,
     pub url: Option<String>,
     pub title: Option<String>,
@@ -198,25 +199,34 @@ pub struct StoredEntry {
 impl Storage {
     pub async fn entries(&self, feed_id: i64) -> Result<Vec<StoredEntry>, StorageError> {
         self.read(move |db| {
-            db.prepare(
-                "SELECT e.*,s.read_at,s.starred_at FROM entries e
+            let tx = db.unchecked_transaction()?;
+            let mut entries = tx
+                .prepare(
+                    "SELECT e.*,s.read_at,s.starred_at FROM entries e
             JOIN entry_state s ON s.entry_id=e.id WHERE e.feed_id=? ORDER BY e.id",
-            )?
-            .query_map([feed_id], |row| {
-                Ok(StoredEntry {
-                    id: row.get("id")?,
-                    url: row.get("url")?,
-                    title: row.get("title")?,
-                    author: row.get("author")?,
-                    published_at: row.get("published_at")?,
-                    updated_at: row.get("updated_at")?,
-                    content: row.get("content")?,
-                    fetched_at: row.get("fetched_at")?,
-                    read_at: row.get("read_at")?,
-                    starred_at: row.get("starred_at")?,
-                })
-            })?
-            .collect()
+                )?
+                .query_map([feed_id], |row| {
+                    Ok(StoredEntry {
+                        fields: BTreeMap::new(),
+                        id: row.get("id")?,
+                        url: row.get("url")?,
+                        title: row.get("title")?,
+                        author: row.get("author")?,
+                        published_at: row.get("published_at")?,
+                        updated_at: row.get("updated_at")?,
+                        content: row.get("content")?,
+                        fetched_at: row.get("fetched_at")?,
+                        read_at: row.get("read_at")?,
+                        starred_at: row.get("starred_at")?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let ids = entries.iter().map(|e| e.id).collect::<Vec<_>>();
+            let mut fields = fields::values(&tx, &ids)?;
+            for entry in &mut entries {
+                entry.fields = fields.remove(&entry.id).unwrap_or_default();
+            }
+            Ok(entries)
         })
         .await
     }
@@ -329,11 +339,11 @@ fn store_success(
             ],
         )?;
     }
-    batch.record(tx, id)?;
-    let added = identity::store(tx, id, &result.entries, batch.plan)?;
+    let truncated = result.truncated;
+    let added = batch.store(tx, id)?;
     // Keep this under the refresh lock so a prune cannot invalidate an
     // in-flight transform plan. A 304 can drain a backlog but never ages it.
-    if result.truncated {
+    if truncated {
         return Ok(added);
     }
     tx.execute(
