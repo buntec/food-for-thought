@@ -9,16 +9,20 @@ import type { Entry, EntryPage, FieldDefinition, FieldType, FieldValue } from '.
 export type Column = FieldDefinition & { key: string, width: number }
 
 export function columnsFor(definitions: EntryPage['field_definitions']): Column[] {
-  const fields = Object.entries(definitions ?? {})
-  const labels = new Set<string>()
+  const fields = Object.entries(definitions ?? {}).map(([key, definition]) => {
+    const label = definition.label.replace(/ +/g, ' ')
+    return { key, type: definition.type, label, qualified: `${label} (${key})` }
+  })
+  // A plugin label can itself match the title heading or another field's
+  // disambiguated label. Reserve those names before checking for duplicates.
+  const labels = new Set(['Article', ...fields.map(field => field.qualified)])
   const repeated = new Set<string>()
-  for (const [, { label }] of fields) {
+  for (const { label } of fields) {
     if (labels.has(label)) repeated.add(label)
     labels.add(label)
   }
-  return fields.map(([key, definition]) => {
-    const { type } = definition
-    const label = repeated.has(definition.label) ? `${definition.label} (${key})` : definition.label
+  return fields.map(({ key, type, label: name, qualified }) => {
+    const label = repeated.has(name) ? qualified : name
     const width = type === 'timestamp' ? 12 : type === 'text' || label.length > 10 ? 10 : 5.5
     return { key, label, type, width }
   })

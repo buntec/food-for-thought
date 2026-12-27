@@ -13,6 +13,18 @@ const definitions = {
   'two.score': { label: 'Score', type: 'number' },
 } as const
 
+test('column names stay distinct after whitespace collapses and duplicate labels get keys', () => {
+  const columns = columnsFor({
+    ...definitions,
+    'third.score': { label: 'Score (one.score)', type: 'number' },
+    'one.title': { label: 'Article', type: 'text' },
+    'one.date': { label: 'Last updated', type: 'timestamp' },
+    'two.date': { label: 'Last  updated', type: 'timestamp' },
+  })
+  const labels = columns.map(column => column.label.replace(/ +/g, ' '))
+  expect(new Set(['Article', ...labels]).size).toBe(columns.length + 1)
+})
+
 test('use only current keys in catalog order, even with duplicate labels or stale preferences', () => {
   const stored = new Map<string, string>()
   vi.stubGlobal('localStorage', {
