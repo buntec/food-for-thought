@@ -78,6 +78,8 @@ test('an article opened from a link leads to its list without leaving the app', 
   await expect(row(page, 120)).toBeVisible()
   // Reloading the article keeps the way back.
   await row(page, 119).tap()
+  // Let the reader handle the hash change and record the return address.
+  await expect(article(page)).toBeVisible()
   await page.reload()
   await button(page, 'Back to list').tap()
   await expect(row(page, 119)).toBeVisible()
