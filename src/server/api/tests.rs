@@ -46,7 +46,11 @@ fn bindings() -> String {
         crate::feeds::StateChange,
         Updated,
         EntryLookup,
-        crate::feeds::MarkRead,
+        MarkReadRequest,
+        crate::feeds::FieldValue,
+        crate::feeds::query::FieldSort,
+        fields::FieldPredicate,
+        fields::FieldComparison,
         crate::feeds::Transform,
         crate::plugins::PluginHook,
         crate::plugins::PluginUsage,
@@ -1295,3 +1299,5 @@ fn config_conflicts_say_which_one() {
     assert_eq!(taken.message, "feed 2 already has these settings");
     assert_eq!(stale.message, "the feed changed in the meantime, try again");
 }
+
+mod article_fields;

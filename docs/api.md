@@ -180,7 +180,7 @@ The server recomputes the cursor entry’s relevance using current index statist
 and falls back to the saved score if that entry disappears or stops matching.
 Edits and changes in corpus statistics can still reorder results between requests.
 
-Without search, entries are sorted by descending arrival ID. Keep the first EntryPage's snapshot.
+By default, entries are sorted by descending arrival ID. Keep the first EntryPage's snapshot.
 For subsequent pages send that snapshot, the same filters and the previous
 next_before as before. Stop at null. The snapshot bounds arrivals across the
 whole library, including backdated items. State, deletions and folder membership
@@ -197,12 +197,110 @@ Entry metadata by descending ID. It omits missing IDs. Use it to refresh rows
 that may no longer match the list's filter.
 
 POST /entries/mark-read takes MarkRead. Pass the original snapshot and repeat
-any feed_id, folder_id, tag_id and starred constraints in the JSON body. Query parameters
+any feed_id, folder_id, tag_id, starred and [field predicates](#article-fields) in the JSON body. Query parameters
 and explicit null filters are rejected. Omitting those filters marks the
 whole library through that snapshot. The result counts newly read entries.
 
 `fft read`, `unread`, `star` and `unstar` [do the same](cli.md#read-and-star-articles)
 from the command line, through the same core functions in `src/feeds/state.rs`.
+
+### Article fields
+
+`GET /entries?feed_id=12&limit=1` returns the feed's stored `field_definitions` on
+the page, even when no articles match. A feed with no declarations returns
+`{}`. Without `feed_id` the catalog is omitted. For example, a page might include
+
+```json
+{
+  "field_definitions": {
+    "hackernews.points": {"label":"Points","type":"number"},
+    "hackernews.comments": {"label":"Comments","type":"number"}
+  }
+}
+```
+
+In lists (including search), detail and lookup, each Entry can include
+`"fields":{"hackernews.points":125,"hackernews.comments":0}`. Missing keys
+are absent. If all are missing, the entire property is absent. Values are JSON
+numbers, strings, booleans or integer Unix seconds. Use the declaration to
+distinguish numbers and timestamps. Keep zero and false. A page reads values,
+catalog and metadata together, without loading plugin files.
+
+For a single feed, supply `predicates`, `sort` or both. Encode each as one JSON
+query parameter. This example gets unread stories with at least 100 points
+and 20 comments, most discussed first.
+
+```js
+const predicates = [
+  { key: "hackernews.points", test: { at_least: 100 } },
+  { key: "hackernews.comments", test: { at_least: 20 } }
+]
+const sort = { key: "hackernews.comments", type: "number", descending: true }
+const filters = { feed_id: "12", unread: "true", predicates: JSON.stringify(predicates) }
+const ranked = { ...filters, sort: JSON.stringify(sort) }
+const page = async params => {
+  const response = await fetch("/api/entries?" + new URLSearchParams(params))
+  if (!response.ok) throw await response.json()
+  return response.json()
+}
+const first = await page(ranked)
+if (first.next_cursor) {
+  const next = await page({ ...ranked, snapshot: first.snapshot, cursor: first.next_cursor })
+}
+```
+
+Use 1–16 predicates. Each has a qualified key and exactly one test. All tests
+and ordinary filters intersect before paging. Missing values fail every test,
+including `not_equal`. See [comparison rules](ingestion.md#querying-fields-t517).
+
+| Type | Test names | Example test |
+|---|---|---|
+| number | `number_eq`, `not_equal`, `less`, `at_most`, `greater`, `at_least`, `between` | `{"between":[0,2.5]}` |
+| timestamp | `timestamp_eq`, `before`, `after`, `during` | `{"during":[1704067200,1735689599]}` |
+| boolean | `boolean_eq` | `{"boolean_eq":false}` |
+| text | `text_eq`, `contains`, `prefix` | `{"prefix":"Ask HN:"}` |
+
+Ranges include both ends. Text matches are literal and case-sensitive.
+Sort by one key, breaking ties by arrival ID in the same direction. Missing
+values follow, newest first in either direction. Predicates alone use newest
+arrival first. Both modes return `next_before: null`. Pass the opaque
+`next_cursor` unchanged with the first snapshot and the same filters and sort.
+Stop when it is absent. Combining these modes with `q`, `date`, `score`, `after`
+or `before` returns 400 `invalid_request`, as do malformed or mismatched
+cursors, unknown keys, wrong types and invalid tests.
+
+To detect **later matching arrivals** regardless of rank, repeat the filters
+without sort, cursor or snapshot. This also works for a sort without predicates.
+
+```js
+const latest = await page({ ...filters, limit: 1 })
+const hasArrivals = latest.entries.some(entry => entry.id > first.snapshot)
+```
+
+Values stay live. A cursor retains its boundary even if that article changes
+or disappears. Edits can move IDs across it in either direction. Deduplicate
+by ID and offer a fresh ranking on an `entries` event even with zero arrivals.
+Refresh visible values with lookup and recheck the feed catalog.
+
+For **POST /entries/mark-read**, repeat the predicates as an array in the JSON
+body with the original feed, other scope constraints and first snapshot.
+Here the snapshot was 60. Leave out sorting and paging parameters.
+
+```json
+{
+  "feed_id": 12, "snapshot": 60,
+  "predicates": [
+    {"key":"hackernews.points","test":{"at_least":100}},
+    {"key":"hackernews.comments","test":{"at_least":20}}
+  ]
+}
+```
+
+Only currently matching unread articles through that cutoff change. The
+writer validates keys and types again. Empty, null, malformed or stale
+predicates fail with `invalid_request` (400 or 422) and change nothing.
+Never retry with constraints removed. Omit `predicates` only for an action
+without field filters.
 
 ## Tags
 
@@ -341,9 +439,9 @@ through the reader API and coalesce invalidations arriving together.
 |---|---|
 | `{"type":"reload"}` | Clear transient fetch indicators and reload library queries, including the first page with a fresh snapshot. |
 | `{"type":"feeds"}` | Refresh feeds, folders and counts. Invalidate lists affected by a move, rename or removal. Invalidate cached article details if the feed’s `url` or `site_url` changes. |
-| `{"type":"entries","added":3}` | Refresh lists, article details and counts. Offer a fresh first page for arrivals. Zero added can mean edits or deletions. |
+| `{"type":"entries","added":3}` | Refresh lists, article details and counts. Offer a fresh first page for arrivals. Zero added can mean field catalog or value changes, other edits or deletions. |
 | `{"type":"state"}` | Refresh read and starred flags in lists and article details. Recheck filtered lists and unread counts. Covers bulk writes. |
-| `{"type":"transforms"}` | Refresh the global and feed transform lists and the plugin inventory. Articles change only with a later refresh. |
+| `{"type":"transforms"}` | Refresh the global and feed transform lists and the plugin inventory. Field declarations and values can disappear immediately on removal. |
 | `{"type":"fetch","feed_id":42,"active":true}` | Show activity for this feed. False ends it, including on cancellation. Applies to scheduled and manual HTTP attempts in this server. |
 | `{"type":"refresh","completed":4,"failed":1}` | Four committed results include one failure. Check feeds for error details. Includes CLI refreshes and the first scheduled fetch after import. |
 

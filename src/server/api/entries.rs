@@ -1,7 +1,13 @@
 use super::*;
-use crate::feeds::{EntryFilter, MarkRead, StateChange, state};
+use crate::feeds::{
+    EntryFilter, FieldDefinition, FieldValue, MarkRead, StateChange, fields as stored,
+    query::FieldQuery, state,
+};
 use axum::extract::{Query, RawQuery};
 use rusqlite::params_from_iter;
+use std::collections::BTreeMap;
+
+pub(super) mod fields;
 
 #[derive(Deserialize, Default)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields))]
@@ -19,6 +25,9 @@ pub(super) struct EntryQuery {
     before: Option<i64>,
     snapshot: Option<i64>,
     limit: Option<u16>,
+    predicates: Option<String>,
+    sort: Option<String>,
+    cursor: Option<String>,
 }
 impl EntryQuery {
     fn filter(&self) -> EntryFilter {
@@ -48,6 +57,9 @@ pub(super) struct Entry {
     tag_ids: Vec<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
+    fields: Option<BTreeMap<String, FieldValue>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     excerpt: Option<Vec<String>>,
 }
 #[derive(Serialize)]
@@ -59,6 +71,12 @@ pub(super) struct EntryPage {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     next_score: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    next_cursor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    field_definitions: Option<BTreeMap<String, FieldDefinition>>,
 }
 
 fn page_sql(q: &EntryQuery, snapshot: i64, limit: u16) -> (String, Vec<i64>) {
@@ -79,9 +97,25 @@ fn page_sql(q: &EntryQuery, snapshot: i64, limit: u16) -> (String, Vec<i64>) {
     (sql, args)
 }
 
+const METADATA: &str = "SELECT e.id,e.feed_id,e.title,e.url,e.author,e.published_at,e.updated_at,e.fetched_at,
+                        s.read_at IS NOT NULL,s.starred_at IS NOT NULL,
+                        (SELECT json_group_array(DISTINCT tag_id) FROM entry_tags WHERE entry_id=e.id)
+                        FROM entries e JOIN entry_state s ON s.entry_id=e.id WHERE e.id=?";
+
+fn load_fields(tx: &rusqlite::Connection, entries: &mut [Entry]) -> rusqlite::Result<()> {
+    if !entries.is_empty() {
+        let ids: Vec<_> = entries.iter().map(|e| e.id).collect();
+        let mut values = stored::values(tx, &ids)?;
+        for row in entries {
+            row.fields = values.remove(&row.id);
+        }
+    }
+    Ok(())
+}
+
 fn search_page(
     tx: &rusqlite::Connection,
-    q: EntryQuery,
+    q: &EntryQuery,
     query: String,
     snapshot: i64,
     limit: u16,
@@ -98,12 +132,7 @@ fn search_page(
     let last = hits.last().filter(|_| more);
     let next_before = last.map(|h| h.id);
     let next_score = last.map(|h| h.score);
-    let mut stmt = tx.prepare(
-        "SELECT e.id,e.feed_id,e.title,e.url,e.author,e.published_at,e.updated_at,e.fetched_at,
-                        s.read_at IS NOT NULL,s.starred_at IS NOT NULL,
-                        (SELECT json_group_array(DISTINCT tag_id) FROM entry_tags WHERE entry_id=e.id)
-                        FROM entries e JOIN entry_state s ON s.entry_id=e.id WHERE e.id=?",
-    )?;
+    let mut stmt = tx.prepare(METADATA)?;
     let entries = hits
         .into_iter()
         .map(|hit| {
@@ -117,10 +146,15 @@ fn search_page(
         snapshot,
         next_before,
         next_score,
+        next_cursor: None,
+        field_definitions: None,
     })
 }
 
-pub(super) async fn list(Extension(db): Db, Query(mut q): Query<EntryQuery>) -> Reply<EntryPage> {
+pub(super) async fn list(
+    Extension(db): Db,
+    Query(mut q): Query<EntryQuery>,
+) -> Result<Json<EntryPage>, ApiError> {
     let limit = q.limit.unwrap_or(50);
     if !(1..=200).contains(&limit)
         || q.score.is_some_and(|s| !s.is_finite())
@@ -128,36 +162,57 @@ pub(super) async fn list(Extension(db): Db, Query(mut q): Query<EntryQuery>) -> 
         || q.snapshot.is_some_and(|s| s < 0)
         || q.before.is_some_and(|b| b <= 0)
     {
-        return Err(Code::InvalidRequest);
+        return Err(Code::InvalidRequest.into());
+    }
+    if q.predicates.is_some() || q.sort.is_some() || q.cursor.is_some() {
+        return fields::list(db, q, limit).await;
     }
     Ok(Json(
         db.read(move |db| {
             let tx = db.unchecked_transaction()?;
             let latest = state::snapshot(&tx)?;
             let snapshot = q.snapshot.unwrap_or(latest).min(latest);
-            if let Some(query) = q.q.take() {
-                return search_page(&tx, q, query, snapshot, limit);
-            }
-            let (sql, args) = page_sql(&q, snapshot, limit);
-            let mut entries = tx
-                .prepare(&sql)?
-                .query_map(params_from_iter(args), entry)?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            let next_before = if entries.len() > usize::from(limit) {
-                entries.pop();
-                entries.last().map(|e| e.id)
+            let mut page = if let Some(query) = q.q.take() {
+                search_page(&tx, &q, query, snapshot, limit)?
             } else {
-                None
+                arrival_page(&tx, &q, snapshot, limit)?
             };
-            Ok(EntryPage {
-                entries,
-                snapshot,
-                next_before,
-                next_score: None,
-            })
+            load_fields(&tx, &mut page.entries)?;
+            page.field_definitions = q
+                .feed_id
+                .map(|feed| stored::definitions(&tx, feed))
+                .transpose()?;
+            Ok(page)
         })
         .await?,
     ))
+}
+
+fn arrival_page(
+    tx: &rusqlite::Connection,
+    q: &EntryQuery,
+    snapshot: i64,
+    limit: u16,
+) -> rusqlite::Result<EntryPage> {
+    let (sql, args) = page_sql(q, snapshot, limit);
+    let mut entries = tx
+        .prepare(&sql)?
+        .query_map(params_from_iter(args), entry)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let next_before = if entries.len() > usize::from(limit) {
+        entries.pop();
+        entries.last().map(|e| e.id)
+    } else {
+        None
+    };
+    Ok(EntryPage {
+        entries,
+        snapshot,
+        next_before,
+        next_score: None,
+        next_cursor: None,
+        field_definitions: None,
+    })
 }
 
 #[derive(Serialize)]
@@ -189,28 +244,54 @@ pub(super) async fn lookup(Extension(db): Db, Json(input): Json<EntryLookup>) ->
     let ids = serde_json::json!(input.ids).to_string();
     Ok(Json(
         db.read(move |db| {
-            db.prepare(
+            let tx = db.unchecked_transaction()?;
+            let mut entries = tx.prepare(
                 "SELECT e.id,e.feed_id,e.title,e.url,e.author,e.published_at,e.updated_at,e.fetched_at,
                         s.read_at IS NOT NULL,s.starred_at IS NOT NULL, (SELECT json_group_array(DISTINCT tag_id) FROM entry_tags WHERE entry_id=e.id)
                  FROM entries e JOIN entry_state s ON s.entry_id=e.id
                  WHERE e.id IN (SELECT value FROM json_each(?)) ORDER BY e.id DESC",
             )?
             .query_map([ids], entry)?
-            .collect::<rusqlite::Result<Vec<_>>>()
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+            load_fields(&tx, &mut entries)?;
+            Ok(entries)
         })
         .await?,
     ))
 }
 
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "MarkRead"))]
+#[serde(deny_unknown_fields)]
+pub(super) struct MarkReadRequest {
+    #[serde(flatten)]
+    scope: MarkRead,
+    #[serde(default, deserialize_with = "state::scope_filter")]
+    #[cfg_attr(test, ts(optional, as = "Option<Vec<fields::FieldPredicate>>"))]
+    predicates: Option<Box<serde_json::value::RawValue>>,
+}
+
 pub(super) async fn mark_read(
     Extension(db): Db,
     RawQuery(query): RawQuery,
-    Json(input): Json<MarkRead>,
-) -> Reply<Updated> {
-    if input.snapshot < 0 || query.is_some_and(|q| !q.is_empty()) {
-        return Err(Code::InvalidRequest);
+    Json(MarkReadRequest { scope, predicates }): Json<MarkReadRequest>,
+) -> Result<Json<Updated>, ApiError> {
+    if scope.snapshot < 0 || query.is_some_and(|q| !q.is_empty()) {
+        return Err(Code::InvalidRequest.into());
     }
-    let updated = db.mark_read(input).await?;
+    let updated = match predicates {
+        None => db.mark_read(scope).await?,
+        Some(predicates) => {
+            let query = FieldQuery {
+                filter: scope.filter(),
+                predicates: fields::tests(fields::predicates(predicates.get())?),
+                sort: None,
+            };
+            db.mark_fields_read(query, scope.snapshot)
+                .await
+                .map_err(fields::storage_error)?
+        }
+    };
     Ok(Json(Updated { updated }))
 }
 
@@ -299,6 +380,7 @@ impl From<crate::article::Article> for Entry {
             read: article.read,
             starred: article.starred,
             tag_ids: article.tag_ids,
+            fields: (!article.fields.is_empty()).then_some(article.fields),
             excerpt: None,
         }
     }
@@ -319,6 +401,7 @@ pub(super) fn entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
         fetched_at: r.get(7)?,
         read: r.get(8)?,
         starred: r.get(9)?,
+        fields: None,
         tag_ids: serde_json::from_str(&r.get::<_, String>(10)?).expect("SQLite integer array"),
         excerpt: None,
     })

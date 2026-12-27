@@ -48,7 +48,7 @@ pub struct MarkRead {
 
 // Only omission clears a filter. Treating an explicit null as absent could
 // silently extend a scoped write to every subscription.
-fn scope_filter<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+pub(crate) fn scope_filter<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
     input: D,
 ) -> Result<Option<T>, D::Error> {
     T::deserialize(input).map(Some)
@@ -56,7 +56,7 @@ fn scope_filter<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
 
 /// Which articles a list, a search or bulk marking covers. Each filter
 /// narrows the others, and without any this is the whole library.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
 pub struct EntryFilter {
     pub feed_id: Option<i64>,
     pub folder_id: Option<i64>,
@@ -64,6 +64,18 @@ pub struct EntryFilter {
     /// Some(true) for unread articles only, Some(false) for read ones.
     pub unread: Option<bool>,
     pub starred: Option<bool>,
+}
+
+impl MarkRead {
+    pub(crate) fn filter(&self) -> EntryFilter {
+        EntryFilter {
+            feed_id: self.feed_id,
+            folder_id: self.folder_id,
+            tag_id: self.tag_id,
+            unread: None,
+            starred: self.starred,
+        }
+    }
 }
 
 impl EntryFilter {
@@ -173,14 +185,7 @@ impl Storage {
         }
         let mut sql = String::from(MARK_READ);
         let mut args = vec![scope.snapshot];
-        EntryFilter {
-            feed_id: scope.feed_id,
-            folder_id: scope.folder_id,
-            tag_id: scope.tag_id,
-            unread: None,
-            starred: scope.starred,
-        }
-        .narrow(&mut sql, &mut args);
+        scope.filter().narrow(&mut sql, &mut args);
         self.write(move |db| db.execute(&sql, params_from_iter(args)))
             .await
     }

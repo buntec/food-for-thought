@@ -7,9 +7,12 @@ use std::collections::BTreeMap;
 #[cfg(test)]
 mod tests;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
 pub struct FieldSort {
     pub key: String,
+    #[serde(rename = "type")]
     pub kind: FieldType,
     pub descending: bool,
 }

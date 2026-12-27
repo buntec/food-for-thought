@@ -57,14 +57,18 @@ export type Tag = { id: number, name: string, count: number, };
 export type TagChange = { "action": "add", name: string, ids: Array<number>, } | { "action": "remove", name: string, ids: Array<number>, } | { "action": "rename", id: number, name: string, } | { "action": "merge", id: number, into: number, } | { "action": "delete", id: number, };
 export type Retention = { policy: string | null, feed: number | null, confirm: string | null, };
 export type Preview = { current: string, default_policy: string, count: number, examples: Array<string>, token: string, saved: boolean, };
-export type EntryQuery = { q?: string, after?: number, date?: boolean, score?: number, unread?: boolean, starred?: boolean, feed_id?: number, folder_id?: number, tag_id?: number, before?: number, snapshot?: number, limit?: number, };
-export type Entry = { id: number, feed_id: number, title: string | null, url: string | null, author: string | null, published_at: number | null, updated_at: number | null, fetched_at: number, read: boolean, starred: boolean, tag_ids: Array<number>, excerpt?: Array<string>, };
-export type EntryPage = { entries: Array<Entry>, snapshot: number, next_before: number | null, next_score?: number, };
+export type EntryQuery = { q?: string, after?: number, date?: boolean, score?: number, unread?: boolean, starred?: boolean, feed_id?: number, folder_id?: number, tag_id?: number, before?: number, snapshot?: number, limit?: number, predicates?: string, sort?: string, cursor?: string, };
+export type Entry = { id: number, feed_id: number, title: string | null, url: string | null, author: string | null, published_at: number | null, updated_at: number | null, fetched_at: number, read: boolean, starred: boolean, tag_ids: Array<number>, fields?: { [key in string]: FieldValue }, excerpt?: Array<string>, };
+export type EntryPage = { entries: Array<Entry>, snapshot: number, next_before: number | null, next_score?: number, next_cursor?: string, field_definitions?: { [key in string]: FieldDefinition }, };
 export type EntryDetail = { entry: Entry, content_html: string | null, };
 export type StateChange = { ids: Array<number>, read?: boolean, starred?: boolean, };
 export type Updated = { updated: number, };
 export type EntryLookup = { ids: Array<number>, };
-export type MarkRead = { tag_id?: number, snapshot: number, feed_id?: number, folder_id?: number, starred?: boolean, };
+export type MarkRead = { predicates?: Array<FieldPredicate>, tag_id?: number, snapshot: number, feed_id?: number, folder_id?: number, starred?: boolean, };
+export type FieldValue = number | string | boolean;
+export type FieldSort = { key: string, type: FieldType, descending: boolean, };
+export type FieldPredicate = { key: string, test: FieldComparison, };
+export type FieldComparison = { "number_eq": number } | { "text_eq": string } | { "boolean_eq": boolean } | { "timestamp_eq": number } | { "not_equal": number } | { "less": number } | { "at_most": number } | { "greater": number } | { "at_least": number } | { "between": [number, number] } | { "before": number } | { "after": number } | { "during": [number, number] } | { "contains": string } | { "prefix": string };
 export type Transform = { name: string,
 /**
  * The options for this assignment, checked against the plugin's declaration.
