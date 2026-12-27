@@ -385,7 +385,9 @@ worker invocation. `Manifest.fields` and `FetchResult.field_definitions` map qua
 including declarations without values. The latter collects declarations from the source and transforms
 that return entries. It cannot describe a transform that never ran. `Entry.fields` carries typed values.
 Only source values enter the publisher fingerprint, before transforms. Empty maps serialize as absent to
-keep existing fingerprints stable. Identity matching uses none of these fields.
+keep existing fingerprints stable. Both signs of numeric zero produce the same fingerprint. For a legacy
+entry without a publisher hash, any source values count as a change on first observation.
+Identity matching uses none of these fields.
 
 Each transform starts without `fields`. Its explicit values replace earlier ones for the same qualified
 key, including when a source also runs as a transform. Other keys survive fresh entry tables.

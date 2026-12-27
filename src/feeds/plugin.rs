@@ -176,6 +176,8 @@ fn article_fields(
                 value
                     .as_f64()
                     .filter(|n| n.is_finite())
+                    // Both signs of zero must produce the same JSON and publisher hash.
+                    .map(|n| if n == 0.0 { 0.0 } else { n })
                     .ok_or_else(|| format!("{path} must be a finite number"))?,
             ),
             FieldType::Boolean => FieldValue::Boolean(

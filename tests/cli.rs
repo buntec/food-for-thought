@@ -3103,7 +3103,7 @@ mod subscriptions {
             fields={points={type="number",label="Points"}, paid={type="boolean",label="Paid"},
                     at={type="timestamp",label="Time"}, note={type="text",label="Note"}},
             fetch=function()
-                return {entries={{title="Published",fields={points=0,paid=false,at=253402300799,note="Hello"}},
+                return {entries={{title="Published",fields={points=-0.0,paid=false,at=253402300799,note="Hello"}},
                     {title="Drop"}, {title="No fields"}}}
             end,
             transform=function(ctx,e)

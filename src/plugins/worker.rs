@@ -96,6 +96,19 @@ pub(super) async fn evaluate(
         }
         None => b"[{},{}]".to_vec(),
     };
+    // Library unit tests have no fft executable. With an empty path, run
+    // their local fixtures in the same Luau sandbox with no host services.
+    #[cfg(test)]
+    if executable.as_os_str().is_empty() {
+        return vm::execute(
+            name,
+            std::str::from_utf8(source).unwrap(),
+            hook,
+            Arc::new(AtomicUsize::new(1)),
+            test_bridge(|_| Err("host unavailable".into())),
+            std::str::from_utf8(&args).unwrap(),
+        );
+    }
     let mut deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     let mut waits = IO_TIME;
     let mut line = 1;
