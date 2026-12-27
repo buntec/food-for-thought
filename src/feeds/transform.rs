@@ -132,21 +132,16 @@ pub(crate) fn output(
     )))
 }
 
-#[derive(Debug)]
-pub struct TransformResult {
-    pub entry: Entry,
-    pub tags: Vec<String>,
-    /// Declarations from this execution, even if the hook supplied no values.
-    pub field_definitions: std::collections::BTreeMap<String, FieldDefinition>,
-}
-
 impl PluginSource {
+    /// Merge the hook's declarations into the same map for the whole fetch,
+    /// starting with the source's definitions. Only explicit values overwrite.
     pub async fn apply_transform(
         &self,
         name: &str,
         config: &Value,
         mut current: Entry,
-    ) -> Result<Option<TransformResult>, crate::plugins::PluginError> {
+        definitions: &mut std::collections::BTreeMap<String, FieldDefinition>,
+    ) -> Result<Option<(Entry, Vec<String>)>, crate::plugins::PluginError> {
         // Keep earlier contributions outside Luau, even for another use of this plugin.
         let mut contributions = std::mem::take(&mut current.fields);
         let mut input = serde_json::to_value(&current).expect("serializable entry");
@@ -160,15 +155,12 @@ impl PluginSource {
                 let Some((mut entry, tags)) = output(value, &current, &manifest)? else {
                     return Ok(None);
                 };
+                manifest.merge_fields(definitions)?;
                 entry.source_id = current.source_id;
                 // Last explicit value wins. Omission leaves earlier values intact.
                 contributions.extend(entry.fields);
                 entry.fields = contributions;
-                Ok(Some(TransformResult {
-                    entry,
-                    tags,
-                    field_definitions: manifest.fields,
-                }))
+                Ok(Some((entry, tags)))
             })
             .await
     }
@@ -248,14 +240,18 @@ pub(super) async fn prepare(
             }
             let mut config = step.config.clone();
             config["url"] = url.into();
-            match source.apply_transform(&step.name, &config, current).await {
-                Ok(Some(edited)) => {
-                    current = edited.entry;
-                    batch
-                        .result
-                        .field_definitions
-                        .extend(edited.field_definitions);
-                    for tag in edited.tags {
+            match source
+                .apply_transform(
+                    &step.name,
+                    &config,
+                    current,
+                    &mut batch.result.field_definitions,
+                )
+                .await
+            {
+                Ok(Some((edited, tags))) => {
+                    current = edited;
+                    for tag in tags {
                         contributions.push((tag, format!("transform:{}", step.name)));
                     }
                 }

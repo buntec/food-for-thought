@@ -383,7 +383,9 @@ does not trigger a backfill.
 The host validates [article fields](plugin-api.md#articlefield) against the declaration returned by the same
 worker invocation. `Manifest.fields` and `FetchResult.field_definitions` map qualified keys to type and label,
 including declarations without values. The latter collects declarations from the source and transforms
-that return entries. It cannot describe a transform that never ran. `Entry.fields` carries typed values.
+that return entries. It cannot describe a transform that never ran. Each transform must keep the types
+already declared in that batch and respect the per-plugin limit across calls. A conflict follows the
+transform failure path and leaves the previous declarations intact. `Entry.fields` carries typed values.
 Only source values enter the publisher fingerprint, before transforms. Empty maps serialize as absent to
 keep existing fingerprints stable. Both signs of numeric zero produce the same fingerprint. For a legacy
 entry without a publisher hash, any source values count as a change on first observation.

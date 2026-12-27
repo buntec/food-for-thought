@@ -157,6 +157,10 @@ If a plugin runs more than once, including as both source and transform, its las
 wins. Omitting a key leaves any earlier value from this run alone. A failed chain keeps only the publisher's
 values. A drop follows the [usual rules](#transform). Try `fft plugin test FILE --json` to see qualified keys.
 
+fft reloads the plugin for every call. During one fetch, keep each field's type stable and stay within the
+[limit](#limits) on distinct keys per plugin across all calls. A transform that returns an entry with a
+conflicting declaration fails even if it omitted the value. A label change keeps the key and type.
+
 ## Context
 
 Both hooks get a fresh `ctx`. Its functions take a dot, as in `ctx.log("hi")`. The methods of pages and elements

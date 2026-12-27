@@ -314,11 +314,15 @@ impl Test {
         let mut failure = None;
         if transform {
             options["url"] = url.into();
+            let mut definitions = Default::default();
             for (index, entry) in entries.into_iter().enumerate() {
-                match source.apply_transform(&m.name, &options, entry).await {
-                    Ok(Some(edited)) => {
-                        let mut value = json!(edited.entry);
-                        value["tags"] = json!(edited.tags);
+                match source
+                    .apply_transform(&m.name, &options, entry, &mut definitions)
+                    .await
+                {
+                    Ok(Some((entry, tags))) => {
+                        let mut value = json!(entry);
+                        value["tags"] = json!(tags);
                         results.push(value);
                     }
                     Ok(None) => dropped += 1,

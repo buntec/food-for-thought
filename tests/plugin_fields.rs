@@ -148,6 +148,7 @@ async fn only_explicit_values_override_the_same_plugins_earlier_fields() {
         result.entries[2].fields["demo.at"],
         Timestamp(-210866760000)
     );
+    let mut definitions = result.field_definitions;
     let mut entry = result.entries.into_iter().next().unwrap();
     assert_eq!(entry.fields["demo.points"], Number(42.5));
     for (name, config) in [
@@ -157,20 +158,17 @@ async fn only_explicit_values_override_the_same_plugins_earlier_fields() {
         ("demo", json!({})),
         ("legacy", json!({})),
     ] {
-        let edited = sandbox
+        let (edited, tags) = sandbox
             .source
-            .apply_transform(name, &config, entry)
+            .apply_transform(name, &config, entry, &mut definitions)
             .await
             .unwrap()
             .unwrap();
         if name == "demo" {
-            assert_eq!(edited.tags, ["hello"]);
-            assert_eq!(
-                edited.field_definitions["demo.paid"].kind,
-                FieldType::Boolean
-            );
+            assert_eq!(tags, ["hello"]);
+            assert_eq!(definitions["demo.paid"].kind, FieldType::Boolean);
         }
-        entry = edited.entry;
+        entry = edited;
     }
     assert_eq!(entry.title.as_deref(), Some("New"));
     assert_eq!(entry.source_id.as_deref(), Some("a"));
@@ -180,6 +178,64 @@ async fn only_explicit_values_override_the_same_plugins_earlier_fields() {
     assert_eq!(entry.fields["demo.note"], Text("abc".into()));
     assert_eq!(entry.fields["demo.paid"], Boolean(false));
     assert_eq!(entry.fields["demo.at"], Timestamp(0));
+}
+
+#[tokio::test]
+async fn reloading_between_hooks_preserves_field_types_and_limits() {
+    let sandbox = Sandbox::new().await;
+    sandbox.install(
+        "demo",
+        r#"
+        fields=(function()
+            local fields = {points={type="number",label="Points"}}
+            for i=1,15 do fields["other"..i]={type="boolean",label="Flag"} end
+            return fields
+        end)(),
+        fetch=function() return {entries={{title="Story",fields={points=42}}}} end"#,
+    );
+    let result = sandbox
+        .source
+        .fetch(&sandbox.config, &FetchState::default())
+        .await
+        .unwrap();
+    let entry = result.entries.into_iter().next().unwrap();
+    let mut definitions = result.field_definitions.clone();
+    let change = |field: &str| {
+        sandbox.install(
+            "demo",
+            &format!("fields={{{field}}},transform=function(ctx,e) return e end"),
+        )
+    };
+    for (field, hint) in [
+        (
+            r#"points={type="text",label="Score"}"#,
+            "demo.points changed type from number to text",
+        ),
+        (r#"extra={type="number",label="Extra"}"#, "at most 16"),
+    ] {
+        change(field);
+        let error = sandbox
+            .source
+            .apply_transform("demo", &json!({}), entry.clone(), &mut definitions)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("demo.lua:") && error.contains(hint),
+            "{error}"
+        );
+        assert_eq!(definitions, result.field_definitions);
+    }
+
+    change(r#"points={type="number",label="Score"}"#);
+    let (edited, _) = sandbox
+        .source
+        .apply_transform("demo", &json!({}), entry, &mut definitions)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(definitions["demo.points"].label, "Score");
+    assert_eq!(edited.fields["demo.points"], FieldValue::Number(42.0));
 }
 
 #[tokio::test]
@@ -232,7 +288,12 @@ async fn invalid_values_identify_the_entry_and_field() {
     );
     let error = sandbox
         .source
-        .apply_transform("demo", &json!({}), Default::default())
+        .apply_transform(
+            "demo",
+            &json!({}),
+            Default::default(),
+            &mut Default::default(),
+        )
         .await
         .unwrap_err()
         .to_string();

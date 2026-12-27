@@ -258,6 +258,42 @@ impl Manifest {
         })
     }
 
+    /// Files reload for every entry. Validate the union before changing any
+    /// declarations so earlier values still have their original types on failure.
+    pub(crate) fn merge_fields(
+        self,
+        definitions: &mut BTreeMap<String, FieldDefinition>,
+    ) -> std::result::Result<(), String> {
+        if self.fields.is_empty() {
+            return Ok(());
+        }
+        let prefix = format!("{}.", self.name);
+        let mut count = self.fields.len();
+        for (key, previous) in definitions.range(prefix.clone()..) {
+            if !key.starts_with(&prefix) {
+                break;
+            }
+            if let Some(current) = self.fields.get(key) {
+                if current.kind != previous.kind {
+                    return Err(format!(
+                        "{key} changed type from {} to {} during this fetch",
+                        previous.kind.as_str(),
+                        current.kind.as_str()
+                    ));
+                }
+            } else {
+                count += 1;
+            }
+        }
+        if count > FIELD_LIMIT {
+            return Err(format!(
+                "declare at most {FIELD_LIMIT} distinct article fields per plugin across one fetch"
+            ));
+        }
+        definitions.extend(self.fields);
+        Ok(())
+    }
+
     pub fn check_config(&self, config: &serde_json::Value) -> Result<()> {
         let fields = config
             .as_object()

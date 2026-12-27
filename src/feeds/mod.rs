@@ -18,7 +18,7 @@ pub use source_config::{
     ConfigChange, ConfigError, Configs, SourceSettings, find_config, subscribe_plugin,
 };
 pub(crate) mod transform;
-pub use transform::{Transform, TransformError, TransformResult};
+pub use transform::{Transform, TransformError};
 pub(crate) mod plugin;
 pub mod preview;
 pub use plugin::PluginSource;
