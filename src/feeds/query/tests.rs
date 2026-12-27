@@ -471,8 +471,8 @@ async fn query_plans_seek_ordered_values_and_probe_other_fields_by_entry() {
         q.predicates.push(("p.b".into(), Equal(Boolean(false))));
         q.filter.unread = Some(true);
         let cursor = q.page(&tx, None, None, 1)?.next.unwrap();
-        let (scope, _) = q.scope(&tx)?;
-        let plan = explain(scope.ordered(q.sort.as_ref().unwrap(), 11, Some(&cursor), 51)?)?;
+        let (scope, _) = q.scope(&tx, Some(&cursor))?;
+        let plan = explain(scope.ordered(q.sort.as_ref().unwrap(), 11, 51)?)?;
         assert!(
             plan.contains("fields_by_value") && plan.contains("value,entry_id"),
             "{plan}"
@@ -481,8 +481,15 @@ async fn query_plans_seek_ordered_values_and_probe_other_fields_by_entry() {
             plan.contains("PRIMARY KEY (entry_id=? AND key=?)"),
             "{plan}"
         );
-        let plan = explain(scope.arrivals(Some("p.n"), 11, Some(9), 51))?;
+        let missing = FieldCursor {
+            id: 9,
+            value: None,
+            ..cursor
+        };
+        let (scope, _) = q.scope(&tx, Some(&missing))?;
+        let plan = explain(scope.arrivals(Some("p.n"), 11, 51))?;
         assert!(plan.contains("unread_by_feed"), "{plan}");
+        let (scope, _) = q.scope(&tx, None)?;
         let mut sql = state::MARK_READ.to_owned();
         let mut args = vec![11.into()];
         scope.narrow(&mut sql, &mut args, None);
@@ -492,12 +499,46 @@ async fn query_plans_seek_ordered_values_and_probe_other_fields_by_entry() {
             "{plan}"
         );
         q.predicates.push(("p.n".into(), Between(0., 10.)));
-        let (scope, _) = q.scope(&tx)?;
-        let plan = explain(scope.ordered(q.sort.as_ref().unwrap(), 11, None, 51)?)?;
+        let (scope, _) = q.scope(&tx, None)?;
+        let plan = explain(scope.ordered(q.sort.as_ref().unwrap(), 11, 51)?)?;
         assert!(
             plan.contains("fields_by_value") && plan.contains("value>? AND value<?"),
             "{plan}"
         );
+        // A range scan alone can revisit the whole prefix on every page.
+        // Check the seek on the next page, including ties at both endpoints.
+        for descending in [false, true] {
+            for (key, kind, test) in [
+                ("p.n", FieldType::Number, Between(0., 2.5)),
+                ("p.t", FieldType::Timestamp, During(0, 10)),
+                ("p.n", FieldType::Number, Equal(Number(0.))),
+                ("p.t", FieldType::Timestamp, Equal(Timestamp(0))),
+                ("p.b", FieldType::Boolean, Equal(Boolean(false))),
+                ("p.s", FieldType::Text, Equal(Text("A".into()))),
+            ] {
+                let mut q = sorted(key, kind, descending);
+                q.predicates.push((key.into(), test));
+                let sort = q.sort.as_ref().unwrap();
+                let (scope, _) = q.scope(&tx, None)?;
+                let first = explain(scope.ordered(sort, 11, 51)?)?;
+                if matches!(q.predicates[0].1, Equal(_)) {
+                    assert!(first.contains("value=?"), "{first}");
+                }
+                let cursor = q.page(&tx, None, None, 1)?.next.unwrap();
+                let (scope, _) = q.scope(&tx, Some(&cursor))?;
+                let plan = explain(scope.ordered(sort, 11, 51)?)?;
+                let stop = if descending { "value>?" } else { "value<?" };
+                assert!(
+                    plan.contains("fields_by_value")
+                        && plan.contains("(value,entry_id)")
+                        && plan.contains(stop),
+                    "{q:?}\n{plan}"
+                );
+                let rest = q.page(&tx, Some(11), Some(&cursor), 51)?;
+                let all = q.page(&tx, None, None, 51)?;
+                assert_eq!(rest.ids, all.ids[1..]);
+            }
+        }
         Ok(())
     })
     .await

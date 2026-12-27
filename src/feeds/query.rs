@@ -86,30 +86,32 @@ fn scalar(value: &FieldValue) -> Result<(FieldType, Value)> {
 impl FieldTest {
     // The only SQL fragments contributed by a predicate. instr() takes a
     // literal substring, so wildcard and escape characters have no syntax.
-    fn compile(&self) -> Result<(FieldType, &'static str, Vec<Value>)> {
+    fn compile(&self, seek: bool) -> Result<(FieldType, &'static str, Vec<Value>)> {
         use FieldType::*;
+        // Keep the tuple cursor as the first range term on the ordered index.
+        // SQLite can prefer BETWEEN or equality over that seek and rescan
+        // the entire range or tie group on every continuation.
+        const RANGE: &str = "value>=? AND value<=?";
         Ok(match self {
             Self::Equal(v) => {
                 let (kind, value) = scalar(v)?;
-                (kind, "value=?", vec![value])
+                if seek {
+                    (kind, RANGE, vec![value.clone(), value])
+                } else {
+                    (kind, "value=?", vec![value])
+                }
             }
             Self::NotEqual(n) => (Number, "value<>?", vec![number(*n)?]),
             Self::Less(n) => (Number, "value<?", vec![number(*n)?]),
             Self::AtMost(n) => (Number, "value<=?", vec![number(*n)?]),
             Self::Greater(n) => (Number, "value>?", vec![number(*n)?]),
             Self::AtLeast(n) => (Number, "value>=?", vec![number(*n)?]),
-            Self::Between(a, b) if a <= b => (
-                Number,
-                "value BETWEEN ? AND ?",
-                vec![number(*a)?, number(*b)?],
-            ),
+            Self::Between(a, b) if a <= b => (Number, RANGE, vec![number(*a)?, number(*b)?]),
             Self::Before(t) => (Timestamp, "value<?", vec![timestamp(*t)?]),
             Self::After(t) => (Timestamp, "value>?", vec![timestamp(*t)?]),
-            Self::During(a, b) if a <= b => (
-                Timestamp,
-                "value BETWEEN ? AND ?",
-                vec![timestamp(*a)?, timestamp(*b)?],
-            ),
+            Self::During(a, b) if a <= b => {
+                (Timestamp, RANGE, vec![timestamp(*a)?, timestamp(*b)?])
+            }
             Self::Contains(s) => (Text, "instr(value,?)>0", vec![text(s)?]),
             Self::Prefix(s) => (Text, "instr(value,?)=1", vec![text(s)?]),
             _ => return Err(InvalidQuery),
@@ -120,6 +122,7 @@ impl FieldTest {
 struct Scope<'a> {
     feed: i64,
     filter: &'a EntryFilter,
+    after: Option<&'a FieldCursor>,
     predicates: Vec<Predicate<'a>>,
 }
 
@@ -132,10 +135,11 @@ struct Predicate<'a> {
 impl FieldQuery {
     pub const MAX_PREDICATES: usize = 16;
 
-    fn scope(
-        &self,
+    fn scope<'a>(
+        &'a self,
         tx: &Transaction<'_>,
-    ) -> Result<(Scope<'_>, BTreeMap<String, FieldDefinition>)> {
+        after: Option<&'a FieldCursor>,
+    ) -> Result<(Scope<'a>, BTreeMap<String, FieldDefinition>)> {
         let feed = self.filter.feed_id.ok_or(InvalidQuery)?;
         if self.predicates.len() > Self::MAX_PREDICATES
             || (self.predicates.is_empty() && self.sort.is_none())
@@ -158,7 +162,8 @@ impl FieldQuery {
         }
         let mut predicates = Vec::new();
         for (key, test) in &self.predicates {
-            let (kind, comparison, operands) = test.compile()?;
+            let seek = after.is_some() && self.sort.as_ref().is_some_and(|sort| sort.key == *key);
+            let (kind, comparison, operands) = test.compile(seek)?;
             check(key, kind)?;
             predicates.push(Predicate {
                 key,
@@ -170,6 +175,7 @@ impl FieldQuery {
             Scope {
                 feed,
                 filter: &self.filter,
+                after,
                 predicates,
             },
             definitions,
@@ -189,7 +195,7 @@ impl FieldQuery {
         if !(1..=200).contains(&limit) || snapshot.is_some_and(|s| s < 0) {
             return Err(InvalidQuery);
         }
-        let (scope, definitions) = self.scope(tx)?;
+        let (scope, definitions) = self.scope(tx, after)?;
         let sort_key = self.sort.as_ref().map(|sort| sort.key.as_str());
         let requires_value = scope.predicates.iter().any(|p| Some(p.key) == sort_key);
         if let Some(cursor) = after
@@ -211,13 +217,12 @@ impl FieldQuery {
         if let Some(sort) = &self.sort
             && after.is_none_or(|c| c.value.is_some())
         {
-            read_ids(tx, scope.ordered(sort, snapshot, after, size)?, &mut ids)?;
+            read_ids(tx, scope.ordered(sort, snapshot, size)?, &mut ids)?;
         }
         if ids.len() < size && !requires_value {
-            let before = after.filter(|c| c.value.is_none()).map(|c| c.id);
             read_ids(
                 tx,
-                scope.arrivals(sort_key, snapshot, before, size - ids.len()),
+                scope.arrivals(sort_key, snapshot, size - ids.len()),
                 &mut ids,
             )?;
         }
@@ -279,14 +284,13 @@ impl Scope<'_> {
         &self,
         sort: &FieldSort,
         snapshot: i64,
-        after: Option<&FieldCursor>,
         limit: usize,
     ) -> Result<(String, Vec<Value>)> {
         let mut sql = String::from(
             "SELECT f.entry_id FROM entry_fields f CROSS JOIN entry_state s ON s.entry_id=f.entry_id
              WHERE f.feed_id=? AND f.key=? AND f.entry_id<=?");
         let mut args = vec![self.feed.into(), sort.key.clone().into(), snapshot.into()];
-        if let Some(c) = after {
+        if let Some(c) = self.after {
             let (kind, value) = scalar(c.value.as_ref().ok_or(InvalidQuery)?)?;
             if kind != sort.kind {
                 return Err(InvalidQuery);
@@ -308,14 +312,9 @@ impl Scope<'_> {
         Ok((sql, args))
     }
 
-    fn arrivals(
-        &self,
-        missing: Option<&str>,
-        snapshot: i64,
-        before: Option<i64>,
-        limit: usize,
-    ) -> (String, Vec<Value>) {
+    fn arrivals(&self, missing: Option<&str>, snapshot: i64, limit: usize) -> (String, Vec<Value>) {
         let mut sql = String::from("SELECT s.entry_id FROM entry_state s WHERE s.entry_id<=?");
+        let before = self.after.filter(|c| c.value.is_none()).map(|c| c.id);
         let mut args = vec![before.map_or(snapshot, |id| snapshot.min(id - 1)).into()];
         if let Some(key) = missing {
             sql.push_str(
@@ -344,7 +343,7 @@ impl Storage {
         }
         self.write(move |db| {
             let tx = db.transaction()?;
-            let (scope, _) = query.scope(&tx)?;
+            let (scope, _) = query.scope(&tx, None)?;
             let mut sql = String::from(state::MARK_READ);
             let mut args = vec![snapshot.into()];
             scope.narrow(&mut sql, &mut args, None);
