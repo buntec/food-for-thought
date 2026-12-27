@@ -71,12 +71,28 @@ On manual and scheduled refreshes, fft runs the transform for new stories and fo
 ones **only when the publisher changes them**. Assignment alone leaves existing values missing.
 Once a story leaves the feed, its counts stay at the last values fft saw.
 
+To populate or recompute the existing stories without fetching, preview one page.
+Check the proposed values before saving. Repeat the preview to see unchanged stories skipped.
+
+```sh
+fft extract-fields 12 hackernews --limit 100
+fft extract-fields 12 hackernews --limit 100 --apply
+fft extract-fields 12 hackernews --limit 100 --json
+```
+
+Use [the continuation](../docs/cli.md#extract-fields-from-stored-articles) for older stories.
+Stored HTML may differ from the original description, especially if a transform edited it.
+A missing count leaves its previous value alone. This cannot recover fresher counts.
+
 ### Offline RSS example
 
 With the Rust dependencies cached, run `just test-rust --offline --lib hackernews` from the
 repository root. It reads [60 synthetic stories](hackernews/frontpage.xml) and a
 [later response](hackernews/later.xml) in a temporary library. The clock story goes from
 99 points and 27 comments to 186 points and 150 comments with the same GUID and no new arrival.
+The extraction test starts with those 60 stories already stored, assigns the transform,
+then fills in at least one count for 58 stories. Two have no usable counts. A repeat
+skips all 60.
 A [third response](hackernews/later-with-arrival.xml) includes the same update and one new story.
 
 ## Sample feeds

@@ -37,7 +37,8 @@ enum Message {
 }
 
 pub(super) struct Input<'a> {
-    pub host: &'a Host,
+    /// None gives the hook its normal inputs without access to parent services.
+    pub host: Option<&'a Host>,
     pub config: &'a serde_json::Value,
     pub entry: &'a serde_json::Value,
 }
@@ -164,13 +165,10 @@ pub(super) async fn evaluate(
                     line = n;
                     drop(slot);
                     let start = tokio::time::Instant::now();
-                    let result = match &input {
-                        Some(i) => {
-                            tokio::time::timeout(
-                                waits,
-                                i.host.serve(name, request, line, rate_limit),
-                            )
-                            .await
+                    let result = match input.as_ref().and_then(|i| i.host) {
+                        Some(host) => {
+                            tokio::time::timeout(waits, host.serve(name, request, line, rate_limit))
+                                .await
                         }
                         None => Ok(Err("host unavailable".into())),
                     };

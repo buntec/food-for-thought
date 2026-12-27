@@ -1,4 +1,5 @@
 //! Article fields contributed by plugin hooks. Keys in the host include the plugin name.
+pub(super) mod extract;
 use crate::storage::{Storage, StorageError};
 use rusqlite::{Connection, Result, ToSql, Transaction, params, params_from_iter};
 use serde::{Deserialize, Serialize};
@@ -101,12 +102,15 @@ pub(crate) fn definitions(db: &Connection, feed: i64) -> Result<Definitions> {
 }
 
 pub(crate) fn values(db: &Connection, ids: &[i64]) -> Result<Values> {
-    let mut fields = Values::new();
     let mut query = db.prepare_cached(
         "SELECT entry_id,key,kind,value FROM entry_fields
          WHERE entry_id IN (SELECT value FROM json_each(?))",
     )?;
-    let mut rows = query.query([serde_json::to_string(ids).expect("integer IDs")])?;
+    read_values(query.query([serde_json::to_string(ids).expect("integer IDs")])?)
+}
+
+fn read_values(mut rows: rusqlite::Rows<'_>) -> Result<Values> {
+    let mut fields = Values::new();
     while let Some(row) = rows.next()? {
         let value = match FieldType::read(row, 2)? {
             FieldType::Number => FieldValue::Number(row.get(3)?),

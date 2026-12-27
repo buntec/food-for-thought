@@ -51,3 +51,5 @@ fft --json transforms 12 | jq 'map(.name)'
 ```
 
 Compare the complete result with the intended array (fft returns omitted options as `"config": {}`) and verify the global list is unchanged. Assignments affect new or changed articles on ingestion. They do not backfill stored articles.
+
+For an explicit request to populate stored fields, preview one assigned transform with `fft --json extract-fields 12 hackernews --limit 50`. Check the proposed fields, skips and failures. Stored HTML may already have changed and cannot supply fresher counts. HTTP, KV and logging are unavailable. Add `--apply` to save only changed observations. Continue with `--before` and the last report's `next_before` until null. On exit 1 check both streams, since successful entries can still have been saved.

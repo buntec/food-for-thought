@@ -170,7 +170,7 @@ impl Plugins {
             self.path(name)?,
             Some(hook),
             Some(worker::Input {
-                host,
+                host: Some(host),
                 config,
                 entry,
             }),
@@ -205,7 +205,7 @@ impl Plugins {
                 path.clone(),
                 Some(Hook::Source),
                 Some(worker::Input {
-                    host,
+                    host: Some(host),
                     config: &options,
                     entry: &serde_json::Value::Null,
                 }),
@@ -221,7 +221,7 @@ impl Plugins {
 
     pub(crate) async fn transform<T>(
         &self,
-        host: &Host,
+        host: Option<&Host>,
         name: &str,
         config: &serde_json::Value,
         entry: &serde_json::Value,
