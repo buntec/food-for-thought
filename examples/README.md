@@ -91,6 +91,9 @@ A missing count leaves its previous value alone. This cannot recover fresher cou
 
 ### Offline RSS example
 
+Follow the [reader walkthrough](../docs/hackernews.md) to try the filters, change the ranking
+and mark matching stories read in a temporary library, or run `just test-browser hackernews.browser.ts`.
+
 With the Rust dependencies cached, run `just test-rust --offline --lib hackernews` from the
 repository root. It reads [60 synthetic stories](hackernews/frontpage.xml) and a
 [later response](hackernews/later.xml) in a temporary library. The clock story goes from
