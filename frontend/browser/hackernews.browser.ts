@@ -16,8 +16,7 @@ const run = promisify(execFile)
 
 type Library = { origin: string, refresh: () => Promise<void>, removeTransform: () => Promise<void> }
 
-// Only the shard running this test needs the real backend. Ask Cargo for the executable
-// so this also works with a custom target directory.
+// Ask Cargo for the executable so this also works with a custom target directory.
 async function buildFft(): Promise<string> {
   const { stdout } = await run('cargo', ['build', '--locked', '--bin', 'fft', '--message-format=json'],
     { maxBuffer: 8 * 1024 * 1024 })
@@ -66,10 +65,11 @@ const test = base.extend<{ library: Library }>({
       const { address } = JSON.parse(line).fields
       expect(address).toMatch(/^127\.0\.0\.1:\d+$/)
       const origin = 'http://' + address
-      // The debug server owns the origin and all API traffic. Vite supplies only the frontend.
-      await context.route(url => url.origin === origin && !url.pathname.startsWith('/api/'), async route => {
+      // Keep the debug server's origin and API. Let Chromium's connection pool
+      // load Vite's modules instead of opening a connection per intercepted request.
+      await context.route(url => url.origin === origin && !url.pathname.startsWith('/api/'), route => {
         const url = new URL(route.request().url())
-        await route.fulfill({ response: await route.fetch({ url: baseURL + url.pathname + url.search }) })
+        return route.continue({ url: baseURL + url.pathname + url.search })
       })
       await provide({
         origin,

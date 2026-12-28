@@ -38,10 +38,14 @@ jobs:
       # Show all failures at once.
       fail-fast: false
       matrix:
-        part: [1, 2, 3]
+        part: ['1', '2', '3', hackernews]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - if: matrix.part == 'hackernews'
+        uses: dtolnay/rust-toolchain@stable
+      - if: matrix.part == 'hackernews'
+        uses: Swatinem/rust-cache@v2
       - uses: extractions/setup-just@v4
       - uses: actions/setup-node@v6
         with:
@@ -50,4 +54,7 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm --prefix frontend ci
       - run: cd frontend && npx playwright install --with-deps --only-shell chromium
-      - run: just test-browser --shard=${{ matrix.part }}/3
+      - if: matrix.part == 'hackernews'
+        run: just test-browser hackernews.browser.ts
+      - if: matrix.part != 'hackernews'
+        run: just test-browser --grep-invert 'hackernews\.browser\.ts' --shard=${{ matrix.part }}/3
