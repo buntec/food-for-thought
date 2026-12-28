@@ -83,7 +83,13 @@ function AddFilter({ column, add }: { column: Column, add: (predicate: FieldPred
   </form>
 }
 
-export function FieldDialog({ columns, criteria, change, close }: Props & { close: () => void }) {
+export function FieldDialog({ isOpen, close, ...props }: Props & { isOpen: boolean, close: () => void }) {
+  return <Dialog isOpen={isOpen} onOpenChange={close} purpose="form">
+    {isOpen && <FieldForm {...props} close={close} />}
+  </Dialog>
+}
+
+function FieldForm({ columns, criteria, change, close }: Props & { close: () => void }) {
   const { sort, predicates } = criteria
   const [key, setKey] = useState(columns[0].key)
   const selected = columns.find(c => c.key === key) ?? columns[0]
@@ -93,21 +99,19 @@ export function FieldDialog({ columns, criteria, change, close }: Props & { clos
     const column = columns.find(c => c.key === value)!
     change({ predicates, sort: { key: column.key, type: column.type, descending: true } })
   }
-  return <Dialog isOpen onOpenChange={close} purpose="form">
-    <Layout header={<DialogHeader title="Sort and filter" onOpenChange={close} />}
-      content={<LayoutContent isScrollable>
-        <VStack gap={3}>
-          <Selector label="Sort by" value={sort?.key ?? ''} options={[{ value: '', label: 'Arrival order' }, ...options]}
-            onChange={value => order(value!)} />
-          {sort && <Button label={sort.descending ? 'Sort ascending' : 'Sort descending'}
-            onClick={() => change({ predicates, sort: { ...sort, descending: !sort.descending } })} />}
-          <ActiveFields wrap columns={columns} criteria={criteria} change={change} />
-          {predicates.length >= 16 ? <Text>Remove a filter before adding another. The limit is 16.</Text> : <>
-            <Selector label="Filter by" value={selected.key} options={options} onChange={value => setKey(value!)} />
-            <AddFilter key={selected.key + selected.type} column={selected} add={predicate =>
-              change({ sort, predicates: [...predicates, predicate] })} />
-          </>}
-        </VStack>
-      </LayoutContent>} />
-  </Dialog>
+  return <Layout header={<DialogHeader title="Sort and filter" onOpenChange={close} />}
+    content={<LayoutContent isScrollable>
+      <VStack gap={3}>
+        <Selector label="Sort by" value={sort?.key ?? ''} options={[{ value: '', label: 'Arrival order' }, ...options]}
+          onChange={value => order(value!)} />
+        {sort && <Button label={sort.descending ? 'Sort ascending' : 'Sort descending'}
+          onClick={() => change({ predicates, sort: { ...sort, descending: !sort.descending } })} />}
+        <ActiveFields wrap columns={columns} criteria={criteria} change={change} />
+        {predicates.length >= 16 ? <Text>Remove a filter before adding another. The limit is 16.</Text> : <>
+          <Selector label="Filter by" value={selected.key} options={options} onChange={value => setKey(value!)} />
+          <AddFilter key={selected.key + selected.type} column={selected} add={predicate =>
+            change({ sort, predicates: [...predicates, predicate] })} />
+        </>}
+      </VStack>
+    </LayoutContent>} />
 }

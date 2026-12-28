@@ -267,10 +267,10 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
       replace(url + fieldSuffix(criteria) + (id ? '/' + id : ''))
     }
   }, [fields, q, criteria, invalid, cached, columns.available.length, hash, url, id])
-  const [filteringAt, chooseFields] = useState<string>()
+  // Mount on first use, then let each dialog restore focus on close (null).
+  const [filteringAt, chooseFields] = useState<string | null>()
   const filtering = filteringAt === hash && !!columns.available.length && !invalid
   if (filteringAt && !filtering) chooseFields(undefined)
-  // Mount on first use, then let the dialog restore focus on close (null).
   const [choosingAt, chooseColumns] = useState<string | null>()
   const choosing = choosingAt === hash && columns.available.length > 0
   if (choosingAt && !choosing) chooseColumns(undefined)
@@ -796,8 +796,8 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
       {!!tags.data?.length && <Button label="Manage tags" icon={<Icon icon={TagsIcon} />} variant="secondary" onClick={() => edit({ manage: true })} />}
       {tags.isError && <Button label="Retry loading tags" icon={<Icon icon={Refresh} />} onClick={() => void tags.refetch()} />}
     </SideNav>}>
-    {filtering && criteria && <FieldDialog columns={columns.available} criteria={criteria} change={changeFields}
-      close={() => chooseFields(undefined)} />}
+    {filteringAt !== undefined && criteria && <FieldDialog columns={columns.available} criteria={criteria} change={changeFields}
+      isOpen={filtering} close={() => chooseFields(null)} />}
     {choosingAt !== undefined && columns.available.length > 0 &&
       <ColumnPicker {...columns} isOpen={choosing} close={() => chooseColumns(null)} />}
     {editing && <Tags editing={editing} tags={tags.data ?? []} inform={inform} close={() => edit(undefined)} />}

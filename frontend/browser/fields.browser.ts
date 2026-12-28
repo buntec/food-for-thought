@@ -272,3 +272,15 @@ test('an empty search keeps the active filter for Shift+A', async ({ page }) => 
   await page.keyboard.press('Shift+A')
   await expect.poll(() => marks).toEqual([{ feed_id: 1, snapshot: 114, predicates: thresholds.slice(0, 1) }])
 })
+
+test('Escape returns focus to Sort and filter and discards the draft', async ({ page }) => {
+  await library(page)
+  await page.goto('/#feed-1/all')
+  await controls(page).press('Enter')
+  const input = page.getByRole('textbox', { name: 'Value' })
+  await input.fill('42')
+  await input.press('Escape')
+  await expect(controls(page)).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(input).toHaveValue('')
+})
