@@ -2,6 +2,20 @@
 
 See the [release and upgrade policy](docs/releases.md).
 
+## 0.3.0 (2026-12-28)
+
+The library moves to schema 18. Plugin API 1 gains article fields, and existing plugins keep working.
+
+- Plugins can add [typed article fields](docs/plugin-api.md#articlefield), such as a score or a comment count, to any feed.
+  fft stores numbers, text, booleans and timestamps with the articles. `fft plugin list --json` and `fft plugin test --json` show them.
+- Choose **Columns** in the reader to show a feed's fields beside its articles, or below the titles in narrow lists.
+- [Sort and filter a feed](docs/getting-started.md#sort-and-filter-a-feed) by its fields. **Mark all read** applies the active
+  filters, and the order stays put during live updates until you ask for new results.
+- A [Hacker News transform](examples/README.md#hacker-news) adds points and comments to the front page feed.
+  [Try it](docs/hackernews.md) offline with sample stories.
+- `fft extract-fields` [previews or saves fields](docs/cli.md#extract-fields-from-stored-articles) from the articles you already have.
+- The reader API has each feed's field definitions and values, and [sorts, filters and marks articles read](docs/api.md#article-fields) by them.
+
 ## 0.2.0 (2026-12-21)
 
 The library moves to schema 17. Plugin API 1 is unchanged.

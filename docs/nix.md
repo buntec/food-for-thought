@@ -19,7 +19,7 @@ nix run github:buntec/food-for-thought -- serve
 nix profile add github:buntec/food-for-thought
 ```
 
-Add a tag, branch or commit for a certain version, as in `github:buntec/food-for-thought/v0.2.0`. With the package in a
+Add a tag, branch or commit for a certain version, as in `github:buntec/food-for-thought/v0.3.0`. With the package in a
 profile, [`fft service install`](deployment.md#native-service) runs the server in the background. Run it again after
 `nix profile upgrade`. It refuses to run from a path in `/nix/store`, as that version can disappear.
 
@@ -189,7 +189,7 @@ their path, and running `activate` in that path returns to it. This brings back 
 plugins, but **not the database**. Home Manager never touches the data directory.
 
 If the database hasn't changed between the versions, that is all. Otherwise the earlier fft doesn't start, leaves the
-database alone and says `database schema 17 requires a newer fft`, for example. Either return to the newer version, or go
+database alone and says `database schema 18 requires a newer fft`, for example. Either return to the newer version, or go
 back to the backup from before the upgrade. **The second loses everything since then**, such as new feeds, articles and what
 you read:
 

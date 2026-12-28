@@ -28,7 +28,7 @@ Set `log_level = "debug"` in [config.toml](configuration.md#settings) for more, 
 | `cannot bind 127.0.0.1:8003` | Something else uses the port, often another fft. Stop it, or [set another `port`](configuration.md#server) in config.toml |
 | `password required or invalid` | Run `fft set-password`, with the same `--data-dir` if you use one. In Docker, `docker compose run --rm fft set-password` |
 | `invalid configuration` | The message has the line. Compare it with the [settings](configuration.md#settings) |
-| `database schema 17 requires a newer fft` | A later version has used this library. Install that one, or [go back](upgrading.md#go-back) |
+| `database schema 18 requires a newer fft` | A later version has used this library. Install that one, or [go back](upgrading.md#go-back) |
 | `--port cannot override [[listeners]]` | Change the port in `bind` instead |
 | `cannot open database` | Check that the data directory is yours, on a local disk, and has free space. `fft.sqlite3` itself must not be a link, but [the directory may be](storage.md) |
 | `fft: command not found` | Add its directory to your [`PATH`](installation.md#download) |

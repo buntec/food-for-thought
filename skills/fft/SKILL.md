@@ -5,7 +5,7 @@ description: Use the installed Food for Thought (fft) CLI to follow websites, di
 
 # Food for Thought
 
-Use fft 0.2.0 or later on the agent's PATH. The 0.1.0 release lacks `fft show` and other commands this guide uses.
+Use fft 0.3.0 or later on the agent's PATH. The 0.2.0 release lacks `fft extract-fields`, which this guide uses.
 
 Choose either the shortcut or a standalone copy for each agent. `fft skill install` manages the shortcut in `~/.agents/skills/fft/`. Remove it with `fft skill remove` before copying files there.
 

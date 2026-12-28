@@ -14,7 +14,7 @@ Feeds, articles, settings, plugins and the password stay. With [Docker](#docker)
 [Download and check](installation.md#download) the new archive. Then, with your new version in the first line:
 
 ```sh
-archive=fft-v0.2.0-linux-x86_64.tar.gz
+archive=fft-v0.3.0-linux-x86_64.tar.gz
 install -m 755 "${archive%.tar.gz}/fft" ~/.local/bin/fft
 ```
 
@@ -57,7 +57,7 @@ git pull && just install
 
 ## Go back
 
-An earlier fft can't open a library that a later one has changed. It leaves it alone and says, for example, `database schema 17 requires a newer fft`. If
+An earlier fft can't open a library that a later one has changed. It leaves it alone and says, for example, `database schema 18 requires a newer fft`. If
 it opens it, you are done. Otherwise go back to the database from before the upgrade. **You lose what happened since then**, such as new feeds and what you read.
 
 1. [Stop fft](deployment.md#stop-and-start) and install the earlier version, as above.
