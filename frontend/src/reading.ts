@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { hashKey, useInfiniteQuery, useMutation, useMutationState, useQuery, useQueryClient, type InfiniteData, type QueryClient } from '@tanstack/react-query'
 import type { ApiError, Entry, EntryDetail, EntryPage, EntryQuery, Feed, MarkRead, StateChange, Updated } from './api.generated'
+import { isFieldQuery } from './fields'
 
 export class RequestError extends Error {
   readonly status: number
@@ -42,14 +43,46 @@ export function entryPage(query: EntryQuery, signal?: AbortSignal) {
   return api<EntryPage>('entries?' + params, { signal })
 }
 
-export function useEntries(filter: EntryQuery) {
+export type ReaderPage = EntryPage & { invalid?: boolean, changed?: boolean, resume?: EntryQuery }
+
+// A rejected view must not silently become an unrestricted read or write.
+// Discover the current catalog for recovery, without using any of its rows.
+export async function listPage(query: EntryQuery, signal: AbortSignal): Promise<ReaderPage> {
+  try {
+    return await entryPage(query, signal)
+  } catch (error) {
+    if (!isFieldQuery(query) || !(error instanceof RequestError) || error.status !== 400) throw error
+    const catalog = await entryPage({ feed_id: query.feed_id, limit: 1 }, signal)
+    return { ...catalog, entries: [], next_before: null, invalid: true }
+  }
+}
+
+export function nextPage({ next_before, next_score, next_cursor, snapshot, resume, invalid }: ReaderPage): EntryQuery | undefined {
+  if (invalid) return
+  if (resume) return resume
+  if (next_cursor !== undefined) return { cursor: next_cursor, snapshot }
+  if (next_before !== null) return { before: next_before, snapshot, ...(next_score !== undefined && { score: next_score }) }
+}
+
+export function useEntries(filter: EntryQuery, enabled: boolean) {
   return useInfiniteQuery({
-    queryKey: ['entries', filter],
-    initialPageParam: {} as Pick<EntryQuery, 'before' | 'snapshot'>,
-    queryFn: ({ pageParam, signal }) => entryPage({ ...filter, ...pageParam }, signal),
-    getNextPageParam: ({ next_before, next_score, snapshot }) =>
-      next_before === null ? undefined : { before: next_before, snapshot, ...(next_score !== undefined && { score: next_score }) },
+    // An unreadable view must not observe cached pages of the base list.
+    queryKey: enabled ? ['entries', filter] : ['invalid-view'],
+    enabled,
+    initialPageParam: {} as EntryQuery,
+    queryFn: ({ pageParam, signal }) => listPage({ ...filter, ...pageParam }, signal),
+    getNextPageParam: nextPage,
+    // Returning to a field list rechecks it in place (see live.ts).
+    refetchOnMount: !isFieldQuery(filter),
   })
+}
+
+export function arrivalProbe(filter: EntryQuery, snapshot: number): EntryQuery {
+  if (filter.q) return { ...filter, after: snapshot }
+  if (!isFieldQuery(filter)) return filter
+  const probe = { ...filter, limit: 1 }
+  delete probe.sort
+  return probe
 }
 
 let latest = new AbortController()
@@ -67,13 +100,13 @@ export function queueKey(filter: EntryQuery, snapshot: number) {
 
 /** Entries that arrived after the list's snapshot. They stay out of the list
  * until the reader asks for a fresh one. */
-export function useArrivals(filter: EntryQuery, snapshot: number | undefined, onShow: (queue: string) => void) {
+export function useArrivals(filter: EntryQuery, snapshot: number | undefined, changed: boolean, onShow: (queue: string) => void) {
   const client = useQueryClient()
   const { data } = useQuery({
     queryKey: ['arrivals', filter, snapshot],
     enabled: snapshot !== undefined,
     queryFn: async ({ signal }) => {
-      const { entries, next_before } = await entryPage(filter.q ? { ...filter, after: snapshot } : filter, signal)
+      const { entries, next_before } = await listPage(arrivalProbe(filter, snapshot!), signal)
       const count = entries.filter(entry => entry.id > snapshot!).length
       return { count, more: count === entries.length && next_before !== null }
     },
@@ -84,7 +117,7 @@ export function useArrivals(filter: EntryQuery, snapshot: number | undefined, on
         const { signal } = latest
         let page: EntryPage
         try {
-          page = await entryPage(filter, signal)
+          page = await listPage(filter, signal)
         } catch (error) {
           if (signal.aborted) continue
           throw error
@@ -103,7 +136,8 @@ export function useArrivals(filter: EntryQuery, snapshot: number | undefined, on
   // The last request may belong to a list that is no longer open.
   const mine = !!show.variables && hashKey([show.variables]) === hashKey([filter])
   return {
-    label: !count ? null : mine && show.isError ? 'Retry loading new entries'
+    label: !count && !changed ? null : mine && show.isError ? 'Retry loading new entries'
+      : isFieldQuery(filter) ? count ? 'Show new entries' : 'Update results'
       : `${count}${data?.more ? '+' : ''} new ${count === 1 ? 'entry' : 'entries'}`,
     isLoading: mine && show.isPending, show: () => show.mutate(filter),
   }
@@ -120,6 +154,8 @@ function inScope(feed: Feed, list: MarkRead) {
 export function apply(entry: Entry, change: Change): Entry {
   if ('entry' in change) return entry.id === change.entry.id ? { ...entry, ...change.patch } : entry
   const { list, feeds } = change
+  // Only the server knows which live values matched under the writer lock.
+  if (list.predicates) return entry
   if (list.tag_id !== undefined && !entry.tag_ids.includes(list.tag_id)) return entry
   if (entry.read || entry.id > list.snapshot || (list.starred && !entry.starred)) return entry
   return feeds.some(feed => feed.id === entry.feed_id && inScope(feed, list))
@@ -132,7 +168,7 @@ function counts(feeds: Feed[], change: Change) {
     if ('entry' in change) {
       if (change.entry.feed_id !== feed.id || !('read' in change.patch)) return feed
       unread += Number(change.entry.read) - Number(change.patch.read)
-    } else if (inScope(feed, change.list)) {
+    } else if (!change.list.predicates && inScope(feed, change.list)) {
       unread = change.list.starred || change.list.tag_id
         ? unread - change.entries.filter(e => e.feed_id === feed.id && !e.read).length
         : 0
@@ -163,7 +199,7 @@ export function saved(client: QueryClient) {
 /** Lets live updates notice that a change was saved while they were loading. */
 export const writes = { committed: 0 }
 
-export function useReading() {
+export function useReading(sync: () => void) {
   const client = useQueryClient()
   const [error, setError] = useState(false)
   // Keep pending edits separate from server data. Failure removes only that
@@ -219,14 +255,32 @@ export function useReading() {
         type: 'active', predicate: query => restart.has(query.queryHash),
       })
       if ('list' in change) {
-        // A bulk action finishes the unread queue, including unseen pages.
-        const { feed_id, folder_id, tag_id, starred } = change.list
+        // A bulk action finishes the exact unread queue, including unseen
+        // pages. Keep its cutoff, even if matching articles just arrived.
+        const { feed_id, folder_id, tag_id, starred, predicates, snapshot } = change.list
+        if (!starred && feed_id) client.setQueriesData<InfiniteData<ReaderPage>>({
+          queryKey: ['entries', { feed_id, unread: true }],
+          predicate: query => {
+            const filter = query.queryKey[1] as EntryQuery
+            return isFieldQuery(filter) && filter.folder_id === folder_id && filter.tag_id === tag_id
+              && filter.predicates === JSON.stringify(predicates)
+          },
+        }, old => {
+          const first = old?.pages[0]
+          if (!first || first.snapshot > snapshot || first.invalid) return
+          return { pages: [{ ...first, entries: [], changed: false, next_cursor: undefined, resume: undefined }], pageParams: [{}] }
+        })
+        sync()
+        if (predicates) return
         if (!starred) void client.invalidateQueries({
           queryKey: ['entries', { feed_id, folder_id, tag_id, unread: true }], exact: true,
         }, { cancelRefetch: false })
       }
     },
-    onError() { setError(true) },
+    onError(_, change) {
+      if ('list' in change && change.list.predicates) sync()
+      setError(true)
+    },
     onSettled() {
       // The server knows about unread items beyond the loaded pages.
       if (client.isMutating({ mutationKey }) === 1) {

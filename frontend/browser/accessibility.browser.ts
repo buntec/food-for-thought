@@ -40,6 +40,20 @@ const screens: Record<string, { hash?: string, library?: Parameters<typeof serve
     await button(page, 'Columns').click()
     await page.getByRole('checkbox', { name: 'Points', exact: true }).check()
   } },
+  'sorting and filtering a feed': { hash: 'feed-1/unread', library: { fields: true }, async open(page) {
+    await button(page, 'Sort and filter').click()
+    await page.getByRole('textbox', { name: 'Value' }).fill('100')
+    await button(page, 'Add filter').click()
+    await expect(button(page, 'Remove Points at least 100')).toBeVisible()
+    await button(page, 'Sort and filter').click()
+    await expect(page.getByRole('dialog', { name: 'Sort and filter' })).toBeVisible()
+  } },
+  'active field filters': { hash: 'feed-1/unread', library: { fields: true }, async open(page) {
+    await button(page, 'Sort and filter').click()
+    await page.getByRole('textbox', { name: 'Value' }).fill('0')
+    await button(page, 'Add filter').click()
+    await expect(button(page, 'Remove Points at least 0')).toBeVisible()
+  } },
   'article columns': { hash: 'feed-1/all', library: { fields: true }, async open(page) {
     if (page.viewportSize()!.width >= 1024) await page.setViewportSize({ width: 1680, height: 900 })
     await button(page, 'Columns').click()

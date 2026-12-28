@@ -1,10 +1,16 @@
-const route = /^#(library|tag-\d+|feed-\d+|folder-\d+)\/(unread|all|starred)(\/(best|date)\/([^/]+))?(?:\/(\d+))?$/
+const route = /^#(library|tag-\d+|feed-\d+|folder-\d+)\/(unread|all|starred)(\/(best|date|fields)\/([^/]+)|\/fields(?:\/.*)?)?(?:\/(\d+))?$/
 
 /** The list and open article of an address. Anything else is the unread library. */
 export function parse(hash: string) {
   const [, scope = 'library', filter = 'unread', suffix = '', order, encoded, id] = route.exec(hash) ?? []
-  const q = new URLSearchParams('q=' + encoded).get('q') ?? ''
-  return { scope, filter, id, suffix, q: suffix ? q : '', byDate: order === 'date', url: '#' + scope + '/' + filter + suffix }
+  // Search travels across the sidebar. Fields belong to one feed and
+  // only carry over between its Unread, All and Starred tabs.
+  // Keep a broken /fields suffix in its original scope. An empty operand
+  // fails validation and blocks marking until the reader resets the view.
+  const fields = suffix.startsWith('/fields') ? encoded ?? '' : undefined
+  const search = fields === undefined ? suffix : ''
+  const q = search ? new URLSearchParams('q=' + encoded).get('q') ?? '' : ''
+  return { scope, filter, id, fields, suffix: search, tabSuffix: suffix, q, byDate: order === 'date', url: '#' + scope + '/' + filter + suffix }
 }
 
 export const isList = (hash: string) => route.test(hash)

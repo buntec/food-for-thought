@@ -39,6 +39,9 @@ class Library {
       this.requests.push(pathname + target.search)
       if (this.down) return route.abort()
       if (this.status !== 200) return route.fulfill({ status: this.status })
+      if (pathname === '/api/entries' && params.has('sort') && !this.definitions?.['hn.points']) {
+        return route.fulfill({ status: 400, json: { code: 'invalid_request' } })
+      }
       if (pathname === '/api/events') return route.continue({ url })
       const json = structuredClone(this.answer(pathname.slice(5), params, request.postDataJSON()))
       await this.hold?.(target)
@@ -62,6 +65,16 @@ class Library {
           && e.id > Number(params.get('after') ?? 0)
           && (!params.has('folder_id') || this.feed.folder_id === Number(params.get('folder_id')))
           && !(params.has('unread') && e.read) && !(params.has('starred') && !e.starred))
+        if (params.has('sort')) {
+          expect(JSON.parse(params.get('sort')!)).toEqual({ key: 'hn.points', type: 'number', descending: true })
+          expect(params.has('before')).toBe(false)
+          const points = (e: typeof found[number]) => Number(e.fields?.['hn.points'])
+          const matches = found.sort((a, b) => points(b) - points(a))
+            .filter(e => !params.has('cursor') || points(e) < Number(params.get('cursor')!.slice(1)))
+          const entries = matches.slice(0, limit)
+          return { entries, snapshot, field_definitions: this.definitions, next_before: null,
+            next_cursor: matches.length > limit ? '+' + points(entries.at(-1)!) : undefined }
+        }
         if (ranked) {
           // Even IDs first, then odd, with a fractional cursor unlike the ID.
           const score = (id: number) => (id % 2) - id / 1000
@@ -657,4 +670,94 @@ test('ranked paging and live reload both use the score and ID cursor', async ({ 
   library.entries.find(e => e.id === 99)!.title = 'Revised story'
   library.send({ type: 'entries', added: 0 })
   await expect(firstOnSecondPage).toContainText('Revised story')
+})
+
+test('field edits keep rows steady and recheck the boundary before continuing or refreshing', async ({ page }) => {
+  library.definitions = { 'hn.points': { label: 'Points', type: 'number' } }
+  for (const entry of library.entries) entry.fields = { 'hn.points': 101 - entry.id }
+  await page.evaluate(() => {
+    localStorage.setItem('columns:1', '["hn.points"]')
+    localStorage.setItem('sort:1', JSON.stringify({ key: 'hn.points', type: 'number', descending: true }))
+  })
+  await page.goto('/#feed-1/all')
+  const first = row(page, 1)
+  await expect(first).toHaveAccessibleName(/Points 100/)
+  await first.focus()
+  // An unseen article now leads, and the first one has crossed in the other direction.
+  library.entries[0].fields = { 'hn.points': 200 }
+  library.entries[99].fields = { 'hn.points': 0 }
+  library.send({ type: 'entries', added: 0 })
+  const update = page.getByRole('button', { name: 'Update results' })
+  await expect(update).toBeVisible()
+  await expect(first).toHaveAccessibleName(/Points 0/)
+  await expect(first).toBeFocused()
+  const at = (index: number) => region(page).locator(`[data-index="${index}"] a`)
+  await expect(at(0)).toContainText('Story 1')
+  await region(page).evaluate(el => el.parentElement!.scrollTop = el.scrollHeight)
+  await expect(at(50)).toContainText('Story 100')
+  await expect(at(51)).toContainText('Story 51')
+  await region(page).evaluate(el => el.parentElement!.scrollTop = el.scrollHeight)
+  await expect(at(99)).toContainText('Story 99')
+  await expect(at(99).locator('..')).toHaveAttribute('aria-setsize', '100')
+  await update.click()
+  await expect(update).toHaveCount(0)
+  await expect(at(0)).toBeInViewport()
+  await expect(at(0)).toContainText('Story 100')
+  library.arrive(1)
+  library.entries[0].fields = { 'hn.points': 250 }
+  library.send({ type: 'entries', added: 1 })
+  const show = page.getByRole('button', { name: 'Show new entries' })
+  await expect(show).toBeVisible()
+  await expect(at(0)).toContainText('Story 100')
+  await expect(row(page, 101)).toHaveCount(0)
+  await expect.poll(async () => {
+    await region(page).evaluate(el => el.parentElement!.scrollTop = el.scrollHeight)
+    return at(99).count()
+  }).toBe(1)
+  await expect(at(99).locator('..')).toHaveAttribute('aria-setsize', '100')
+  await expect(at(99)).toContainText('Story 1')
+  await show.click()
+  await expect(at(0)).toContainText('Story 101')
+})
+
+test('removing the active sort keeps focus in the reader and restoring it reloads results', async ({ page }) => {
+  const points = { label: 'Points', type: 'number' } as const
+  library.definitions = { 'hn.points': points, 'hn.comments': { label: 'Comments', type: 'number' } }
+  for (const entry of library.entries) entry.fields = { 'hn.points': 101 - entry.id }
+  await page.evaluate(() => localStorage.setItem('sort:1', JSON.stringify({ key: 'hn.points', type: 'number', descending: true })))
+  await page.goto('/#feed-1/all')
+  await expect(row(page, 1)).toBeVisible()
+  await page.getByRole('button', { name: 'Sort and filter' }).focus()
+  delete library.definitions['hn.points']
+  library.send({ type: 'entries', added: 0 })
+  await expect(page.getByRole('button', { name: 'Reset sort and filters' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Columns' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'All', exact: true })).toBeFocused()
+  await page.getByRole('button', { name: 'Reset sort and filters' }).focus()
+  library.definitions['hn.points'] = points
+  library.send({ type: 'entries', added: 0 })
+  await expect(row(page, 1)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'All', exact: true })).toBeFocused()
+  await expect(page.getByRole('button', { name: 'Mark all read' })).toBeEnabled()
+})
+
+test('a live catalog edit cannot silently switch a draft to a different filter', async ({ page }) => {
+  library.definitions = { 'hn.points': { label: 'Points', type: 'number' }, 'hn.comments': { label: 'Comments', type: 'number' } }
+  await page.goto('/#feed-1/all')
+  await page.getByRole('button', { name: 'Sort and filter' }).press('Enter')
+  await page.getByRole('textbox', { name: 'Value' }).fill('100')
+  delete library.definitions['hn.points']
+  library.send({ type: 'entries', added: 0 })
+  const field = page.getByRole('combobox', { name: /Filter by/ })
+  await expect(field).toBeFocused()
+  const warning = page.getByRole('dialog').getByRole('alert')
+  await expect(warning).toContainText('Points')
+  await expect(page.getByRole('button', { name: 'Add filter' })).toHaveCount(0)
+  await field.press('Enter')
+  await page.getByRole('option', { name: 'Comments' }).click()
+  await expect(page.getByRole('textbox', { name: 'Value' })).toHaveValue('')
+  library.definitions['hn.comments'].type = 'boolean'
+  library.send({ type: 'entries', added: 0 })
+  await expect(warning).toContainText('Comments')
+  await expect(page.getByRole('button', { name: 'Add filter' })).toHaveCount(0)
 })
