@@ -88,7 +88,11 @@ function Rows({ entries, columns, sorting, names, selected, cursor, request, onF
   const [saved] = useState(() => positions.get(place))
   const ref = useRef<HTMLDivElement>(null)
   const section = useRef<HTMLElement>(null)
-  const wide = useWideColumns(section, columns)
+  // Sticky headings and normal insets can hide the entire focused headline
+  // below the controls at high zoom, even when columns fit horizontally.
+  const short = useMediaQuery('(height < 21rem)')
+  const wide = useWideColumns(section, columns) && !short
+  const inset = short ? 1 : 4
   const getItemKey = useCallback((index: number) => entries[index].id, [entries])
   const cursorIndex = entries.findIndex(entry => entry.id === cursor)
   // Scrolling away must not unmount the focused row.
@@ -150,7 +154,7 @@ function Rows({ entries, columns, sorting, names, selected, cursor, request, onF
 
   // Reserve space on the scroller so native Tab navigation to links and
   // shortcut navigation to rows both clear the sticky headings.
-  return <LayoutContent ref={ref} padding={4} isScrollable style={{ scrollPaddingBlockStart: wide ? '4rem' : undefined }}>
+  return <LayoutContent ref={ref} padding={inset} isScrollable style={{ scrollPaddingBlockStart: wide ? '4rem' : undefined }}>
     <section ref={section} aria-label="Entries">
       {wide && <ColumnHeadings columns={columns} sorting={sorting} />}
       <List style={{ height: rows.getTotalSize(), position: 'relative', overflow: 'visible', overflowAnchor: 'none' }}>
@@ -176,13 +180,13 @@ function Rows({ entries, columns, sorting, names, selected, cursor, request, onF
               // At high zoom a row can fill more than the whole pane. Show
               // its headline first even when moving up from the next row.
               const item = event.currentTarget
-              if (columns.length && event.target.matches(':focus-visible') && ref.current && item.offsetHeight > ref.current.clientHeight) {
+              if (event.target.matches(':focus-visible') && ref.current && item.offsetHeight > ref.current.clientHeight) {
                 item.scrollIntoView({ block: 'start' })
               }
               onFocus(entry.id)
             }}
             style={{ position: 'absolute', insetInline: 0, top: row.start,
-              scrollMarginBlock: wide ? '0 var(--spacing-4)' : 'var(--spacing-4)',
+              scrollMarginBlock: wide ? '0 var(--spacing-4)' : `var(--spacing-${inset})`,
               // The next row may not cut off the focus ring.
               zIndex: entry.id === cursor ? 1 : undefined }}
             href={url + '/' + entry.id} isSelected={selected === entry.id}

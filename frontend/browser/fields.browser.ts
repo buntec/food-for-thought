@@ -284,3 +284,26 @@ test('Escape returns focus to Sort and filter and discards the draft', async ({ 
   await page.keyboard.press('Enter')
   await expect(input).toHaveValue('')
 })
+
+for (const width of [320, 700]) {
+  test(`sorted rows keep the focused headline in view at high zoom (width ${width})`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 256 })
+    await library(page)
+    await page.addInitScript(() => {
+      localStorage.setItem('columns:1', '["hn.comments"]')
+      localStorage.setItem('sort:1', JSON.stringify({ key: 'hn.comments', type: 'number', descending: true }))
+    })
+    await page.goto('/#feed-1/all')
+    await expect(row(page, 0)).toHaveAccessibleName(/Story 2 /)
+    await page.keyboard.press('n')
+    await expect(row(page, 0)).toBeFocused()
+    for (const [next, previous] of [['n', 'p'], ['Tab', 'Shift+Tab']]) {
+      await page.keyboard.press(next)
+      await expect(row(page, 1)).toBeFocused()
+      await expect(row(page, 1).getByText('Story 4')).toBeInViewport({ ratio: 1 })
+      await page.keyboard.press(previous)
+      await expect(row(page, 0)).toBeFocused()
+      await expect(row(page, 0).getByText('Story 2')).toBeInViewport({ ratio: 1 })
+    }
+  })
+}
