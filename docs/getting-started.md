@@ -93,7 +93,8 @@ Values update in place while you read. An article can stay in its old position o
 Choose **Update results** to refresh the order and membership, or **Show new entries** to include later
 arrivals too. The period key does the same. **Mark all read** (Shift+A) applies every active filter to
 current values, including articles beyond the loaded pages, through the arrival cutoff of the open list.
-If a field becomes unavailable, review the warning and choose **Reset sort and filters** to start over.
+If an active field becomes unavailable, fft disables **Mark all read**. Choose **Reset sort and filters** to start over.
+If the same field and type return while the warning is open, fft reloads the original view from its first page.
 
 ## Read on your phone
 

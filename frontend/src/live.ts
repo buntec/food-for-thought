@@ -90,6 +90,11 @@ export function mergeRanked(previous: List, fresh: List, current: Map<number, En
 // an unseen ID. If a value crossed the boundary, replay from the last
 // verified cursor (possibly the beginning) and deduplicate as we scroll.
 export async function refreshFields(data: List, filter: EntryQuery, current: Map<number, Entry>, signal: AbortSignal): Promise<List> {
+  // No rows are shown after a rejection, even on a continuation. Retry
+  // the original criteria from the start in case the field has returned.
+  if (data.pages.some(page => page.invalid)) {
+    return { pages: [await listPage(filter, signal)], pageParams: [{}] }
+  }
   const first = data.pages[0]
   const loaded = new Set(data.pages.flatMap(page => page.entries.map(entry => entry.id)))
   const entries = [...loaded].flatMap(id => current.get(id) ?? [])
@@ -98,9 +103,21 @@ export async function refreshFields(data: List, filter: EntryQuery, current: Map
   let boundary: EntryQuery = { snapshot: first.snapshot }
   let index = 0
   let changed = first.changed
+  function retained(page: ReaderPage, resume?: EntryQuery): List {
+    return { pages: [{
+      ...first, entries, changed, field_definitions: page.field_definitions,
+      next_cursor: undefined, resume,
+    }], pageParams: [{}] }
+  }
   for (;;) {
     const page = await listPage({ ...filter, ...boundary, limit: Math.min(200, Math.max(1, expected.length - index)) }, signal)
     if (page.invalid) return { pages: [page], pageParams: [{}] }
+    // After the last loaded star or unread flag goes away, a match can
+    // belong to the next page. Resume before that row so it is included.
+    if (!expected.length) {
+      if (!incomplete && page.entries.length) changed = true
+      return retained(page, incomplete && page.entries.length ? boundary : undefined)
+    }
     changed ||= page.entries.some((entry, i) => expected[index + i]?.id !== entry.id)
     const unseen = page.entries.some(entry => !loaded.has(entry.id))
     index += page.entries.length
@@ -110,11 +127,7 @@ export async function refreshFields(data: List, filter: EntryQuery, current: Map
       continue
     }
     changed ||= index !== expected.length || (!incomplete && !!next)
-    const resume = incomplete ? (unseen ? boundary : next) : undefined
-    return { pages: [{
-      ...first, entries, changed, field_definitions: page.field_definitions,
-      next_cursor: undefined, resume,
-    }], pageParams: [{}] }
+    return retained(page, incomplete ? (unseen ? boundary : next) : undefined)
   }
 }
 

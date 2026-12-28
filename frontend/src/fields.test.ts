@@ -83,3 +83,36 @@ test('a live replay stops before an unseen ID on the second page, preserving ord
   expect(nextPage(result)).toEqual({ cursor: 'fresh', snapshot: 220 })
   expect(fetch.mock.calls[1][0]).toContain('cursor=fresh')
 })
+
+test('a rejected page recovers from the first page when the field returns', async () => {
+  const invalid = { entries: [], snapshot: 8, next_before: null, invalid: true }
+  const restored = { entries: [{ id: 12 }], snapshot: 12, next_before: null, next_cursor: 'fresh' }
+  const fetch = vi.fn().mockImplementation(() => Response.json(restored))
+  vi.stubGlobal('fetch', fetch)
+  for (const pages of [[invalid], [{ ...invalid, invalid: false, next_cursor: 'old' }, invalid]]) {
+    const data = { pages, pageParams: pages.map(() => ({})) }
+    const result = await refreshFields(data, filter, new Map(), new AbortController().signal)
+    expect(result).toEqual({ pages: [restored], pageParams: [{}] })
+    const params = new URL(fetch.mock.calls.at(-1)![0], 'http://localhost').searchParams
+    expect(Object.fromEntries(params)).toEqual({ ...filter, feed_id: '1', unread: 'true' })
+  }
+})
+
+test.each([true, false])('an empty loaded prefix distinguishes more pages from new matches (incomplete %s)', async incomplete => {
+  const old = { id: 5, starred: true, read: false } as Entry
+  const current = new Map([[5, { ...old, starred: false, read: true }]])
+  const first = { entries: [old], snapshot: 8, next_before: null, next_cursor: incomplete ? 'old' : undefined }
+  const definitions = { 'hn.points': { label: 'Updated', type: 'number' } }
+  for (const entries of [[{ id: 4 }], []]) {
+    const fetch = vi.fn().mockImplementation(() => Response.json({ entries, snapshot: 8, next_before: null, field_definitions: definitions }))
+    vi.stubGlobal('fetch', fetch)
+    for (const view of [filter, { feed_id: 1, starred: true, sort: filter.sort }]) {
+      const data = { pages: [first], pageParams: [{}] }
+      const [result] = (await refreshFields(data, view, current, new AbortController().signal)).pages
+      expect(result.field_definitions).toEqual(definitions)
+      expect(!!result.changed).toBe(!incomplete && !!entries.length)
+      expect(nextPage(result)).toEqual(incomplete && entries.length ? { snapshot: 8 } : undefined)
+      expect(fetch.mock.calls.at(-1)![0]).toContain('limit=1')
+    }
+  }
+})

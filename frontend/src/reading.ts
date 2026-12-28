@@ -64,9 +64,11 @@ export function nextPage({ next_before, next_score, next_cursor, snapshot, resum
   if (next_before !== null) return { before: next_before, snapshot, ...(next_score !== undefined && { score: next_score }) }
 }
 
-export function useEntries(filter: EntryQuery) {
+export function useEntries(filter: EntryQuery, enabled: boolean) {
   return useInfiniteQuery({
-    queryKey: ['entries', filter],
+    // An unreadable view must not observe cached pages of the base list.
+    queryKey: enabled ? ['entries', filter] : ['invalid-view'],
+    enabled,
     initialPageParam: {} as EntryQuery,
     queryFn: ({ pageParam, signal }) => listPage({ ...filter, ...pageParam }, signal),
     getNextPageParam: nextPage,

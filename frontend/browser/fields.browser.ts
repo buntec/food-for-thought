@@ -201,3 +201,48 @@ test('a rejected filtered write never retries broadly and a removed field blocks
   await expect(row(page, 0)).toBeInViewport()
   expect(marks).toEqual([{ feed_id: 1, starred: true, snapshot: 114, predicates: thresholds.slice(0, 1) }])
 })
+
+test('a stale saved sort stays out of history and Back works after reset', async ({ page }) => {
+  await library(page)
+  await page.addInitScript(() => localStorage.setItem('sort:1', JSON.stringify({ key: 'gone.field', type: 'number', descending: true })))
+  await page.goto('/#feed-1/all')
+  const reset = button(page, 'Reset sort and filters')
+  await expect(reset).toBeVisible()
+  await expect(button(page, 'Columns')).toBeVisible()
+  expect(new URL(page.url()).hash).toBe('#feed-1/all')
+  await reset.click()
+  await expect(row(page, 0)).toHaveAccessibleName(/Story 114 /)
+  await page.goBack()
+  await expect(row(page, 0)).toHaveAccessibleName(/Story 114 /)
+  await expect(reset).toHaveCount(0)
+})
+
+test('malformed criteria do not load an unrestricted list until reset', async ({ page }) => {
+  const { requests } = await library(page)
+  await page.addInitScript(() => localStorage.setItem('sort:1', '{'))
+  await page.goto('/#feed-1/all')
+  const reset = button(page, 'Reset sort and filters')
+  await expect(reset).toBeVisible()
+  await page.goto('/#feed-1/all/fields/broken')
+  await expect(reset).toBeVisible()
+  expect(requests).toHaveLength(0)
+  await reset.click()
+  await expect(row(page, 0)).toHaveAccessibleName(/Story 114 /)
+  expect(requests.some(params => params.get('feed_id') === '1' && !params.has('cursor'))).toBe(true)
+})
+
+test('a rejected continuation immediately replaces the column catalog', async ({ page }) => {
+  const { definitions, requests } = await library(page)
+  // No live event to repair a stale picker after page two.
+  await page.route('**/api/events', route => route.fulfill({ contentType: 'text/event-stream', body: 'retry: 600000\n\n' }))
+  await page.goto('/#feed-1/all')
+  await add(page, 'Points', '100')
+  await expect(row(page, 0)).toHaveAccessibleName(/Story 112 /)
+  delete definitions['hn.points']
+  await list(page).evaluate(el => el.parentElement!.scrollTop = el.scrollHeight)
+  await expect(button(page, 'Reset sort and filters')).toBeVisible()
+  expect(requests.some(params => params.has('cursor'))).toBe(true)
+  await button(page, 'Columns').click()
+  await expect(page.getByRole('checkbox', { name: 'Comments' })).toBeVisible()
+  await expect(page.getByRole('checkbox', { name: 'Points' })).toHaveCount(0)
+})

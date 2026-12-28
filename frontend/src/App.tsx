@@ -255,17 +255,18 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
   const list = { ...base, ...(criteria && fieldParams(criteria)) }
   const fieldQuery = isFieldQuery(list)
   const ranked = !!q || fieldQuery
-  const pages = useEntries(list)
+  const pages = useEntries(list, !!criteria)
   const first = pages.data?.pages[0]
-  const invalid = !criteria || pages.data?.pages.some(page => page.invalid || !available(criteria, page.field_definitions))
-  const columns = useColumns(feed, first?.field_definitions)
+  const cached = fieldQuery && !!first && !pages.isFetchedAfterMount
+  const invalid = !criteria || !!pages.data?.pages.some(page => page.invalid || !available(criteria, page.field_definitions))
+  const columns = useColumns(feed, pages.data?.pages.at(-1)?.field_definitions)
   // Pin even the default order in history before it can change in this tab
   // or another. A bare feed link always opens the latest preference.
   useLayoutEffect(() => {
-    if (fields === undefined && !q && criteria && columns.available.length && hash === location.hash) {
+    if (fields === undefined && !q && criteria && !invalid && !cached && columns.available.length && hash === location.hash) {
       replace(url + fieldSuffix(criteria) + (id ? '/' + id : ''))
     }
-  }, [fields, q, criteria, columns.available.length, hash, url, id])
+  }, [fields, q, criteria, invalid, cached, columns.available.length, hash, url, id])
   const [filteringAt, chooseFields] = useState<string>()
   const filtering = filteringAt === hash && !!columns.available.length && !invalid
   if (filteringAt && !filtering) chooseFields(undefined)
@@ -284,7 +285,6 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
   const folders = useQuery({ queryKey: ['folders'], queryFn: ({ signal }) => api<Folder[]>('folders', { signal }) })
   const client = useQueryClient()
   const reading = useReading(() => syncLibrary(client, ['lists', 'article']))
-  const cached = fieldQuery && !!first && !pages.isFetchedAfterMount
   useEffect(() => {
     if (cached) syncLibrary(client, ['lists'])
   }, [cached, client, url])
@@ -333,8 +333,8 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
   }, [fetchNextPage])
   // Removing the final visible star can leave only the next page.
   useEffect(() => {
-    if (!entries.length && hasNextPage && !isFetching && !isError) loadMore()
-  }, [entries.length, hasNextPage, isFetching, isError, loadMore, loads])
+    if (!invalid && !entries.length && hasNextPage && !isFetching && !isError) loadMore()
+  }, [invalid, entries.length, hasNextPage, isFetching, isError, loadMore, loads])
   // Entries older than this are still to be loaded, also between shown rows.
   const loadedTo = pages.data?.pages.at(-1)?.next_before ?? 0
   const gap = ranked ? -1 : entries.findIndex(entry => entry.id < loadedTo)
@@ -449,6 +449,7 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
   // Ordinary lists run from the newest ID down. Comparing IDs also works when the
   // current entry isn't in the list, such as one opened from a link.
   function neighbor(direction: 1 | -1) {
+    if (invalid) return
     if (!first) return 'unknown'
     if (ranked) {
       const target = entries[resultIndex >= 0 ? resultIndex + direction : gapIndex + (direction > 0 ? 0 : -1)]
@@ -535,13 +536,17 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
   })
   const isManaging = !!managing || !!editing || choosing || filtering
   const wasManaging = useRef(false)
+  const wasInvalid = useRef(false)
   const columnsFocused = useRef(false)
   useEffect(() => {
-    // A live catalog edit can also remove the focused Columns button.
-    if ((wasManaging.current && !isManaging) || (!columns.available.length && columnsFocused.current)) leaveDialog()
+    // A catalog edit can remove the focused sort, filter or reset button
+    // even when other columns survive.
+    if (invalid !== wasInvalid.current || (wasManaging.current && !isManaging)
+      || (!columns.available.length && columnsFocused.current)) leaveDialog()
+    wasInvalid.current = invalid
     if (!columns.available.length) columnsFocused.current = false
     wasManaging.current = isManaging
-  }, [isManaging, columns.available.length])
+  }, [invalid, isManaging, columns.available.length])
   // Removing the current feed closes its dialog and the drawer together. If the drawer is gone first,
   // the dialog still returns the focus to a button in it, where it would be lost.
   const leaveClosed = useEffectEvent(() => {

@@ -39,6 +39,9 @@ class Library {
       this.requests.push(pathname + target.search)
       if (this.down) return route.abort()
       if (this.status !== 200) return route.fulfill({ status: this.status })
+      if (pathname === '/api/entries' && params.has('sort') && !this.definitions?.['hn.points']) {
+        return route.fulfill({ status: 400, json: { code: 'invalid_request' } })
+      }
       if (pathname === '/api/events') return route.continue({ url })
       const json = structuredClone(this.answer(pathname.slice(5), params, request.postDataJSON()))
       await this.hold?.(target)
@@ -715,4 +718,25 @@ test('field edits keep rows steady and recheck the boundary before continuing or
   await expect(at(99)).toContainText('Story 1')
   await show.click()
   await expect(at(0)).toContainText('Story 101')
+})
+
+test('removing the active sort keeps focus in the reader and restoring it reloads results', async ({ page }) => {
+  const points = { label: 'Points', type: 'number' } as const
+  library.definitions = { 'hn.points': points, 'hn.comments': { label: 'Comments', type: 'number' } }
+  for (const entry of library.entries) entry.fields = { 'hn.points': 101 - entry.id }
+  await page.evaluate(() => localStorage.setItem('sort:1', JSON.stringify({ key: 'hn.points', type: 'number', descending: true })))
+  await page.goto('/#feed-1/all')
+  await expect(row(page, 1)).toBeVisible()
+  await page.getByRole('button', { name: 'Sort and filter' }).focus()
+  delete library.definitions['hn.points']
+  library.send({ type: 'entries', added: 0 })
+  await expect(page.getByRole('button', { name: 'Reset sort and filters' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Columns' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'All', exact: true })).toBeFocused()
+  await page.getByRole('button', { name: 'Reset sort and filters' }).focus()
+  library.definitions['hn.points'] = points
+  library.send({ type: 'entries', added: 0 })
+  await expect(row(page, 1)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'All', exact: true })).toBeFocused()
+  await expect(page.getByRole('button', { name: 'Mark all read' })).toBeEnabled()
 })
