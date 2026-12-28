@@ -1,5 +1,16 @@
 import { defineConfig, devices } from '@playwright/test'
 
+// Playwright checks Vite using no_proxy first. The fft subprocess fetching
+// the local RSS fixture checks NO_PROXY first. Keep both on loopback.
+function withLoopback(hosts = '') {
+  if (!hosts) return '127.0.0.1'
+  if (hosts === '*' || hosts.split(',').includes('127.0.0.1')) return hosts
+  return hosts + ',127.0.0.1'
+}
+const { NO_PROXY, no_proxy } = process.env
+process.env.NO_PROXY = withLoopback(NO_PROXY || no_proxy)
+process.env.no_proxy = withLoopback(no_proxy || NO_PROXY)
+
 export default defineConfig({
   testDir: './browser',
   testMatch: '**/*.browser.ts',

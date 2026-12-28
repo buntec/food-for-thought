@@ -13,12 +13,13 @@ export PATH="$PWD/target/release:$PATH"
 
 ## Make a temporary library
 
-Keep the files separate from your own library. Serve just the RSS directory. The substitution
-points the channel's site link at the local server so even the icon check stays local.
+Keep the files separate from your own library. Serve just the RSS directory. Skip any HTTP proxy
+for the local server and point the channel's site link there so even the icon check stays local.
 
 ```sh
 demo=$(mktemp -d)
 export FFT_CONFIG_DIR="$demo/config" FFT_DATA_DIR="$demo/data"
+export NO_PROXY=127.0.0.1
 mkdir -p "$FFT_CONFIG_DIR/plugins" "$demo/rss"
 cp examples/hackernews.lua "$FFT_CONFIG_DIR/plugins/"
 publish_sample() {
