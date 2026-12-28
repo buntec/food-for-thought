@@ -33,7 +33,8 @@ export function syncLibrary(client: QueryClient, changed: Part[]) {
  * `current` has every known entry, `matching` the IDs the filter returned.
  * Matches below `cursor` are still to be loaded. Rows already shown there stay,
  * and later pages fill the gap above them. */
-export function merge(data: List, current: Map<number, Entry>, matching: Set<number>, cursor: number | null): List {
+export function merge(data: List, current: Map<number, Entry>, matching: Set<number>,
+  cursor: number | null, definitions?: EntryPage['field_definitions']): List {
   const { snapshot } = data.pages[0]
   const loaded = new Set(data.pages.flatMap(page => page.entries.map(entry => entry.id)))
   const rows = [...current.values()]
@@ -45,7 +46,7 @@ export function merge(data: List, current: Map<number, Entry>, matching: Set<num
     const entries = rows.splice(0, pageSize)
     merged.pageParams.push(before === undefined ? {} : { before, snapshot })
     before = entries.at(-1)?.id
-    merged.pages.push({ entries, snapshot, next_before: rows.length ? before! : cursor })
+    merged.pages.push({ entries, snapshot, field_definitions: definitions, next_before: rows.length ? before! : cursor })
   } while (rows.length)
   return merged
 }
@@ -148,11 +149,13 @@ function synchronizer(client: QueryClient, onExpired: () => void) {
       let budget = loaded.size + pageSize
       let before: number | null = null
       let score: number | undefined
+      let definitions: EntryPage['field_definitions']
       do {
         const params: EntryQuery = before ? { before, snapshot, ...(score !== undefined && { score }) } : {}
         const page: EntryPage = await entryPage({
           ...filter, snapshot, limit: ranked ? pageSize : Math.min(200, budget), ...params,
         }, signal)
+        definitions = page.field_definitions
         for (const entry of page.entries) if (entry.id >= floor) current.set(entry.id, entry)
         budget -= page.entries.length
         before = page.next_before
@@ -178,7 +181,7 @@ function synchronizer(client: QueryClient, onExpired: () => void) {
 
       client.setQueryData<List>(query.queryKey, ranked
         ? mergeRanked(data, ranked, current, matching)
-        : merge(data, current, matching, cursor))
+        : merge(data, current, matching, cursor, definitions))
       client.setQueriesData<EntryDetail>({
         queryKey: ['entry'], predicate: q => q.state.status === 'success',
       }, old => {

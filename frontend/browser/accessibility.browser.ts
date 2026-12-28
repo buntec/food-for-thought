@@ -36,6 +36,23 @@ async function follow(page: Page) {
 
 const screens: Record<string, { hash?: string, library?: Parameters<typeof serve>[1], ignored?: string, open?: (page: Page) => Promise<void> }> = {
   'the list': {},
+  'choosing article columns': { hash: 'feed-1/all', library: { fields: true }, async open(page) {
+    await button(page, 'Columns').click()
+    await page.getByRole('checkbox', { name: 'Points', exact: true }).check()
+  } },
+  'article columns': { hash: 'feed-1/all', library: { fields: true }, async open(page) {
+    if (page.viewportSize()!.width >= 1024) await page.setViewportSize({ width: 1680, height: 900 })
+    await button(page, 'Columns').click()
+    for (const name of ['Points', 'Comments']) await page.getByRole('checkbox', { name, exact: true }).check()
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('link', { name: /Points 0.*Comments 27/ })).toBeVisible()
+  } },
+  'compact article metadata': { hash: 'feed-1/all/best/Story', library: { fields: true }, async open(page) {
+    await button(page, 'Columns').click()
+    for (const box of await page.getByRole('checkbox').all()) await box.check()
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('link', { name: /Verified No/ })).toBeVisible()
+  } },
   'entry retention': { async open(page) {
     await page.route('**/api/retention', route => route.fulfill({ json: {
       current: 'days:90', default_policy: 'days:90', count: 0, examples: [], token: '', saved: false,

@@ -21,6 +21,7 @@ import { List, ListItem } from '@astryxdesign/core/List'
 import { TabList, Tab } from '@astryxdesign/core/TabList'
 import { Heading, Text } from '@astryxdesign/core/Text'
 import { VisuallyHidden } from '@astryxdesign/core/VisuallyHidden'
+import { ColumnHeadings, ColumnPicker, FieldValues, useColumns, useWideColumns, type Column } from './Columns'
 import { Tags, type Editing } from './Tags'
 import type { Entry, EntryDetail, Feed, Folder, Tag } from './api.generated'
 import { Article, date, originalUrl } from './Article'
@@ -73,15 +74,17 @@ type Cursor = { at: string, id: number, takesFocus: boolean }
 // A step that has to wait for more of the list before its target is known.
 type Waiting = { at: string, from: number | undefined, direction: 1 | -1, opens: boolean }
 
-function Rows({ entries, names, selected, cursor, request, onFocus, icons, url, place, more, load, loads, positions, status, end, snapshot, shown, isComplete }: {
+function Rows({ entries, columns, names, selected, cursor, request, onFocus, icons, url, place, more, load, loads, positions, status, end, snapshot, shown, isComplete }: {
   cursor: number | undefined, request: Cursor | undefined, onFocus: (id: number) => void,
-  positions: Positions, status: React.ReactNode,
+  columns: Column[], positions: Positions, status: React.ReactNode,
   entries: Entry[], names: Map<number, string>, icons: Map<number, string | null>, selected: number, url: string, place: string,
   more: boolean, load: () => void, loads: number,
   end: number, snapshot: number, shown: boolean, isComplete: boolean,
 }) {
   const [saved] = useState(() => positions.get(place))
   const ref = useRef<HTMLDivElement>(null)
+  const section = useRef<HTMLElement>(null)
+  const wide = useWideColumns(section, columns)
   const getItemKey = useCallback((index: number) => entries[index].id, [entries])
   const cursorIndex = entries.findIndex(entry => entry.id === cursor)
   // Scrolling away must not unmount the focused row.
@@ -141,31 +144,49 @@ function Rows({ entries, names, selected, cursor, request, onFocus, icons, url, 
     if (nearEnd && more) load()
   }, [nearEnd, more, load, loads])
 
-  return <LayoutContent ref={ref} padding={4} isScrollable>
-    <section aria-label="Entries">
+  // Reserve space on the scroller so native Tab navigation to links and
+  // shortcut navigation to rows both clear the sticky headings.
+  return <LayoutContent ref={ref} padding={4} isScrollable style={{ scrollPaddingBlockStart: wide ? '4rem' : undefined }}>
+    <section ref={section} aria-label="Entries">
+      {wide && <ColumnHeadings columns={columns} />}
       <List style={{ height: rows.getTotalSize(), position: 'relative', overflow: 'visible', overflowAnchor: 'none' }}>
         {visible.map(row => {
           const entry = entries[row.index]
           const source = names.get(entry.feed_id)
-          const description = <Text type="supporting" maxLines={1}>
-            {entry.read ? 'Read' : 'Unread'} · {source && <><SiteIcon icon={icons.get(entry.feed_id)} isInline /> {source} · </>}{date(entry)}
+          const headline = <Text weight={entry.read ? 'normal' : 'bold'} maxLines={2} wordBreak="break-word">
+            {entry.starred && <><Icon icon={StarFilled} size="xsm" label="Starred" style={{ display: 'inline' }} />{' '}</>}{entry.title || 'Untitled'}
           </Text>
+          const description = <>
+            <Text type="supporting" color="secondary" maxLines={1}>
+              {entry.read ? 'Read' : 'Unread'} · {source && <><SiteIcon icon={icons.get(entry.feed_id)} isInline /> {source} · </>}{date(entry)}
+            </Text>
+            {entry.excerpt && <Text maxLines={3} wordBreak="break-word">
+              {entry.excerpt.map((part, i) => i % 2 ? <mark key={i}>{part}</mark> : part)}
+            </Text>}
+          </>
+          const values = columns.length > 0 && <FieldValues columns={columns} entry={entry} wide={wide} />
           return <ListItem key={entry.id} data-index={row.index} ref={rows.measureElement}
             // Only some rows are in the page. The total is unknown until all are loaded.
             aria-posinset={row.index + 1} aria-setsize={isComplete ? entries.length : -1}
-            onFocus={() => onFocus(entry.id)}
-            style={{ position: 'absolute', insetInline: 0, top: row.start, scrollMarginBlock: 'var(--spacing-4)',
+            onFocus={event => {
+              // At high zoom a row can fill more than the whole pane. Show
+              // its headline first even when moving up from the next row.
+              const item = event.currentTarget
+              if (columns.length && event.target.matches(':focus-visible') && ref.current && item.offsetHeight > ref.current.clientHeight) {
+                item.scrollIntoView({ block: 'start' })
+              }
+              onFocus(entry.id)
+            }}
+            style={{ position: 'absolute', insetInline: 0, top: row.start,
+              scrollMarginBlock: wide ? '0 var(--spacing-4)' : 'var(--spacing-4)',
               // The next row may not cut off the focus ring.
               zIndex: entry.id === cursor ? 1 : undefined }}
             href={url + '/' + entry.id} isSelected={selected === entry.id}
-            label={<Text weight={entry.read ? 'normal' : 'bold'} maxLines={2} wordBreak="break-word">
-              {entry.starred && <><Icon icon={StarFilled} size="xsm" label="Starred" style={{ display: 'inline' }} />{' '}</>}{entry.title || 'Untitled'}
-            </Text>}
-            description={entry.excerpt ? <>
-              {description}
-              <Text maxLines={3} wordBreak="break-word">
-                {entry.excerpt.map((part, i) => i % 2 ? <mark key={i}>{part}</mark> : part)}
-              </Text></> : description} />
+            label={wide ? <HStack as="span" gap={2} vAlign="center">
+              <StackItem as="span" size="fill">{headline}{description}</StackItem>
+              {values}
+            </HStack> : headline}
+            description={wide ? undefined : <>{description}{values}</>} />
         })}
       </List>
     </section>
@@ -173,7 +194,7 @@ function Rows({ entries, names, selected, cursor, request, onFocus, icons, url, 
   </LayoutContent>
 }
 
-function SearchBar({ query, submit }: { query: string, submit: (value: string) => void }) {
+function SearchBar({ query, submit, children }: { children: React.ReactNode, query: string, submit: (value: string) => void }) {
   const [value, setValue] = useState(query)
   return <form role="search" onSubmit={event => {
     event.preventDefault()
@@ -186,6 +207,7 @@ function SearchBar({ query, submit }: { query: string, submit: (value: string) =
       </StackItem>
       <IconButton type="submit" label="Search" tooltip="Search" size="sm" variant="secondary" icon={<Icon icon="search" />} />
       {query && <IconButton label="Clear" tooltip="Clear" size="sm" variant="secondary" icon={<Icon icon="close" />} onClick={() => submit('')} />}
+      {children}
     </HStack>
   </form>
 }
@@ -225,6 +247,11 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
   const list = { ...constraints, ...(q && { q, date: byDate }), ...(filter === 'unread' && { unread: true }) }
   const pages = useEntries(list)
   const first = pages.data?.pages[0]
+  const columns = useColumns(constraints.feed_id, first?.field_definitions)
+  // Mount on first use, then let the dialog restore focus on close (null).
+  const [choosingAt, chooseColumns] = useState<string | null>()
+  const choosing = choosingAt === hash && columns.available.length > 0
+  if (choosingAt && !choosing) chooseColumns(undefined)
   // Only this queue starts at the top. Others keep their position on Back,
   // even if they reach the same snapshot.
   const [shown, setShown] = useState<string>()
@@ -477,12 +504,15 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
     if (navAt === hash) refreshAll.current?.focus()
     else focusTab()
   })
-  const isManaging = !!managing || !!editing
+  const isManaging = !!managing || !!editing || choosing
   const wasManaging = useRef(false)
+  const columnsFocused = useRef(false)
   useEffect(() => {
-    if (wasManaging.current && !isManaging) leaveDialog()
+    // A live catalog edit can also remove the focused Columns button.
+    if ((wasManaging.current && !isManaging) || (!columns.available.length && columnsFocused.current)) leaveDialog()
+    if (!columns.available.length) columnsFocused.current = false
     wasManaging.current = isManaging
-  }, [isManaging])
+  }, [isManaging, columns.available.length])
   // Removing the current feed closes its dialog and the drawer together. If the drawer is gone first,
   // the dialog still returns the focus to a button in it, where it would be lost.
   const leaveClosed = useEffectEvent(() => {
@@ -714,6 +744,8 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
       {!!tags.data?.length && <Button label="Manage tags" icon={<Icon icon={TagsIcon} />} variant="secondary" onClick={() => edit({ manage: true })} />}
       {tags.isError && <Button label="Retry loading tags" icon={<Icon icon={Refresh} />} onClick={() => void tags.refetch()} />}
     </SideNav>}>
+    {choosingAt !== undefined && columns.available.length > 0 &&
+      <ColumnPicker {...columns} isOpen={choosing} close={() => chooseColumns(null)} />}
     {editing && <Tags editing={editing} tags={tags.data ?? []} inform={inform} close={() => edit(undefined)} />}
     <ManageDialogs managing={managing} manage={setManaging} feeds={feeds} refresh={refresh} folders={folders.data ?? []} onClose={() => setManaging(null)} onAdded={inform}
       onFixed={() => { if (!refresh.isPending && !refresh.updated.length) refresh.dismiss() }}
@@ -765,7 +797,11 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
             icon={isAlone ? undefined : <Icon icon="checkDouble" />} isDisabled={!canMarkAll} onClick={markAll}
             style={{ flexShrink: 0 }} />}
         </HStack>
-        <SearchBar key={q} query={q} submit={value => { leave(searchUrl(value, byDate)); focusTab() }} />
+        <SearchBar key={q} query={q} submit={value => { leave(searchUrl(value, byDate)); focusTab() }}>
+          {columns.available.length > 0 && <Button size="sm" variant="secondary" label="Columns"
+            onFocus={() => { columnsFocused.current = true }} onBlur={() => { columnsFocused.current = false }}
+            aria-haspopup="dialog" style={{ flexShrink: 0 }} onClick={() => chooseColumns(hash)} />}
+        </SearchBar>
         <HStack gap={2} vAlign="center">
           <TabList aria-label="Show" value={filter} onChange={value => { location.hash = scope + '/' + value + suffix }}>
             <Tab value="unread" label="Unread" ref={tab => { tabs.current.unread = tab }} />
@@ -780,7 +816,7 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
       </VStack>
     </LayoutHeader>}
       content={isCovered ? null : entries.length && first
-        ? <Rows key={place} place={place} positions={positions} status={status} entries={entries} names={names} icons={icons} url={url} selected={Number(id)}
+        ? <Rows key={place} columns={columns.visible} place={place} positions={positions} status={status} entries={entries} names={names} icons={icons} url={url} selected={Number(id)}
           cursor={cursor} request={moved}
           onFocus={entry => { if (entry !== cursor) setMoved({ at: hash, id: entry, takesFocus: false }) }}
           end={gap < 0 ? entries.length : gap} snapshot={first.snapshot} shown={queueKey(list, first.snapshot) === shown}

@@ -1,10 +1,12 @@
 import { createServer, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { expect, test, type BrowserContext, type Page } from '@playwright/test'
+import type { Entry, EntryPage } from '../src/api.generated'
 
 // A small library behind a real event stream, shared by every page of the context.
 class Library {
   entries = Array.from({ length: 100 }, (_, i) => this.entry(100 - i))
+  definitions?: EntryPage['field_definitions']
   feed = { id: 1, source: 'feed', title: 'Journal', url: 'https://example.org', folder_id: null as number | null, last_error: null as string | null }
   text = '<p>Article text</p>'.repeat(80)
   streams = new Set<ServerResponse>()
@@ -17,7 +19,7 @@ class Library {
   server!: Server
 
   entry(id: number) {
-    return { id, tag_ids: [] as number[], title: 'Story ' + id, feed_id: 1, read: false, starred: false, fetched_at: 1700000000 }
+    return { id, fields: undefined as Entry['fields'], tag_ids: [] as number[], title: 'Story ' + id, feed_id: 1, read: false, starred: false, fetched_at: 1700000000 }
   }
 
   async start(context: BrowserContext) {
@@ -75,7 +77,8 @@ class Library {
             next_score: matches.length > limit ? score(last.id) : undefined }
         }
         const entries = found.slice(0, limit)
-        return { entries, snapshot, next_before: found.length > limit ? entries.at(-1)!.id : null }
+        return { entries, snapshot, field_definitions: params.has('feed_id') ? this.definitions : undefined,
+          next_before: found.length > limit ? entries.at(-1)!.id : null }
       }
       case 'entries/lookup': return this.entries.filter(e => body.ids.includes(e.id))
       case 'entries/state': {
@@ -132,6 +135,57 @@ async function hide(page: Page, hidden: boolean) {
     document.dispatchEvent(new Event('visibilitychange'))
   }, hidden ? 'hidden' : 'visible')
 }
+
+test('field edits refresh the catalog and retained read rows without an arrival', async ({ page }) => {
+  library.definitions = { 'hn.points': { label: 'Points', type: 'number' } }
+  library.entries[0].fields = { 'hn.points': 99 }
+  await page.goto('/#feed-1/unread')
+  const columns = page.getByRole('button', { name: 'Columns' })
+  await columns.click()
+  await page.getByRole('checkbox', { name: 'Points' }).check()
+  await page.keyboard.press('Escape')
+  const story = row(page, 100)
+  await expect(story).toHaveAccessibleName(/Points 99/)
+  await story.focus()
+  // The unread page no longer includes this story. Lookup replaces its values.
+  library.entries[0].read = true
+  library.entries[0].fields = { 'hn.points': 186 }
+  library.definitions['hn.points'].label = 'Votes'
+  library.send({ type: 'entries', added: 0 })
+  await expect(story).toHaveAccessibleName(/Read.*Votes 186/)
+  await expect(story).toBeFocused()
+  library.entries[0].fields = undefined
+  library.send({ type: 'entries', added: 0 })
+  await expect(story).toHaveAccessibleName(/Votes Missing/)
+  await columns.click()
+  await expect(page.getByRole('checkbox', { name: 'Votes' })).toBeChecked()
+  library.definitions = {}
+  library.send({ type: 'entries', added: 0 })
+  await expect(columns).toHaveCount(0)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Unread', exact: true })).toBeFocused()
+  await expect(story).not.toHaveAccessibleName(/Votes/)
+})
+
+test('removing the focused column choice or button keeps keyboard focus in the reader', async ({ page }) => {
+  library.definitions = {
+    'one.points': { label: 'Points', type: 'number' },
+    'one.score': { label: 'Score', type: 'number' },
+  }
+  await page.goto('/#feed-1/all')
+  const columns = page.getByRole('button', { name: 'Columns' })
+  await columns.press('Enter')
+  await page.getByRole('checkbox', { name: 'Points' }).focus()
+  delete library.definitions['one.points']
+  library.send({ type: 'entries', added: 0 })
+  await expect(page.getByRole('checkbox', { name: 'Score' })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(columns).toBeFocused()
+  library.definitions = {}
+  library.send({ type: 'entries', added: 0 })
+  await expect(columns).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'All', exact: true })).toBeFocused()
+})
 
 test('new entries while reading leave the list and article in place', async ({ page }) => {
   await region(page).evaluate(el => el.parentElement!.scrollTop = 900)

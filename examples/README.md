@@ -71,6 +71,9 @@ On manual and scheduled refreshes, fft runs the transform for new stories and fo
 ones **only when the publisher changes them**. Assignment alone leaves existing values missing.
 Once a story leaves the feed, its counts stay at the last values fft saw.
 
+Open the feed in the reader, choose **Columns** beside search and check **Points** and **Comments**.
+On smaller screens the counts appear under each headline. A dash means no count is available.
+
 To populate or recompute the existing stories without fetching, preview one page.
 Check the proposed values before saving. Repeat the preview to see unchanged stories skipped.
 
