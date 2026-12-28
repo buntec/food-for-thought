@@ -44,7 +44,10 @@ installed fft can keep port 8003. Use `just dev_port=4000 dev` for another port.
 
 Install Chromium once for `just test-browser`, with `npx playwright install chromium` in `frontend/`. There,
 `npm run browser -- --project=phone` runs the tests for one size. `playwright.config.ts` lists which tests run at which
-size. The tests answer API requests themselves, so they need no backend.
+size. Most tests answer API requests themselves. `just test-browser hackernews.browser.ts` builds the
+debug backend with Cargo and runs the [Hacker News walkthrough](hackernews.md) against a temporary
+library and a local RSS server. CI runs this test in a separate job with stable Rust and a Cargo
+cache. The three shards for tests with mocked APIs skip it and need no Rust setup.
 
 Some files in the repository are generated. Run these in `frontend/` after changing their source:
 

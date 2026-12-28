@@ -1,25 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { serve } from './fixture'
 import type { EntryPage, FieldPredicate, FieldSort, MarkRead } from '../src/api.generated'
-
-const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
-const controls = (page: Page) => button(page, 'Sort and filter')
-const list = (page: Page) => page.getByRole('region', { name: 'Entries' })
-const row = (page: Page, index: number) => list(page).locator(`[data-index="${index}"] a`)
-
-async function choose(page: Page, label: string, name: string) {
-  await page.getByRole('combobox', { name: new RegExp(label) }).click()
-  await page.getByRole('option', { name, exact: true }).click()
-}
-
-async function add(page: Page, field: string, value: string) {
-  await controls(page).press('Enter')
-  await choose(page, 'Filter by', field)
-  if (field === 'Verified') await choose(page, 'Value', value)
-  else await page.getByRole('textbox', { name: 'Value' }).fill(value)
-  await button(page, 'Add filter').click()
-  await expect(page.getByRole('dialog')).toHaveCount(0)
-}
+import { add, button, choose, controls, list, row } from './fields'
 
 const thresholds = [{ key: 'hn.points', test: { at_least: 100 } }, { key: 'hn.comments', test: { at_least: 20 } }]
 
