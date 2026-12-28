@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react'
 import { useMutation, useQueryClient, type QueryClient, type QueryFilters } from '@tanstack/react-query'
-import type { ApiError, Feed, Problem, RefreshResult } from './api.generated'
+import { isFieldQuery } from './fields'
+import type { EntryQuery, ApiError, Feed, Problem, RefreshResult } from './api.generated'
 import { syncLibrary } from './live'
 import { RequestError, send } from './reading'
 
@@ -158,9 +159,10 @@ export function useRefresh() {
       void refetch(client, { queryKey: ['arrivals'] })
       void refetch(client, {
         queryKey: ['entries'],
-        predicate: query => !(query.state.data as { pages: { entries: unknown[] }[] } | undefined)
+        predicate: query => !isFieldQuery(query.queryKey[1] as EntryQuery) && !(query.state.data as { pages: { entries: unknown[] }[] } | undefined)
           ?.pages.some(page => page.entries.length),
       })
+      syncLibrary(client, ['lists'])
       return reload(client, false)
     },
   })

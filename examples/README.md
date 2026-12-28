@@ -73,6 +73,8 @@ Once a story leaves the feed, its counts stay at the last values fft saw.
 
 Open the feed in the reader, choose **Columns** beside search and check **Points** and **Comments**.
 On smaller screens the counts appear under each headline. A dash means no count is available.
+Use [Sort and filter](../docs/getting-started.md#sort-and-filter-a-feed) to combine **Points at least 100**
+with **Comments at least 20**, then sort by Comments to put the busiest discussions first.
 
 To populate or recompute the existing stories without fetching, preview one page.
 Check the proposed values before saving. Repeat the preview to see unchanged stories skipped.

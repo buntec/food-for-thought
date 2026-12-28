@@ -1,5 +1,5 @@
 // Adapted from Astryx table-inbox, copyright Meta Platforms, Inc. and affiliates.
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { defaultRangeExtractor, useVirtualizer, type Range, type VirtualItem } from '@tanstack/react-virtual'
 import { AppShell } from '@astryxdesign/core/AppShell'
@@ -21,7 +21,7 @@ import { List, ListItem } from '@astryxdesign/core/List'
 import { TabList, Tab } from '@astryxdesign/core/TabList'
 import { Heading, Text } from '@astryxdesign/core/Text'
 import { VisuallyHidden } from '@astryxdesign/core/VisuallyHidden'
-import { ColumnHeadings, ColumnPicker, FieldValues, useColumns, useWideColumns, type Column } from './Columns'
+import { ColumnHeadings, ColumnPicker, FieldValues, useColumns, useWideColumns, type Column, type Sorting } from './Columns'
 import { Tags, type Editing } from './Tags'
 import type { Entry, EntryDetail, Feed, Folder, Tag } from './api.generated'
 import { Article, date, originalUrl } from './Article'
@@ -30,7 +30,9 @@ import {
   FolderPlus, Inbox, Keyboard, Phone, Refresh, Settings, SignOut, Star, StarFilled, Tag as TagIcon, Tags as TagsIcon, Transfer,
 } from './icons'
 import { SiteIcon } from './SiteIcon'
-import { useLive } from './live'
+import { available, fieldParams, fieldSuffix, isFieldQuery, readCriteria, savedOrder, saveOrder, type Criteria } from './fields'
+import { ActiveFields, FieldDialog } from './FieldControls'
+import { syncLibrary, useLive } from './live'
 import { FeedMenu, ManageDialogs, RefreshStatus, Trouble, Welcome, type Managing } from './ManageFeeds'
 import { FolderMenu } from './ManageLibrary'
 import { name, trouble, useRefresh } from './management'
@@ -65,6 +67,8 @@ function total(feeds: Feed[]) {
   return feeds.reduce((sum, feed) => sum + feed.unread, 0)
 }
 
+type Shown = { queue: string }
+
 type Positions = Map<string, { offset: number, measurements: VirtualItem[] }>
 
 // The entry that shortcuts act on. It is the open one unless the user has
@@ -74,12 +78,12 @@ type Cursor = { at: string, id: number, takesFocus: boolean }
 // A step that has to wait for more of the list before its target is known.
 type Waiting = { at: string, from: number | undefined, direction: 1 | -1, opens: boolean }
 
-function Rows({ entries, columns, names, selected, cursor, request, onFocus, icons, url, place, more, load, loads, positions, status, end, snapshot, shown, isComplete }: {
+function Rows({ entries, columns, sorting, names, selected, cursor, request, onFocus, icons, url, place, more, load, loads, positions, status, end, snapshot, shown, isComplete }: {
   cursor: number | undefined, request: Cursor | undefined, onFocus: (id: number) => void,
-  columns: Column[], positions: Positions, status: React.ReactNode,
+  columns: Column[], sorting?: Sorting, positions: Positions, status: React.ReactNode,
   entries: Entry[], names: Map<number, string>, icons: Map<number, string | null>, selected: number, url: string, place: string,
   more: boolean, load: () => void, loads: number,
-  end: number, snapshot: number, shown: boolean, isComplete: boolean,
+  end: number, snapshot: number, shown?: Shown, isComplete: boolean,
 }) {
   const [saved] = useState(() => positions.get(place))
   const ref = useRef<HTMLDivElement>(null)
@@ -102,14 +106,14 @@ function Rows({ entries, columns, names, selected, cursor, request, onFocus, ico
     // The negative threshold turns off following the end of the list.
     anchorTo: 'end', scrollEndThreshold: -1,
   })
-  // A fresh queue starts at its newest entry if the reader asked for it or
-  // was at the top already.
-  const seen = useRef({ snapshot, top: !saved?.offset })
+  // An explicit refresh also starts at the top when only rank changed
+  // and the new queue has the same arrival snapshot.
+  const seen = useRef({ snapshot, shown, top: !saved?.offset })
   useLayoutEffect(() => {
     const previous = seen.current
-    const toTop = previous.snapshot !== snapshot && (shown || previous.top)
+    const toTop = (!!shown && previous.shown !== shown) || (previous.snapshot !== snapshot && previous.top)
     if (toTop) rows.scrollToOffset(0)
-    seen.current = { snapshot, top: toTop || !rows.scrollOffset }
+    seen.current = { snapshot, shown, top: toTop || !rows.scrollOffset }
   })
   useLayoutEffect(() => {
     return () => {
@@ -148,7 +152,7 @@ function Rows({ entries, columns, names, selected, cursor, request, onFocus, ico
   // shortcut navigation to rows both clear the sticky headings.
   return <LayoutContent ref={ref} padding={4} isScrollable style={{ scrollPaddingBlockStart: wide ? '4rem' : undefined }}>
     <section ref={section} aria-label="Entries">
-      {wide && <ColumnHeadings columns={columns} />}
+      {wide && <ColumnHeadings columns={columns} sorting={sorting} />}
       <List style={{ height: rows.getTotalSize(), position: 'relative', overflow: 'visible', overflowAnchor: 'none' }}>
         {visible.map(row => {
           const entry = entries[row.index]
@@ -231,38 +235,59 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
 }) {
   const [positions] = useState<Positions>(() => new Map())
   const hash = useSyncExternalStore(subscribe, () => location.hash)
-  const { scope, filter, id, url, suffix, q, byDate } = parse(hash)
+  const { scope, filter, id, url, suffix, tabSuffix, fields, q, byDate } = parse(hash)
   const searchUrl = (value: string, date: boolean) => '#' + scope + '/' + filter
     + (value ? '/' + (date ? 'date' : 'best') + '/' + encodeURIComponent(value) : '')
   const isNarrow = useMediaQuery(narrow)
   const isAlone = useMediaQuery(onePane)
   const problems = hash === '#problems'
   const scopeId = Number(scope.split('-')[1])
+  const feed = scope.startsWith('feed-') ? scopeId : undefined
   const constraints = {
     ...(scope.startsWith('tag-') && { tag_id: scopeId }),
-    ...(scope.startsWith('feed-') && { feed_id: scopeId }),
+    ...(feed !== undefined && { feed_id: feed }),
     ...(scope.startsWith('folder-') && { folder_id: scopeId }),
     ...(filter === 'starred' && { starred: true }),
   }
-  const list = { ...constraints, ...(q && { q, date: byDate }), ...(filter === 'unread' && { unread: true }) }
+  const criteria = useMemo(() => fields !== undefined && feed === undefined ? null
+    : readCriteria(fields, feed && !q ? savedOrder(feed) : null), [fields, feed, q])
+  const base = { ...constraints, ...(q && { q, date: byDate }), ...(filter === 'unread' && { unread: true }) }
+  const list = { ...base, ...(criteria && fieldParams(criteria)) }
+  const fieldQuery = isFieldQuery(list)
+  const ranked = !!q || fieldQuery
   const pages = useEntries(list)
   const first = pages.data?.pages[0]
-  const columns = useColumns(constraints.feed_id, first?.field_definitions)
+  const invalid = !criteria || pages.data?.pages.some(page => page.invalid || !available(criteria, page.field_definitions))
+  const columns = useColumns(feed, first?.field_definitions)
+  // Pin even the default order in history before it can change in this tab
+  // or another. A bare feed link always opens the latest preference.
+  useLayoutEffect(() => {
+    if (fields === undefined && !q && criteria && columns.available.length && hash === location.hash) {
+      replace(url + fieldSuffix(criteria) + (id ? '/' + id : ''))
+    }
+  }, [fields, q, criteria, columns.available.length, hash, url, id])
+  const [filteringAt, chooseFields] = useState<string>()
+  const filtering = filteringAt === hash && !!columns.available.length && !invalid
+  if (filteringAt && !filtering) chooseFields(undefined)
   // Mount on first use, then let the dialog restore focus on close (null).
   const [choosingAt, chooseColumns] = useState<string | null>()
   const choosing = choosingAt === hash && columns.available.length > 0
   if (choosingAt && !choosing) chooseColumns(undefined)
   // Only this queue starts at the top. Others keep their position on Back,
   // even if they reach the same snapshot.
-  const [shown, setShown] = useState<string>()
-  const arrivals = useArrivals(list, first?.snapshot, setShown)
+  const [shown, setShown] = useState<Shown>()
+  const arrivals = useArrivals(list, invalid ? undefined : first?.snapshot, !!first?.changed, queue => setShown({ queue }))
   const live = useLive(onExpired)
   const [editing, edit] = useState<Editing>()
   const tags = useQuery({ queryKey: ['tags'], queryFn: ({ signal }) => api<Tag[]>('tags', { signal }) })
   const subscriptions = useQuery({ queryKey: ['feeds'], queryFn: ({ signal }) => api<Feed[]>('feeds', { signal }) })
   const folders = useQuery({ queryKey: ['folders'], queryFn: ({ signal }) => api<Folder[]>('folders', { signal }) })
-  const reading = useReading()
   const client = useQueryClient()
+  const reading = useReading(() => syncLibrary(client, ['lists', 'article']))
+  const cached = fieldQuery && !!first && !pages.isFetchedAfterMount
+  useEffect(() => {
+    if (cached) syncLibrary(client, ['lists'])
+  }, [cached, client, url])
   const refresh = useRefresh()
   // The drawer closes when the address changes, as with the browser's Back.
   const [navAt, setNavAt] = useState<string>()
@@ -292,10 +317,10 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
   // After a live update, pages can overlap rows that were already shown.
   const loaded = [...new Map(pages.data?.pages.flatMap(page => page.entries.map(entry => [entry.id, entry]))).values()]
     .map(reading.project)
-  if (!q) loaded.sort((a, b) => b.id - a.id)
+  if (!ranked) loaded.sort((a, b) => b.id - a.id)
   // Rows stay loaded when another tab unstars them or moves their feed.
   const folder = new Map(feeds.map(feed => [feed.id, feed.folder_id]))
-  const entries = loaded.filter(entry => (filter !== 'starred' || entry.starred)
+  const entries = invalid ? [] : loaded.filter(entry => (filter !== 'starred' || entry.starred)
     && (!constraints.tag_id || entry.tag_ids.includes(scopeId))
     && (!constraints.folder_id || !folder.has(entry.feed_id)
       || folder.get(entry.feed_id) === scopeId))
@@ -312,7 +337,7 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
   }, [entries.length, hasNextPage, isFetching, isError, loadMore, loads])
   // Entries older than this are still to be loaded, also between shown rows.
   const loadedTo = pages.data?.pages.at(-1)?.next_before ?? 0
-  const gap = q ? -1 : entries.findIndex(entry => entry.id < loadedTo)
+  const gap = ranked ? -1 : entries.findIndex(entry => entry.id < loadedTo)
   const title = constraints.tag_id ? tags.data?.find(t => t.id === scopeId)?.name : constraints.feed_id ? names.get(scopeId) : constraints.folder_id
     ? folders.data?.find(folder => folder.id === scopeId)?.name : 'All feeds'
   function nav(key: string, label: string, count: number, children?: React.ReactNode, feed?: Feed, folder?: Folder) {
@@ -348,9 +373,11 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
   // Live arrivals in this list have their own notice beside the tabs. Offer
   // another list only if this one doesn't have all the new articles.
   const updated = feeds.filter(feed => refresh.updated.includes(feed.id))
-  const isElsewhere = updated.length > 0 && (problems || !!q || filter === 'starred' || !!constraints.tag_id || !updated.every(feed =>
+  const isElsewhere = updated.length > 0 && (problems || !!q || !!list.predicates || filter === 'starred' || !!constraints.tag_id || !updated.every(feed =>
     (!constraints.feed_id || feed.id === scopeId) && (!constraints.folder_id || feed.folder_id === scopeId)))
   function showUpdated() {
+    setMoved(undefined)
+    setWaiting(undefined)
     dismissRefresh()
     setNavAt(undefined)
     setGeneration(generation + 1)
@@ -358,6 +385,8 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
     location.assign('#' + (updated.length === 1 ? 'feed-' + updated[0].id : 'library') + '/unread')
   }
   function showArrivals() {
+    setMoved(undefined)
+    setWaiting(undefined)
     arrivals.show()
     if (updated.length && !isElsewhere) refresh.dismiss()
     // The button disappears. A tab leaves Space free for reading.
@@ -392,12 +421,13 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
     if (current) refresh.one(current)
     else if (listed.length) refresh.all(listed)
   }
-  const canMarkAll = !q && first && !reading.marking && subscriptions.data
+  const canMarkAll = !invalid && !q && first && !reading.marking && subscriptions.data
     && (pages.hasNextPage || entries.some(entry => !entry.read))
   const markAll = () => {
     if (!canMarkAll) return
-    reading.mutate({ list: { ...constraints, snapshot: first.snapshot }, feeds, entries })
-    announce('Marked all read')
+    const predicates = criteria.predicates
+    reading.mutate({ list: { ...constraints, snapshot: first.snapshot, ...(predicates.length && { predicates }) }, feeds, entries })
+    announce(predicates.length ? 'Marking matching entries read' : 'Marked all read')
   }
 
   function select(entry: number, opens: boolean) {
@@ -410,17 +440,17 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
   }
   // A live update can remove the open result when an article is deleted.
   // Continue from its previous position in the ranked list.
-  const resultIndex = q ? entries.findIndex(entry => entry.id === cursor) : -1
+  const resultIndex = ranked ? entries.findIndex(entry => entry.id === cursor) : -1
   const [lastResult, setLastResult] = useState<{ url: string, cursor?: number, index: number }>()
   if (resultIndex >= 0 && (lastResult?.url !== url || lastResult.cursor !== cursor || lastResult.index !== resultIndex)) {
     setLastResult({ url, cursor, index: resultIndex })
   }
   const gapIndex = lastResult?.url === url && lastResult.cursor === cursor ? lastResult.index : 0
-  // Lists run from the newest ID down. Comparing IDs also works when the
+  // Ordinary lists run from the newest ID down. Comparing IDs also works when the
   // current entry isn't in the list, such as one opened from a link.
   function neighbor(direction: 1 | -1) {
     if (!first) return 'unknown'
-    if (q) {
+    if (ranked) {
       const target = entries[resultIndex >= 0 ? resultIndex + direction : gapIndex + (direction > 0 ? 0 : -1)]
       return !target && direction > 0 && hasNextPage ? 'unknown' : target
     }
@@ -472,11 +502,10 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
       if (lostFocus) (scroller.current ?? tab)?.focus()
       return
     }
-    const next = q ? entries[gapIndex] ?? entries.at(-1) : entries.find(entry => entry.id < cursor) ?? entries.findLast(entry => entry.id > cursor)
+    const next = ranked ? entries[gapIndex] ?? entries.at(-1) : entries.find(entry => entry.id < cursor) ?? entries.findLast(entry => entry.id > cursor)
     setMoved(next && { at: hash, id: next.id, takesFocus: lostFocus })
     if (!next && lostFocus) tab?.focus()
   })
-  // eslint-disable-next-line react-hooks/set-state-in-effect -- focus and cursor follow the removed DOM row
   useLayoutEffect(() => leaveRow(), [url, cursor, isListed])
   // Opening or closing an article, or resizing, can remove the focused element. Continue in
   // the article, or at its row in the list.
@@ -504,7 +533,7 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
     if (navAt === hash) refreshAll.current?.focus()
     else focusTab()
   })
-  const isManaging = !!managing || !!editing || choosing
+  const isManaging = !!managing || !!editing || choosing || filtering
   const wasManaging = useRef(false)
   const columnsFocused = useRef(false)
   useEffect(() => {
@@ -583,8 +612,24 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
     link.focus()
     leave(link.hash)
   }
+  function changeFields(next: Criteria) {
+    const target = '#' + scope + '/' + filter + (feed ? fieldSuffix(next) : '')
+    if (feed && (invalid || next.sort !== criteria?.sort)) {
+      saveOrder(feed, next.sort)
+      const label = columns.available.find(column => column.key === next.sort?.key)?.label
+      announce(next.sort ? `Sorted by ${label}, ${next.sort.descending ? 'descending' : 'ascending'}` : 'Arrival order')
+    } else announce(next.predicates.length === 1 ? '1 filter applied' : `${next.predicates.length} filters applied`)
+    chooseFields(undefined)
+    focusTab()
+    // An explicit criteria change starts over. Back to an earlier view
+    // instead restores that view's pages, cutoff and scroll offset.
+    const queryKey = ['entries', { ...base, ...fieldParams(next) }]
+    client.removeQueries({ queryKey, exact: true, type: 'inactive' })
+    positions.delete(generation + target)
+    leave(target)
+  }
   function show(next: string) {
-    leave('#' + scope + '/' + next + suffix)
+    leave('#' + scope + '/' + next + tabSuffix)
     focusTab(next)
   }
   // Undefined until first opened, so that the dialog costs nothing before.
@@ -594,7 +639,7 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
     setHelpOpen(true)
   }
   const [hasShortcuts, setHasShortcuts] = useShortcutSetting()
-  const hasArrivals = !problems && !isEmpty && !!arrivals.label && !arrivals.isLoading
+  const hasArrivals = !invalid && !problems && !isEmpty && !!arrivals.label && !arrivals.isLoading
   useShortcuts({
     // Without a visible list these would act on entries the user can't see.
     ...(!problems && !isEmpty && {
@@ -621,8 +666,6 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
     }),
     ...(((hasArrivals && !isCovered) || isElsewhere) && {
       showNew() {
-        setMoved(undefined)
-        setWaiting(undefined)
         if (hasArrivals && !isCovered) showArrivals()
         else {
           showUpdated()
@@ -641,7 +684,11 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
     if (!id) document.title = pageTitle + ' · Food for Thought'
   }, [pageTitle, id])
 
-  const status = pages.isError
+  const status = invalid
+    ? <EmptyState headingLevel={2} role="alert" title="Sort or filters unavailable"
+      description="A field may have changed or the saved view is invalid. Reset to arrival order without filters to continue."
+      actions={<Button label="Reset sort and filters" onClick={() => changeFields({ predicates: [] })} />} />
+    : pages.isError
     ? <EmptyState headingLevel={2} role="alert" title="Couldn’t load entries" icon={<Icon icon="warning" size="lg" />} actions={
       <Button label="Retry" icon={<Icon icon={Refresh} />} onClick={() => pages.isFetchNextPageError ? pages.fetchNextPage() : pages.refetch()} />
     } />
@@ -744,6 +791,8 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
       {!!tags.data?.length && <Button label="Manage tags" icon={<Icon icon={TagsIcon} />} variant="secondary" onClick={() => edit({ manage: true })} />}
       {tags.isError && <Button label="Retry loading tags" icon={<Icon icon={Refresh} />} onClick={() => void tags.refetch()} />}
     </SideNav>}>
+    {filtering && criteria && <FieldDialog columns={columns.available} criteria={criteria} change={changeFields}
+      close={() => chooseFields(undefined)} />}
     {choosingAt !== undefined && columns.available.length > 0 &&
       <ColumnPicker {...columns} isOpen={choosing} close={() => chooseColumns(null)} />}
     {editing && <Tags editing={editing} tags={tags.data ?? []} inform={inform} close={() => edit(undefined)} />}
@@ -801,30 +850,37 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
           {columns.available.length > 0 && <Button size="sm" variant="secondary" label="Columns"
             onFocus={() => { columnsFocused.current = true }} onBlur={() => { columnsFocused.current = false }}
             aria-haspopup="dialog" style={{ flexShrink: 0 }} onClick={() => chooseColumns(hash)} />}
+          {!q && !!columns.available.length && !invalid && <IconButton label="Sort and filter" tooltip="Sort and filter"
+            size="sm" variant="secondary" icon={<Icon icon="arrowsUpDown" />} aria-haspopup="dialog"
+            onFocus={() => { columnsFocused.current = true }} onBlur={() => { columnsFocused.current = false }}
+            onClick={() => chooseFields(hash)} />}
         </SearchBar>
+        {criteria && !invalid && first && <ActiveFields columns={columns.available} criteria={criteria} change={changeFields} />}
         <HStack gap={2} vAlign="center">
-          <TabList aria-label="Show" value={filter} onChange={value => { location.hash = scope + '/' + value + suffix }}>
+          <TabList aria-label="Show" value={filter} onChange={value => { location.hash = scope + '/' + value + tabSuffix }}>
             <Tab value="unread" label="Unread" ref={tab => { tabs.current.unread = tab }} />
             <Tab value="all" label="All" ref={tab => { tabs.current.all = tab }} />
             <Tab value="starred" label="Starred" ref={tab => { tabs.current.starred = tab }} />
           </TabList>
           <HStack role="status">
-            {arrivals.label && <Button size="sm" variant="secondary" label={arrivals.label}
+            {!invalid && arrivals.label && <Button size="sm" variant="secondary" label={arrivals.label}
               isLoading={arrivals.isLoading} onClick={showArrivals} />}
           </HStack>
         </HStack>
       </VStack>
     </LayoutHeader>}
-      content={isCovered ? null : entries.length && first
-        ? <Rows key={place} columns={columns.visible} place={place} positions={positions} status={status} entries={entries} names={names} icons={icons} url={url} selected={Number(id)}
+      content={isCovered ? null : !invalid && entries.length && first
+        ? <Rows key={place}
+          sorting={q ? undefined : { sort: criteria.sort, change: sort => changeFields({ ...criteria, sort }) }}
+          columns={columns.visible} place={place} positions={positions} status={status} entries={entries} names={names} icons={icons} url={url} selected={Number(id)}
           cursor={cursor} request={moved}
           onFocus={entry => { if (entry !== cursor) setMoved({ at: hash, id: entry, takesFocus: false }) }}
-          end={gap < 0 ? entries.length : gap} snapshot={first.snapshot} shown={queueKey(list, first.snapshot) === shown}
+          end={gap < 0 ? entries.length : gap} snapshot={first.snapshot} shown={queueKey(list, first.snapshot) === shown?.queue ? shown : undefined}
           isComplete={!pages.hasNextPage} more={pages.hasNextPage && !pages.isFetching && !pages.isError} load={loadMore} loads={loads} />
-        : <LayoutContent padding={6}>{status ?? <EmptyState headingLevel={2} icon={<Icon size="lg" icon={
+        : <LayoutContent padding={6} isScrollable>{status ?? <EmptyState headingLevel={2} icon={<Icon size="lg" icon={
           q ? 'search' : filter === 'unread' ? 'checkDouble' : filter === 'starred' ? Star : Inbox
         } />} title={
-          q ? 'No matching entries' : filter === 'unread' ? 'All caught up' : filter === 'starred' ? 'No starred entries' : 'No entries'
+          q || criteria?.predicates.length ? 'No matching entries' : filter === 'unread' ? 'All caught up' : filter === 'starred' ? 'No starred entries' : 'No entries'
         } />}</LayoutContent>}
       end={(id || !isAlone) && <LayoutPanel ref={pane} width={isAlone ? '100%' : '58%'} padding={0} hasDivider={!isAlone}
         isScrollable={false} role="region" label="Reading pane" tabIndex={-1}>

@@ -1,10 +1,12 @@
 import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { Icon } from '@astryxdesign/core/Icon'
+import { Button } from '@astryxdesign/core/Button'
 import { CheckboxList, CheckboxListItem } from '@astryxdesign/core/CheckboxList'
 import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog'
 import { HStack, Layout, LayoutContent, StackItem } from '@astryxdesign/core/Layout'
 import { Text } from '@astryxdesign/core/Text'
 import { VisuallyHidden } from '@astryxdesign/core/VisuallyHidden'
-import type { Entry, EntryPage, FieldDefinition, FieldType, FieldValue } from './api.generated'
+import type { Entry, EntryPage, FieldDefinition, FieldSort, FieldType, FieldValue } from './api.generated'
 
 export type Column = FieldDefinition & { key: string, width: number }
 
@@ -15,7 +17,7 @@ export function columnsFor(definitions: EntryPage['field_definitions']): Column[
   })
   // A plugin label can itself match the title heading or another field's
   // disambiguated label. Reserve those names before checking for duplicates.
-  const labels = new Set(['Article', ...fields.map(field => field.qualified)])
+  const labels = new Set(['Article', 'Arrival order', ...fields.map(field => field.qualified)])
   const repeated = new Set<string>()
   for (const { label } of fields) {
     if (labels.has(label)) repeated.add(label)
@@ -115,15 +117,32 @@ export function useWideColumns(section: RefObject<HTMLElement | null>, columns: 
   return enabled && width >= minimum
 }
 
-export function ColumnHeadings({ columns }: { columns: Column[] }) {
-  return <HStack gap={2} padding={2} aria-hidden style={{
+function SortHeading({ column, sort, change }: Sorting & { column: Column }) {
+  const active = sort?.key === column.key
+  const descending = !active || !sort.descending
+  const direction = active ? sort.descending ? 'descending' : 'ascending' : ''
+  return <Button size="sm" variant="ghost" width="100%" style={{ paddingInline: 0, justifyContent: column.type === 'number' ? 'end' : 'start' }}
+    label={`${column.label}${active ? ', sorted ' + direction : ''}. Sort ${descending ? 'descending' : 'ascending'}`}
+    onClick={() => change({ key: column.key, type: column.type, descending })}>
+    <HStack as="span" gap={1} vAlign="center">
+      <Text type="label" maxLines={2} wordBreak="break-word" style={{ whiteSpace: 'normal' }}>{column.label}</Text>
+      {active && <Icon icon={sort.descending ? 'arrowDown' : 'arrowUp'} size="xsm" />}
+    </HStack>
+  </Button>
+}
+
+export type Sorting = { sort?: FieldSort, change: (sort: FieldSort) => void }
+
+export function ColumnHeadings({ columns, sorting }: { columns: Column[], sorting?: Sorting }) {
+  return <HStack gap={2} padding={2} role="group" aria-label="Article columns" vAlign="center" style={{
     // Cover the scrollport's top padding so rows cannot show above the headings.
     position: 'sticky', top: 'calc(-1 * var(--container-padding-block-start))',
     zIndex: 2, background: 'var(--color-background-surface)',
   }}>
     <StackItem size="fill"><Text type="label">Article</Text></StackItem>
-    {columns.map(({ key, label, width, type }) => <StackItem key={key} style={{ width: width + 'rem' }}>
-      <Text type="label" maxLines={2} wordBreak="break-word" justify={type === 'number' ? 'end' : 'start'}>{label}</Text>
+    {columns.map(column => <StackItem key={column.key} style={{ width: column.width + 'rem' }}>
+      {sorting ? <SortHeading column={column} {...sorting} /> :
+        <Text type="label" maxLines={2} wordBreak="break-word" justify={column.type === 'number' ? 'end' : 'start'}>{column.label}</Text>}
     </StackItem>)}
   </HStack>
 }

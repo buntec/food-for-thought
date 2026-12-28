@@ -65,6 +65,36 @@ If a site has no feed, [follow the page itself](plugins.md) with CSS selectors o
 - fft keeps every article. To delete old ones that you have read, set a limit in **Settings** under
   [Entry retention](cli.md#entry-retention).
 
+### Sort and filter a feed
+
+Open one feed with plugin fields. Choose **Sort and filter** (the up and down arrows beside **Columns**).
+You can use any field, including one you haven't chosen to display.
+
+For example, to find busy [Hacker News discussions](../examples/README.md#hacker-news) you haven't read yet:
+
+1. Choose **Unread**. Open **Sort and filter**, set **Filter by** to **Points**, choose **At least**,
+   enter `100` and choose **Add filter**.
+2. Repeat for **Comments** with `20`. Both conditions must match.
+3. Open **Sort and filter** again and set **Sort by** to **Comments**. The most discussed story comes first.
+   Reopen the dialog for **Sort ascending**. On wide lists you can also press a field heading to sort,
+   then press it again to reverse the arrow.
+
+Select a filter above the list to remove it, even if there are no matches. Scroll that row sideways on a
+phone or open **Sort and filter** to see all choices. Remove the sort in the same way to restore **Arrival order**.
+This browser remembers the order for each feed. The address includes the active filters so opening an article,
+using Back and switching tabs keep the same criteria. Full-text search has its own ordering and filters.
+
+You can combine up to 16 conditions. Text comparisons are literal and case-sensitive. Choose **Yes** or
+**No** for a boolean. Enter local dates like `2026-06-30`, with an optional time like `15:45:00`.
+A date alone means midnight. Ranges include both ends. Missing values sort last in either direction
+and never match a filter. Filtering leaves the library intact.
+
+Values update in place while you read. An article can stay in its old position or stop matching.
+Choose **Update results** to refresh the order and membership, or **Show new entries** to include later
+arrivals too. The period key does the same. **Mark all read** (Shift+A) applies every active filter to
+current values, including articles beyond the loaded pages, through the arrival cutoff of the open list.
+If a field becomes unavailable, review the warning and choose **Reset sort and filters** to start over.
+
 ## Read on your phone
 
 With **Docker**, follow [its own steps for Tailscale](deployment.md#docker-over-tailscale). The button in the reader doesn't work there.

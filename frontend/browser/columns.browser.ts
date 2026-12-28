@@ -123,7 +123,7 @@ async function openWideList(page: Page, keys: string[]) {
 
 test('two-line headings stay flush with the scroller and clear of upward keyboard navigation', async ({ page }) => {
   await openWideList(page, ['test.long'])
-  const header = list(page).locator(':scope > [aria-hidden="true"]')
+  const header = list(page).getByRole('group', { name: 'Article columns' })
   const wrapped = await header.getByText('Long'.repeat(32)).boundingBox()
   const single = await header.getByText('Article').boundingBox()
   expect(wrapped!.height).toBeGreaterThan(single!.height)
@@ -155,7 +155,7 @@ test('Back restores the wide list offset after row measurement', async ({ page }
 
 test('Shift+Tab keeps focused links below the sticky headings', async ({ page }) => {
   await openWideList(page, ['test.long'])
-  const header = list(page).locator(':scope > [aria-hidden="true"]')
+  const header = list(page).getByRole('group', { name: 'Article columns' })
   await row(page, 16).focus()
   for (let i = 15; i >= 12; i--) {
     await page.keyboard.press('Shift+Tab')
