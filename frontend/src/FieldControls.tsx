@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { Button } from '@astryxdesign/core/Button'
 import { Icon } from '@astryxdesign/core/Icon'
 import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog'
@@ -91,8 +91,12 @@ export function FieldDialog({ isOpen, close, ...props }: Props & { isOpen: boole
 
 function FieldForm({ columns, criteria, change, close }: Props & { close: () => void }) {
   const { sort, predicates } = criteria
-  const [key, setKey] = useState(columns[0].key)
-  const selected = columns.find(c => c.key === key) ?? columns[0]
+  const [draft, setDraft] = useState(columns[0])
+  const selected = columns.find(c => c.key === draft.key && c.type === draft.type)
+  const field = useRef<HTMLButtonElement>(null)
+  useLayoutEffect(() => {
+    if (!selected && document.activeElement === document.body) field.current?.focus()
+  }, [selected])
   const options = columns.map(({ key, label }) => ({ value: key, label }))
   function order(value: string) {
     if (!value) return change({ predicates })
@@ -108,9 +112,11 @@ function FieldForm({ columns, criteria, change, close }: Props & { close: () => 
           onClick={() => change({ predicates, sort: { ...sort, descending: !sort.descending } })} />}
         <ActiveFields wrap columns={columns} criteria={criteria} change={change} />
         {predicates.length >= 16 ? <Text>Remove a filter before adding another. The limit is 16.</Text> : <>
-          <Selector label="Filter by" value={selected.key} options={options} onChange={value => setKey(value!)} />
-          <AddFilter key={selected.key + selected.type} column={selected} add={predicate =>
+          <Selector ref={field} label="Filter by" value={selected?.key ?? null} options={options}
+            onChange={value => setDraft(columns.find(column => column.key === value)!)} />
+          {selected ? <AddFilter key={selected.key} column={selected} add={predicate =>
             change({ sort, predicates: [...predicates, predicate] })} />
+            : <Text role="alert">{draft.label} changed or was removed. Choose a field to continue.</Text>}
         </>}
       </VStack>
     </LayoutContent>} />

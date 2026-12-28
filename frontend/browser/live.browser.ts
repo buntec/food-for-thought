@@ -740,3 +740,24 @@ test('removing the active sort keeps focus in the reader and restoring it reload
   await expect(page.getByRole('button', { name: 'All', exact: true })).toBeFocused()
   await expect(page.getByRole('button', { name: 'Mark all read' })).toBeEnabled()
 })
+
+test('a live catalog edit cannot silently switch a draft to a different filter', async ({ page }) => {
+  library.definitions = { 'hn.points': { label: 'Points', type: 'number' }, 'hn.comments': { label: 'Comments', type: 'number' } }
+  await page.goto('/#feed-1/all')
+  await page.getByRole('button', { name: 'Sort and filter' }).press('Enter')
+  await page.getByRole('textbox', { name: 'Value' }).fill('100')
+  delete library.definitions['hn.points']
+  library.send({ type: 'entries', added: 0 })
+  const field = page.getByRole('combobox', { name: /Filter by/ })
+  await expect(field).toBeFocused()
+  const warning = page.getByRole('dialog').getByRole('alert')
+  await expect(warning).toContainText('Points')
+  await expect(page.getByRole('button', { name: 'Add filter' })).toHaveCount(0)
+  await field.press('Enter')
+  await page.getByRole('option', { name: 'Comments' }).click()
+  await expect(page.getByRole('textbox', { name: 'Value' })).toHaveValue('')
+  library.definitions['hn.comments'].type = 'boolean'
+  library.send({ type: 'entries', added: 0 })
+  await expect(warning).toContainText('Comments')
+  await expect(page.getByRole('button', { name: 'Add filter' })).toHaveCount(0)
+})
