@@ -259,3 +259,16 @@ test('a truncated field link cannot turn into a library-wide action', async ({ p
   await expect(page).toHaveURL(/#feed-1\/all\/fields\//)
   expect(marks).toHaveLength(0)
 })
+
+test('an empty search keeps the active filter for Shift+A', async ({ page }) => {
+  const { marks } = await library(page)
+  await page.goto('/#feed-1/all')
+  await add(page, 'Points', '100')
+  await expect(row(page, 0)).toHaveAccessibleName(/Story 112 /)
+  const search = page.getByLabel('Search entries', { exact: true })
+  await search.fill('   ')
+  await search.press('Enter')
+  await expect(button(page, 'All')).toBeFocused()
+  await page.keyboard.press('Shift+A')
+  await expect.poll(() => marks).toEqual([{ feed_id: 1, snapshot: 114, predicates: thresholds.slice(0, 1) }])
+})

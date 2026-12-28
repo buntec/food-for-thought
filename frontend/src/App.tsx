@@ -236,7 +236,7 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
   const [positions] = useState<Positions>(() => new Map())
   const hash = useSyncExternalStore(subscribe, () => location.hash)
   const { scope, filter, id, url, suffix, tabSuffix, fields, q, byDate } = parse(hash)
-  const searchUrl = (value: string, date: boolean) => '#' + scope + '/' + filter
+  const searchUrl = (value: string, date: boolean) => !value && !q ? url : '#' + scope + '/' + filter
     + (value ? '/' + (date ? 'date' : 'best') + '/' + encodeURIComponent(value) : '')
   const isNarrow = useMediaQuery(narrow)
   const isAlone = useMediaQuery(onePane)
