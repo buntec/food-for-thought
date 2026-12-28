@@ -21,3 +21,11 @@ test('field addresses isolate literal operands and pin arrival order independent
   expect(route).toMatchObject({ id: '42', q: '', suffix: '', url })
   expect(readCriteria(route.fields, 'obsolete')).toEqual(view)
 })
+
+test('truncated or malformed field suffixes never fall back to the library or saved order', () => {
+  for (const suffix of ['/fields', '/fields/', '/fields//42', fieldSuffix({ predicates: [] }) + '/extra']) {
+    const route = parse('#feed-1/starred' + suffix)
+    expect(route).toMatchObject({ scope: 'feed-1', filter: 'starred', tabSuffix: suffix, q: '', id: undefined })
+    expect(readCriteria(route.fields, null)).toBeNull()
+  }
+})

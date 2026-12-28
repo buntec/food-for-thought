@@ -246,3 +246,16 @@ test('a rejected continuation immediately replaces the column catalog', async ({
   await expect(page.getByRole('checkbox', { name: 'Comments' })).toBeVisible()
   await expect(page.getByRole('checkbox', { name: 'Points' })).toHaveCount(0)
 })
+
+test('a truncated field link cannot turn into a library-wide action', async ({ page }) => {
+  const { requests, marks } = await library(page)
+  await page.goto('/#feed-1/all/fields/')
+  await expect(button(page, 'Reset sort and filters')).toBeVisible()
+  await expect(button(page, 'Mark all read')).toBeDisabled()
+  await page.keyboard.press('Shift+A')
+  expect(requests).toHaveLength(0)
+  await button(page, 'Reset sort and filters').click()
+  await expect(row(page, 0)).toHaveAccessibleName(/Story 114 /)
+  await expect(page).toHaveURL(/#feed-1\/all\/fields\//)
+  expect(marks).toHaveLength(0)
+})
