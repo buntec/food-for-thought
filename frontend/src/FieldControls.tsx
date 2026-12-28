@@ -112,7 +112,7 @@ function FieldForm({ columns, criteria, change, close }: Props & { close: () => 
           onClick={() => change({ predicates, sort: { ...sort, descending: !sort.descending } })} />}
         <ActiveFields wrap columns={columns} criteria={criteria} change={change} />
         {predicates.length >= 16 ? <Text>Remove a filter before adding another. The limit is 16.</Text> : <>
-          <Selector ref={field} label="Filter by" value={selected?.key ?? null} options={options}
+          <Selector ref={field} label="Filter by" value={selected?.key} options={options}
             onChange={value => setDraft(columns.find(column => column.key === value)!)} />
           {selected ? <AddFilter key={selected.key} column={selected} add={predicate =>
             change({ sort, predicates: [...predicates, predicate] })} />
