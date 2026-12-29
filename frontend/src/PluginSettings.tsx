@@ -12,7 +12,7 @@ import { Heading, Text } from '@astryxdesign/core/Text'
 import type { Feed, PluginInfo, PluginUsage, RemoveRequest } from './api.generated'
 import { InstallPlugin, InstallPluginDialog } from './InstallPlugin'
 import { PluginListDialog } from './PluginListDialog'
-import { name } from './management'
+import { namedFeeds } from './management'
 import { canCheckUpdate, diagnostic, refreshPlugins, removePlugin, usePlugins, validUses, visibleText } from './pluginInstall'
 import { pluginProblems } from './pluginList'
 import { RequestError } from './reading'
@@ -31,7 +31,7 @@ export function PluginSettings({ feeds }: { feeds: Feed[] }) {
   </VStack>
 }
 
-type Library = { byId: Map<number, Feed>, edit: (feed: Feed | null) => void }
+type Library = { byId: ReturnType<typeof namedFeeds>, edit: (feed: Feed | null) => void }
 
 function Inventory({ feeds, close }: { feeds: Feed[], close: () => void }) {
   const client = useQueryClient()
@@ -70,7 +70,7 @@ function Inventory({ feeds, close }: { feeds: Feed[], close: () => void }) {
       if (document.activeElement === document.body) showTop()
     })
   }
-  const library = { byId: new Map(feeds.map(feed => [feed.id, feed])), edit: setEditing }
+  const library = { byId: namedFeeds(feeds), edit: setEditing }
   const forget = confirm?.version.startsWith('record:')
   const removed = remove.variables
   const uses = remove.error instanceof RequestError ? remove.error.detail?.uses : undefined
@@ -134,10 +134,10 @@ function Uses({ uses, library }: { uses: PluginUsage[], library: Library }) {
     <Text weight="semibold">In use</Text>
     {[...places].map(([key, { id, global, hook, url }]) => {
       if (global) return <Link key={key} hasUnderline onClick={() => library.edit(null)}>Every feed</Link>
-      const feed = id === null ? undefined : library.byId.get(id)
+      const item = id === null ? undefined : library.byId.get(id)
       const label = (hook === 'fetch' ? 'Source for ' : 'Articles in ')
-        + visibleText(feed ? name(feed) : url || 'Feed ' + id)
-      return feed ? <Link key={key} hasUnderline onClick={() => library.edit(feed)}>{label}</Link>
+        + visibleText(item ? item.label : url || 'Feed ' + id)
+      return item ? <Link key={key} hasUnderline onClick={() => library.edit(item.feed)}>{label}</Link>
         : <Text key={key}>{label}</Text>
     })}
     {uses.some(use => use.hook === 'transform') && <Text>To remove this plugin, first turn it off in each list above and save.</Text>}
@@ -158,10 +158,7 @@ function Plugin({ plugin, library, check, confirm }: {
   // Uses already explain why removal is blocked. Other restrictions can
   // differ, particularly when a linked file has a removable install record.
   const removal = feeds.length ? null : remove_blocked
-  const problems = pluginProblems(plugin, id => {
-    const feed = library.byId.get(id)
-    return feed ? name(feed) : 'Feed ' + id
-  })
+  const problems = pluginProblems(plugin, id => library.byId.get(id)?.label ?? 'Feed ' + id)
   const action = version?.startsWith('record:') ? 'forget the install record' : 'remove'
   const removable = !feeds.length && remove_blocked === null && version
   return <VStack as="section" aria-label={label} gap={3}>

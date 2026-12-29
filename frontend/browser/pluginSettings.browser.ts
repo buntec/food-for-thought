@@ -110,6 +110,22 @@ test('plugin settings show broken, missing, source and read-only files, plain pr
   await expect(gone.getByRole('button', { name: 'Articles in My news' })).toBeFocused()
 })
 
+test('plugin settings distinguish uses and matching errors on feeds with identical titles', async ({ page }) => {
+  const { feeds } = await serve(page)
+  feeds[0].custom_title = feeds[1].custom_title = 'News'
+  const use = replacement().installed.feeds[1]
+  await pluginLists(page, [{ ...score, feeds: [use, { ...use, id: 2, url: feeds[1].url }],
+    problems: ['feed 1, last refresh: failed', 'feed 2, last refresh: failed'] }], [{ name: 'score' }])
+  await page.goto('/')
+  await openPluginSettings(page)
+  const row = plugin(page, 'score')
+  await expect(row.getByText(/Last refresh · failed/)).toHaveCount(2)
+  await expect(row).toContainText('News (feed 2) · Last refresh · failed')
+  await expect(row.getByRole('button', { name: 'Articles in News (feed 2)' })).toBeVisible()
+  await row.getByRole('button', { name: 'Articles in News (feed 1)' }).click()
+  await expect(page.getByRole('dialog', { name: 'Plugins', exact: true })).toContainText('News (feed 1)')
+})
+
 test('plugin settings explain blocked operations once and avoid suggesting an impossible reinstall', async ({ page }) => {
   await serve(page)
   const reason = 'expected a regular plugin file'

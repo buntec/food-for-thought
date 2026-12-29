@@ -1,5 +1,5 @@
 // Dialog adapted from Astryx's DialogFormDialog, copyright Meta Platforms, Inc. and affiliates.
-import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react'
+import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertDialog } from '@astryxdesign/core/AlertDialog'
 import { Banner } from '@astryxdesign/core/Banner'
@@ -16,7 +16,7 @@ import { TextInput } from '@astryxdesign/core/TextInput'
 import type { Feed, PluginInfo, Transform } from './api.generated'
 import { InstallPluginDialog } from './InstallPlugin'
 import { syncLibrary } from './live'
-import { name } from './management'
+import { namedFeeds, name } from './management'
 import { diagnostic, readPlugins, refreshPlugins, usePlugins, visibleText } from './pluginInstall'
 import {
   assignment, changedFields, changeOption, initialValue, move, newRow, optionKind, pluginProblems, rejectedRow, removedPlugins,
@@ -80,6 +80,7 @@ function Editor({ feed, feeds, onClose, ref }: Props & { ref: Ref<() => void> })
   const [confirm, setConfirm] = useState<'discard' | Warning>()
   const content = useRef<HTMLElement>(null)
   const title = feed ? 'Plugins' : 'Plugins for every feed'
+  const subtitle = useMemo(() => feed ? visibleText(namedFeeds(feeds).get(feed.id)?.label ?? name(feed)) : undefined, [feed, feeds])
 
   // Live updates can replace the queries at any time. Only the explicit comparison
   // can supply a different revision for a deliberate replacement.
@@ -183,7 +184,7 @@ function Editor({ feed, feeds, onClose, ref }: Props & { ref: Ref<() => void> })
   // Settings keeps its inventory mounted behind this dialog. A manual file
   // edit can make that cached declaration stale without changing the revision.
   const ready = original && global.data && inventory.isFetchedAfterMount && inventory.data && (draft || !inventory.error)
-  return <Layout header={<DialogHeader title={title} subtitle={feed ? name(feed) : undefined}
+  return <Layout header={<DialogHeader title={title} subtitle={subtitle}
       onOpenChange={save.isPending ? undefined : close} />}
       content={<LayoutContent>
         <VStack gap={4} hAlign="stretch" ref={content} as="section" aria-label={title} tabIndex={-1}
