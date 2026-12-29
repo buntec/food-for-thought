@@ -8,7 +8,7 @@
 
 let
   activation = settings: (home settings).activationPackage;
-  plugins.stories = ../examples/stories.lua;
+  plugins.stories = ../examples/plugins/stories.lua;
   first = activation {
     inherit plugins;
     settings.port = 3210;

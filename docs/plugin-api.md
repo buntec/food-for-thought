@@ -151,7 +151,7 @@ Omit a value with nil or `ctx.json.null`. Undeclared keys are errors even with J
 trimming and never converts between types. For example, use `tonumber` on a score taken from page text.
 The usual fetch and transform error rules apply.
 
-See [hackernews.lua](../examples/hackernews.lua) for a transform that reads two numbers from
+See [hackernews.lua](../examples/plugins/hackernews.lua) for a transform that reads two numbers from
 RSS description HTML, and [the example instructions](../examples/README.md#hacker-news) to try it offline
 or assign it to one subscription.
 
@@ -212,7 +212,7 @@ options. fft keeps them out of its own messages, but writes yours as they are.
 
 Converts a date to Unix seconds. It accepts RFC 3339, RFC 2822 and HTML dates such as `2026-12-18`,
 `2026-12-18T10:00` and `2026-12-18T10:00:00+0100`. A date alone means midnight, and a missing offset means UTC.
-Anything else raises an error, so rewrite other formats first as in [notices.lua](../examples/notices.lua).
+Anything else raises an error, so rewrite other formats first as in [notices.lua](../examples/plugins/notices.lua).
 
 ### `ctx.json.null: any`
 

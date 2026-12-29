@@ -51,7 +51,7 @@ const test = base.extend<{ library: Library }>({
 
       const plugins = join(env.FFT_CONFIG_DIR, 'plugins')
       await mkdir(plugins, { recursive: true })
-      await copyFile('../examples/hackernews.lua', join(plugins, 'hackernews.lua'))
+      await copyFile('../examples/plugins/hackernews.lua', join(plugins, 'hackernews.lua'))
       // Import without a scheduler so the per-feed transform runs on the first fetch.
       const opml = join(home, 'feed.opml')
       await writeFile(opml, `<opml version="2.0"><body><outline type="rss" xmlUrl="${host}/feed.xml"/></body></opml>`)
