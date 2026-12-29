@@ -70,6 +70,28 @@ Plugins run in order on new articles and articles the publisher changes. A plugi
 To turn one off, choose **Remove** and **Save**. This can delete its stored field values.
 See [plugins for a feed](plugins.md#turn-plugins-on-or-off-for-a-feed) for ordering, repeated uses and saving changes.
 
+### Fill in values for existing articles
+
+Turning on a plugin leaves existing articles alone. If it adds fields, you can fill them in right after
+**Save** or come back to the feed's **Plugins…** dialog later.
+
+1. Under **Existing articles**, choose **Preview values…** for the plugin. It must appear just once
+   across **Every feed** and **This feed**. The preview checks up to five of the newest articles and
+   shows examples without saving. Points and comment counts come from the stored text, so they're only
+   as recent as the last fetch of that article. Missing values are normal.
+2. Choose **Fill in values** to check all stored articles, starting again with the newest. Older articles
+   may have values even if the preview found none. fft saves changes a page at a time. It keeps existing
+   values where the plugin found nothing and ignores requests to drop articles.
+3. When it finishes, open **Choose columns…** and check the fields you want to see, such as **Points**
+   and **Comments**. You can also do this later with **Columns** beside search.
+
+If fft is busy or loses the connection during preview, **Try again** starts a fresh preview.
+While filling in values, you can **Stop** or close the dialog. Completed pages stay saved even if
+the connection drops. The last page may have been saved too. **Retry page** checks that page again.
+If the plugin or its assignment changes during the run, close the dialog and start with a new preview.
+It's safe to run again. Values that already match count as unchanged, and a failure on one article
+leaves its values alone.
+
 ## Read
 
 - Opening an article marks it as read. Star what you want to keep. **Unread**, **All** and **Starred** filter every list.

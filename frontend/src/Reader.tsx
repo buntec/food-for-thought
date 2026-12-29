@@ -12,6 +12,7 @@ import { RequestError } from './reading'
 import { watchSignOut } from './session'
 import SignIn from './SignIn'
 import { App } from './App'
+import { ColumnPreferences } from './Columns'
 import { Refresh } from './icons'
 
 const modes = ['system', 'light', 'dark'] as const
@@ -94,7 +95,9 @@ function Session({ mode, cycle }: { mode: Mode, cycle: () => void }) {
   }, [status, client])
 
   if (status === 'ready') return <QueryClientProvider client={client}>
-    <App mode={mode} cycle={cycle} hasPassword={hasPassword} onExpired={expire} />
+    <ColumnPreferences>
+      <App mode={mode} cycle={cycle} hasPassword={hasPassword} onExpired={expire} />
+    </ColumnPreferences>
   </QueryClientProvider>
   // Not a chunk of its own, as it must also show without a connection.
   if (status === 'login') return <SignIn onSignedIn={() => window.location.reload()} />

@@ -64,7 +64,11 @@ For everything a plugin can use, see the [API reference](plugin-api.md).
    Check the saved order and options against your draft. Include any changes you want to keep before choosing
    **Replace saved list**, or choose **Discard my edits** to keep the saved list.
 
-Plugins run only on new articles and ones the publisher changes. A plugin can drop an article permanently,
+Plugins run automatically on new articles and ones the publisher changes. To
+[fill in values for existing articles](getting-started.md#fill-in-values-for-existing-articles),
+choose **Preview values…** after saving. This requires a single use of that plugin across both lists.
+
+During a feed refresh a plugin can drop an article permanently,
 as [mute](../examples/plugins/mute.lua) does. Removing the plugin won't bring the article back.
 fft protects existing starred articles from being dropped.
 
