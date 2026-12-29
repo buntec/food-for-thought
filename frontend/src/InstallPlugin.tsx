@@ -174,6 +174,7 @@ export function InstallPluginDialog({ feeds, onClose, update }: Props) {
 
 function Uses({ review, feeds }: { review: Inspection, feeds: Feed[] }) {
   const { uses, losses, manifest } = review
+  const blocked = review.installed.install_blocked !== null
   const names = new Map(feeds.map(feed => [feed.id, name(feed)]))
   const sources = uses.some(({ usage }) => usage.hook === 'fetch')
   const atRisk = losses.filter(loss => loss.values > 0)
@@ -193,6 +194,7 @@ function Uses({ review, feeds }: { review: Inspection, feeds: Feed[] }) {
           const effect = source && !manifest.fetch ? 'This version can’t provide a feed.'
             : !source && !manifest.transform ? 'This version can’t change articles.'
             : problem ? 'Can’t run · ' + problem
+            : blocked ? 'Compatible with this version.'
             : source ? 'Can fetch articles on the next refresh.'
             : 'On the next refresh, it can process new articles and those the publisher changed.'
           return <ListItem key={index} label={<Text wordBreak="break-word">{visibleText(label)}</Text>}
@@ -201,9 +203,11 @@ function Uses({ review, feeds }: { review: Inspection, feeds: Feed[] }) {
       </List>
       {sources && <Text>Restoring a compatible plugin can also restart source subscriptions imported through OPML.</Text>}
     </VStack>}
-    {!!atRisk.length && <Banner status="warning" title="Stored field values at risk"
+    {!!atRisk.length && <Banner status="warning" title={blocked ? 'Potential loss of stored values' : 'Stored field values at risk'}
       description={<VStack gap={1}>
-        <Text color="inherit">fft will delete these values when it next updates the field definitions.</Text>
+        <Text color="inherit">{blocked
+          ? 'Replacing the plugin with this version would delete these values when fft next updates the field definitions.'
+          : 'fft will delete these values when it next updates the field definitions.'}</Text>
         {atRisk.map(loss => <Text key={loss.feed + ':' + loss.key} color="inherit" wordBreak="break-word">
           {fieldChange(loss)} · {plural(loss.values, 'value')}
         </Text>)}
