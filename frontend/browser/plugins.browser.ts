@@ -67,7 +67,7 @@ test('invalid files, an unreachable server and HTML never reach confirmation', a
   ] as const) {
     await file(page).setInputFiles({ name, mimeType: '', buffer })
     await button(page, 'Review').click()
-    await expect(alert(page)).toContainText(message)
+    await expect(alert(page)).toContainText(message[0].toUpperCase() + message.slice(1))
   }
   expect(requests).toEqual([])
   await file(page).setInputFiles({ name: 'invalid.lua', mimeType: '', buffer: Buffer.from('not Lua') })
@@ -75,16 +75,14 @@ test('invalid files, an unreachable server and HTML never reach confirmation', a
     [400, 'invalid_request', null, '<img src=x> syntax error'],
     [502, 'fetch_failed', 'unreachable', 'connection refused'],
     [400, 'invalid_request', null, 'received HTML, supply the raw Luau plugin file'],
-    [400, 'invalid_request', null, 'update changed plugin name from score to other'],
   ] as const) {
     await page.route('**/api/plugins/inspect', route => route.fulfill({ status, json: { code, problem, message } }))
     if (problem) await address(page).fill(url)
     await button(page, 'Review').click()
-    await expect(alert(page)).toContainText(message)
+    await expect(alert(page)).toContainText(message[0].toUpperCase() + message.slice(1))
     await expect(alert(page).locator('img')).toHaveCount(0)
     await expect(button(page, 'Install')).toHaveCount(0)
   }
-  await expect(alert(page)).toContainText('must keep the same plugin name')
 })
 
 test('restoring a missing file warns about existing assignments and OPML sources before and after', async ({ page }) => {
@@ -158,6 +156,8 @@ test('external management and a read-only directory preclude replacement', async
     await address(page).press('Enter')
     const dialog = page.getByRole('dialog', { name: 'Review update' })
     await expect(dialog).toContainText(reason)
+    await expect(dialog).not.toContainText('The source code changes.')
+    await expect(dialog).not.toContainText('What changes')
     await expect(confirm(page)).toHaveCount(0)
     await expect(button(page, 'Update')).toHaveCount(0)
     await button(page, 'Back').click()
@@ -203,4 +203,127 @@ test('cancelling a download aborts the review and returns to Settings', async ({
   await page.keyboard.press('Escape')
   await expect(button(page, 'Install plugin')).toBeFocused()
   await expect.poll(() => request.failure()?.errorText).toContain('ABORTED')
+})
+
+test('a source-only first install lists hosts plainly and preserves directional controls only in the request', async ({ page }) => {
+  await start(page)
+  const review = unused()
+  review.manifest.transform = false
+  review.manifest.hosts = review.new_hosts = ['source.test']
+  review.manifest.description = 'Feed \u202Edescription'
+  review.manifest.fields['score.points'].label = 'A\u2066B'
+  review.candidate.source = '-- note \u202E hidden'
+  review.candidate.origin = { url }
+  await page.route('**/api/plugins/inspect', route => route.fulfill({ json: review }))
+  await page.route('**/api/plugins/install', route => {
+    expect(route.request().postDataJSON().candidate).toEqual(review.candidate)
+    return route.fulfill({ status: 204 })
+  })
+  await address(page).fill(url)
+  await button(page, 'Review').click()
+  const dialog = page.getByRole('dialog', { name: 'Review plugin' })
+  await expect(dialog).toContainText('Feed \\u{202E}description')
+  await expect(dialog).toContainText('A\\u{2066}B')
+  await expect(dialog).toContainText('source.test')
+  await expect(dialog).not.toContainText('New host')
+  await expect(dialog).toContainText('Installing won’t subscribe you to a feed.')
+  await button(page, 'Source code').click()
+  await expect(dialog.getByText('-- note \\u{202E} hidden')).toBeVisible()
+  await button(page, 'Install').click()
+  await expect(page.getByText('Ready to use as a feed source.')).toBeVisible()
+  await expect(page.getByText('Ready to turn on.')).toHaveCount(0)
+})
+
+async function openUpdate(page: Page) {
+  await page.route('**/src/main.tsx*', route => route.fulfill({
+    contentType: 'text/javascript', body: "import '/browser/pluginUpdate.tsx'",
+  }))
+  await page.goto('/')
+  const dialog = page.getByRole('dialog', { name: 'Check for update' })
+  await expect(dialog).toContainText('Check the recorded address for an update to score.')
+  return dialog
+}
+
+test('explicit plugin update checks only on request and distinguishes an empty catalog field from lost values', async ({ page }) => {
+  const review = replacement()
+  review.candidate.update = true
+  review.installed.origin = review.candidate.origin
+  review.installed.state = 'managed'
+  review.installed.overwrite_required = false
+  review.losses[0].values = 0
+  const calls: string[] = []
+  await page.route('**/api/plugins/check-update', route => {
+    expect(route.request().postDataJSON()).toEqual({ name: 'score' })
+    calls.push('check')
+    return route.fulfill({ json: review })
+  })
+  await page.route('**/api/plugins/install', route => {
+    expect(route.request().postDataJSON()).toEqual({ candidate: review.candidate, overwrite: false })
+    calls.push('install')
+    return route.fulfill({ status: 204 })
+  })
+  await openUpdate(page)
+  expect(calls).toEqual([])
+  await button(page, 'Check for update').click()
+  for (const step of ['Review update', 'Plugin installed']) {
+    const dialog = page.getByRole('dialog', { name: step })
+    await expect(dialog).toContainText('Field changes without stored values')
+    await expect(dialog).toContainText('score.points (text → number)')
+    await expect(dialog).not.toContainText('Stored field values at risk')
+    if (step === 'Review update') await button(page, 'Update').click()
+  }
+  await button(page, 'Done').click()
+  await expect(page.locator('#root')).toHaveText('score')
+  expect(calls).toEqual(['check', 'install'])
+})
+
+test('a changed name and a blocked plugin update explain why no review is available', async ({ page }) => {
+  const { installed } = replacement()
+  installed.origin = { url }
+  installed.install_blocked = 'plugins directory is read-only or unavailable'
+  await page.route('**/api/plugins', route => route.fulfill({ json: [installed] }))
+  await page.route('**/api/plugins/check-update', route => route.fulfill({
+    status: 409, json: { code: 'conflict', message: installed.install_blocked },
+  }))
+  await page.route('**/api/plugins/check-update', route => route.fulfill({
+    status: 400, json: { code: 'invalid_request', message: 'update changed plugin name from score to different' },
+  }), { times: 1 })
+  const dialog = await openUpdate(page)
+  await button(page, 'Check for update').click()
+  await expect(dialog).toContainText('must keep the same plugin name')
+  await expect(dialog).toContainText('from score to different')
+  await button(page, 'Check for update').click()
+  await expect(dialog).toContainText('Couldn’t check for an update')
+  await expect(dialog).toContainText('directory is read-only or unavailable')
+  await expect(dialog).not.toContainText('out of date')
+  await expect(button(page, 'Check for update')).toHaveCount(0)
+  await expect(button(page, 'Update')).toHaveCount(0)
+  await button(page, 'Done').click()
+  await expect(page.locator('#root')).toHaveText('Cancelled')
+})
+
+test('a stale plugin update can be checked again when inventory still allows it', async ({ page }) => {
+  const review = replacement()
+  review.candidate.update = true
+  review.installed.origin = review.candidate.origin
+  await page.route('**/api/plugins', route => route.fulfill({ json: [review.installed] }))
+  let checks = 0
+  await page.route('**/api/plugins/check-update', route => {
+    checks++
+    return route.fulfill({ json: review })
+  })
+  await page.route('**/api/plugins/install', route => route.fulfill({
+    status: 409, json: { code: 'conflict', message: 'affected uses changed' },
+  }))
+  const dialog = await openUpdate(page)
+  await button(page, 'Check for update').click()
+  await confirm(page).check()
+  await button(page, 'Update').click()
+  await expect(dialog).toContainText('out of date')
+  await expect(button(page, 'Review again')).toBeEnabled()
+  expect(checks).toBe(1)
+  await button(page, 'Review again').click()
+  await expect(confirm(page)).not.toBeChecked()
+  await expect(button(page, 'Update')).toBeDisabled()
+  expect(checks).toBe(2)
 })

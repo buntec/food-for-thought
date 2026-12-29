@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { replacement, unused } from '../browser/pluginReviews'
-import { changes, diagnostic, inspect, install } from './pluginInstall'
+import { changes, diagnostic, inspect, install, visibleText } from './pluginInstall'
 import { RequestError } from './reading'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -76,11 +76,30 @@ test('compares declarations and approvals even for the same bytes, and recognize
   expect(changes(review)).toEqual(['The plugin file is missing.'])
 })
 
-test('shows download and validation diagnostics including retry time', () => {
+test('makes directional controls visible without changing the original source on install', async () => {
+  const review = unused()
+  const source = '-- مرحبا \u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069'
+  review.candidate.source = source
+  const fetch = vi.fn().mockResolvedValueOnce(new Response(null, { status: 204 }))
+  vi.stubGlobal('fetch', fetch)
+  expect(visibleText(review.candidate.source)).toBe('-- مرحبا \\u{061C}\\u{200E}\\u{200F}\\u{202A}\\u{202B}\\u{202C}'
+    + '\\u{202D}\\u{202E}\\u{2066}\\u{2067}\\u{2068}\\u{2069}')
+  await install(review, false)
+  expect(JSON.parse(fetch.mock.calls[0][1].body).candidate.source).toBe(source)
+})
+
+test('separates validation and download diagnostics from the retry time', () => {
   expect(diagnostic(new RequestError(502, {
-    code: 'fetch_failed', message: 'connection failed', problem: 'unreachable', retry_after_seconds: 34,
-  }))).toContain('couldn’t reach this address. connection failed Wait at least 34 seconds')
-  for (const message of ['received HTML', '<b>parse error</b>', 'update changed plugin name from score to other']) {
-    expect(diagnostic(new RequestError(400, { code: 'invalid_request', message, problem: null, retry_after_seconds: null }))).toContain(message)
+    code: 'fetch_failed', message: 'connection failed.', problem: 'unreachable', retry_after_seconds: 34,
+  }))).toBe('fft couldn’t reach this address. Connection failed. Wait at least 34 seconds before trying again.')
+  expect(diagnostic(new RequestError(400, {
+    code: 'invalid_url', message: 'invalid HTTP URL', problem: null, retry_after_seconds: null,
+  }))).toBe('Enter a full address, such as https://example.org/plugin.lua.')
+  for (const [message, expected] of [
+    ['received HTML', 'Received HTML.'], ['<b>parse error</b>', '<b>parse error</b>.'],
+    ['error \u202Ehere', 'Error \\u{202E}here.'], ['', ''],
+    ['update changed plugin name from score to other', 'An update must keep the same plugin name. Update changed plugin name from score to other.'],
+  ]) {
+    expect(diagnostic(new RequestError(400, { code: 'invalid_request', message, problem: null, retry_after_seconds: null }))).toBe(expected)
   }
 })

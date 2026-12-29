@@ -60,8 +60,9 @@ or paste the address of a plugin, then choose **Review**. The [example plugins](
 one that adds points and comment counts to Hacker News articles.
 
 Only install plugins you trust. A plugin can read articles and send data to the hosts listed in the review.
-Check where it's already in use before choosing **Install** or **Update**. A new plugin still needs to be
-[turned on](plugins.md#6-change-entries-with-a-transform). Restoring a missing one can restart processing on the
+Check where it's already in use before choosing **Install** or **Update**. To use a new plugin,
+[turn it on for a feed](plugins.md#6-change-entries-with-a-transform) or, if it provides feeds,
+[subscribe from the command line](plugins.md#4-subscribe). Restoring a missing plugin can restart processing on the
 next refresh, even for a feed imported through OPML. See [installing and updating plugins](plugins.md#install-or-update-a-plugin).
 
 ## Read

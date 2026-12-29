@@ -1,6 +1,6 @@
 import type { CheckUpdateRequest, Inspection, InspectRequest, InstallRequest, Origin } from './api.generated'
 import { RequestError, limited, send } from './reading'
-import { plural } from './management'
+import { plural, sentence } from './management'
 
 type Input = File | string | CheckUpdateRequest
 
@@ -38,19 +38,26 @@ export async function install({ installed, candidate }: Inspection, overwrite: b
   return send('POST', 'plugins/install', { candidate, overwrite: installed.overwrite_required && overwrite } satisfies InstallRequest, limited())
 }
 
+/** Make directional controls visible in the review without changing the installed bytes. */
+export function visibleText(text: string) {
+  return text.replace(/\p{Bidi_Control}/gu, char => '\\u{' + char.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0') + '}')
+}
+
 export function diagnostic(error: Error) {
   if (!(error instanceof RequestError)) {
-    return error instanceof TypeError ? 'Check the connection to fft.' : error.message
+    return error instanceof TypeError ? 'Check the connection to fft.' : visibleText(error.message)
   }
   const detail = error.detail
-  if (!detail) return error.message
+  if (!detail) return visibleText(error.message)
+  if (detail.code === 'invalid_url') return 'Enter a full address, such as https://example.org/plugin.lua.'
   const help = detail.problem === 'unreachable' ? 'fft couldn’t reach this address.'
-    : detail.code === 'invalid_url' ? 'Enter a full address, including https://.'
     : detail.code === 'fetch_failed' ? 'fft couldn’t download the plugin.'
     : detail.code === 'invalid_request' && detail.message.startsWith('update changed plugin name')
       ? 'An update must keep the same plugin name.' : ''
   const after = detail.retry_after_seconds
-  return [help, detail.message, after && `Wait at least ${plural(after, 'second')} before trying again.`].filter(Boolean).join(' ')
+  const message = detail.message.trim().replace(/\.$/, '')
+  const reason = message && !/[!?]$/.test(message) ? sentence(message) : message
+  return [help, visibleText(reason), after && `Wait at least ${plural(after, 'second')} before trying again.`].filter(Boolean).join(' ')
 }
 
 export function origin(from: Origin | null) {
@@ -58,6 +65,7 @@ export function origin(from: Origin | null) {
 }
 
 export function changes({ installed, candidate, manifest, changed, uses }: Inspection) {
+  if (installed.install_blocked !== null) return []
   const result: string[] = []
   if (installed.state === 'missing') {
     if (installed.origin || uses.length) result.push('The plugin file is missing.')

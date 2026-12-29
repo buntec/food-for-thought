@@ -28,6 +28,9 @@ If you already have a plugin, you can install it in the reader without the tutor
    A plugin that changes articles runs on new articles and those the publisher changes.
 4. Choose **Install**, or **Update** for an existing file with the same plugin name. Choose **Done** to return.
 
+If the plugin only provides feeds, [subscribe from the command line](#4-subscribe) with
+`fft add URL --plugin NAME`. A plugin that changes articles can be [turned on for an existing feed](#6-change-entries-with-a-transform).
+
 fft saves exactly what you reviewed. It never checks the address for updates on its own.
 To update, repeat these steps with a new file or the address. An update must keep the plugin name.
 Check the new hosts and any incompatible uses. When fft next updates the field definitions, removing a

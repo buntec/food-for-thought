@@ -15,7 +15,7 @@ import { Heading, Text } from '@astryxdesign/core/Text'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import type { Feed, Inspection, PluginInfo } from './api.generated'
 import { name, plural } from './management'
-import { changes, diagnostic, inspect, install, optionType, origin } from './pluginInstall'
+import { changes, diagnostic, inspect, install, optionType, origin, visibleText } from './pluginInstall'
 import { api, RequestError } from './reading'
 
 const examples = 'https://github.com/buntec/food-for-thought/tree/main/examples/plugins'
@@ -43,12 +43,20 @@ export function InstallPluginDialog({ feeds, onClose, update }: Props) {
   const [url, setUrl] = useState('')
   const [expected, setExpected] = useState<string>()
   const [overwrite, setOverwrite] = useState(false)
+  const [canCheckAgain, setCanCheckAgain] = useState(true)
   const controller = useRef<AbortController>(null)
   useEffect(() => () => controller.current?.abort(), [])
 
   function reload() {
+    // Blocked destinations and stale reviews both return 409. Only offer
+    // another named update check if fresh inventory confirms it's possible.
+    if (update) setCanCheckAgain(false)
     void client.fetchQuery({
       queryKey: ['plugins'], queryFn: ({ signal }) => api<PluginInfo[]>('plugins', { signal }), retry: false,
+    }).then(plugins => {
+      if (!update) return
+      const current = plugins.find(plugin => plugin.name === update)
+      setCanCheckAgain(current?.install_blocked === null && !!current.origin && current.origin !== 'file')
     }).catch(() => client.invalidateQueries({ queryKey: ['plugins'], refetchType: 'none' }))
   }
   const check = useMutation({
@@ -79,7 +87,7 @@ export function InstallPluginDialog({ feeds, onClose, update }: Props) {
     if (!save.isPending) onClose(save.isSuccess ? review?.candidate.name : undefined)
   }
   const error = save.error ?? check.error
-  const stale = error instanceof RequestError && error.status === 409
+  const stale = expected && error instanceof RequestError && error.status === 409
   const updating = update || (review && review.installed.state !== 'missing')
   const ready = !!(update || file || url.trim())
   const title = save.isSuccess ? 'Plugin installed'
@@ -102,18 +110,20 @@ export function InstallPluginDialog({ feeds, onClose, update }: Props) {
           style={{ overflowWrap: 'anywhere', outlineOffset: 'var(--spacing-1)' }}>
           {!review ? <form noValidate onSubmit={event => {
             event.preventDefault()
-            if (check.isPending || !ready) return
+            if (check.isPending || !ready || !canCheckAgain) return
             save.reset()
             controller.current = new AbortController()
             check.mutate(controller.current.signal)
           }}>
             <VStack gap={4}>
               {error && <Banner role="alert" status="error"
-                title={stale ? 'The review is out of date. Review again before confirming.'
+                title={update && check.error ? 'Couldn’t check for an update'
+                  : !canCheckAgain ? 'Couldn’t confirm installation'
+                  : stale ? 'The review is out of date. Review again before confirming.'
                   : save.error ? 'Couldn’t confirm installation. Review again to check the current file.'
                   : 'Couldn’t review this plugin'}
                 description={<Text color="inherit" wordBreak="break-word">{diagnostic(error)}</Text>} />}
-              {update ? <Text>Check the recorded address for an update to {update}.</Text> : <>
+              {update ? canCheckAgain && <Text>Check the recorded address for an update to {visibleText(update)}.</Text> : <>
                 {/* An accept filter can hide Lua files on phones. Check the extension before reading. */}
                 <FileInput label="Plugin file" value={file} description="Choose a .lua file on this device, up to 256 KiB."
                   isDisabled={check.isPending} onChange={value => {
@@ -132,14 +142,14 @@ export function InstallPluginDialog({ feeds, onClose, update }: Props) {
                 <Link href={examples} isExternalLink hasUnderline>Find example plugins on GitHub</Link>
               </>}
               <HStack hAlign="end" gap={2} wrap="wrap">
-                <Button label="Cancel" variant="secondary" onClick={close} />
-                <Button label={expected ? 'Review again' : update ? 'Check for update' : 'Review'} type="submit"
-                  variant="primary" isLoading={check.isPending} isDisabled={!ready} />
+                <Button label={canCheckAgain ? 'Cancel' : 'Done'} variant="secondary" onClick={close} />
+                {canCheckAgain && <Button label={expected ? 'Review again' : update ? 'Check for update' : 'Review'} type="submit"
+                  variant="primary" isLoading={check.isPending} isDisabled={!ready} />}
               </HStack>
             </VStack>
           </form> : save.isSuccess ? <>
-            <Banner status="success" title={review.manifest.name + ' is installed.'}
-              description={!review.uses.length ? 'Ready to turn on.' : undefined} />
+            <Banner status="success" title={visibleText(review.manifest.name) + ' is installed.'}
+              description={review.uses.length ? undefined : review.manifest.transform ? 'Ready to turn on.' : 'Ready to use as a feed source.'} />
             <Uses review={review} feeds={feeds} />
             <HStack hAlign="end"><Button label="Done" variant="primary" onClick={close} /></HStack>
           </> : <>
@@ -168,6 +178,12 @@ function Uses({ review, feeds }: { review: Inspection, feeds: Feed[] }) {
   const { uses, losses, manifest } = review
   const names = new Map(feeds.map(feed => [feed.id, name(feed)]))
   const sources = uses.some(({ usage }) => usage.hook === 'fetch')
+  const atRisk = losses.filter(loss => loss.values > 0)
+  const empty = losses.filter(loss => loss.values === 0)
+  function fieldChange(loss: Inspection['losses'][number]) {
+    const feed = names.get(loss.feed) ?? `Feed ${loss.feed}`
+    return visibleText(`${feed} · ${loss.key} (${loss.previous} → ${loss.replacement ?? 'removed'})`)
+  }
   return <>
     {uses.length > 0 && <VStack gap={2}>
       <Heading level={3}>Already in use</Heading>
@@ -181,45 +197,50 @@ function Uses({ review, feeds }: { review: Inspection, feeds: Feed[] }) {
             : problem ? 'Can’t run · ' + problem
             : source ? 'Can fetch articles on the next refresh.'
             : 'On the next refresh, it can process new articles and those the publisher changed.'
-          return <ListItem key={index} label={<Text wordBreak="break-word">{label}</Text>}
-            description={<Text wordBreak="break-word" color="secondary">{effect}</Text>} />
+          return <ListItem key={index} label={<Text wordBreak="break-word">{visibleText(label)}</Text>}
+            description={<Text wordBreak="break-word" color="secondary">{visibleText(effect)}</Text>} />
         })}
       </List>
       {sources && <Text>Restoring a compatible plugin can also restart source subscriptions imported through OPML.</Text>}
     </VStack>}
-    {!!losses.length && <Banner status="warning" title="Stored field values at risk"
+    {!!atRisk.length && <Banner status="warning" title="Stored field values at risk"
       description={<VStack gap={1}>
         <Text color="inherit">fft will delete these values when it next updates the field definitions.</Text>
-        {losses.map(loss => <Text key={loss.feed + ':' + loss.key} color="inherit" wordBreak="break-word">
-          {names.get(loss.feed) ?? `Feed ${loss.feed}`} · {loss.key} ({loss.previous} → {loss.replacement ?? 'removed'}) · {plural(loss.values, 'value')}
+        {atRisk.map(loss => <Text key={loss.feed + ':' + loss.key} color="inherit" wordBreak="break-word">
+          {fieldChange(loss)} · {plural(loss.values, 'value')}
         </Text>)}
       </VStack>} />}
+    {!!empty.length && <VStack gap={1}>
+      <Heading level={3}>Field changes without stored values</Heading>
+      {empty.map(loss => <Text key={loss.feed + ':' + loss.key}>{fieldChange(loss)}</Text>)}
+    </VStack>}
   </>
 }
 
 function Review({ review, feeds, file }: { review: Inspection, feeds: Feed[], file: File | null }) {
   const { candidate, manifest, installed, new_hosts } = review
   const differences = changes(review)
+  const highlightHosts = installed.state !== 'missing' || installed.approved_hosts !== null
   const options = Object.entries(manifest.config)
   const fields = Object.entries(manifest.fields)
   return <>
     <VStack gap={1}>
-      <Heading level={3} wordBreak="break-word">{manifest.name}</Heading>
-      <Text>{manifest.description || 'No description'}</Text>
+      <Heading level={3} wordBreak="break-word">{visibleText(manifest.name)}</Heading>
+      <Text>{visibleText(manifest.description || 'No description')}</Text>
       <Text>{[manifest.fetch && 'Provides feeds', manifest.transform && 'Changes articles'].filter(Boolean).join(' · ')}</Text>
-      <Text color="secondary">Origin · {origin(candidate.origin)}{candidate.origin === 'file' && file && ' · ' + file.name}</Text>
+      <Text color="secondary">Origin · {visibleText(origin(candidate.origin))}{candidate.origin === 'file' && file && ' · ' + visibleText(file.name)}</Text>
     </VStack>
     {installed.install_blocked !== null && <Banner status="warning"
       title={installed.state === 'symlink' ? 'Managed elsewhere, for example by Home Manager' : 'fft can’t install this file'}
-      description={installed.install_blocked} />}
+      description={visibleText(installed.install_blocked)} />}
     <VStack gap={2}>
       <Heading level={3}>Network access</Heading>
       {installed.approved_hosts?.length === 0 && manifest.hosts.length > 0 &&
         <Text>The current approval allows no network requests.</Text>}
       {manifest.hosts.length === 0 ? <Text>This plugin cannot make network requests.</Text>
-        : manifest.hosts.map(host => new_hosts.includes(host)
-          ? <Text key={host} weight="semibold">New host · {host}</Text>
-          : <Text key={host}>{host}</Text>)}
+        : manifest.hosts.map(host => highlightHosts && new_hosts.includes(host)
+          ? <Text key={host} weight="semibold">New host · {visibleText(host)}</Text>
+          : <Text key={host}>{visibleText(host)}</Text>)}
       <Text>Adding hosts requires another review.</Text>
       <Banner status="warning" title="Install only plugins you trust"
         description={'A plugin can read or drop the articles it runs on'
@@ -227,20 +248,21 @@ function Review({ review, feeds, file }: { review: Inspection, feeds: Feed[], fi
     </VStack>
     {!!differences.length && <VStack gap={1}>
       <Heading level={3}>What changes</Heading>
-      {differences.map((item, index) => <Text key={index}>{item}</Text>)}
+      {differences.map((item, index) => <Text key={index}>{visibleText(item)}</Text>)}
     </VStack>}
     <Uses review={review} feeds={feeds} />
-    {!review.uses.length && <Text>No current uses. Installing won’t turn this plugin on.</Text>}
+    {!review.uses.length && <Text>No current uses. {manifest.transform
+      ? 'Installing won’t turn this plugin on.' : 'Installing won’t subscribe you to a feed.'}</Text>}
     <VStack gap={1}>
       <Heading level={3}>Options</Heading>
-      {options.length ? options.map(([key, type]) => <Text key={key}>{key} · {optionType(type)}</Text>) : <Text>None</Text>}
+      {options.length ? options.map(([key, type]) => <Text key={key}>{visibleText(key)} · {optionType(type)}</Text>) : <Text>None</Text>}
     </VStack>
     <VStack gap={1}>
       <Heading level={3}>Article fields</Heading>
-      {fields.length ? fields.map(([key, field]) => <Text key={key}>{field.label} · {key} ({field.type})</Text>) : <Text>None</Text>}
+      {fields.length ? fields.map(([key, field]) => <Text key={key}>{visibleText(field.label)} · {visibleText(key)} ({field.type})</Text>) : <Text>None</Text>}
     </VStack>
     <Collapsible defaultIsOpen={false} trigger="Source code">
-      <Text type="code" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{candidate.source}</Text>
+      <Text type="code" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{visibleText(candidate.source)}</Text>
     </Collapsible>
   </>
 }
