@@ -359,7 +359,15 @@ impl Plugins {
     }
 
     pub(super) fn approval(&self, name: &str) -> io::Result<Approval> {
-        if self.external_test {
+        // Compare under the same shared lock as the source read. A development
+        // file can have the same name as an unrelated installed plugin.
+        if let Some(library) = &self.trial_library
+            && !matches!(
+                (library.join(format!("{name}.lua")).canonicalize(),
+                 self.directory.join(format!("{name}.lua")).canonicalize()),
+                (Ok(a), Ok(b)) if a == b
+            )
+        {
             return Ok(Approval {
                 path: None,
                 hosts: None,

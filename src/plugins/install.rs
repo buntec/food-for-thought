@@ -424,6 +424,11 @@ impl Plugins {
         db: &Storage,
         change: impl FnOnce(&Connection, &Self) -> Result<()> + Send + 'static,
     ) -> Result<()> {
+        if self.trial_library.is_some() {
+            return Err(InstallError::Blocked(
+                "a plugin test cannot change the library".into(),
+            ));
+        }
         let plugins = self.clone();
         let data = db.data_dir.clone();
         db.write(move |conn| {

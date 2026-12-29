@@ -111,7 +111,9 @@ impl PluginError {
 pub struct Plugins {
     data_dir: PathBuf,
     directory: PathBuf,
-    external_test: bool,
+    // A file trial can read from another directory. Retain the library path
+    // to identify installed files and keep the trial loader read-only.
+    trial_library: Option<PathBuf>,
     #[cfg(test)]
     interrupt: Option<files::Interrupt>,
     executable: PathBuf,
@@ -136,7 +138,7 @@ impl Plugins {
         Self {
             data_dir: data_dir.to_owned(),
             directory: config_dir.join("plugins"),
-            external_test: false,
+            trial_library: None,
             #[cfg(test)]
             interrupt: None,
             executable,
@@ -152,14 +154,9 @@ impl Plugins {
                 detail: "1: use a .lua file".into(),
             });
         }
-        // A development copy can share its name with a managed plugin.
-        // Keep the approval when testing the installed file itself.
-        let parent = file.parent().unwrap();
-        let installed = self.directory.join(file.file_name().unwrap());
-        self.external_test = !matches!(
-            (installed.canonicalize(), file.canonicalize()), (Ok(a), Ok(b)) if a == b
-        );
-        self.directory = parent.into();
+        self.trial_library
+            .get_or_insert_with(|| self.directory.clone());
+        self.directory = file.parent().unwrap().into();
         let manifest = self.evaluate(file.into(), None, None).await?.manifest;
         Ok((self, manifest))
     }

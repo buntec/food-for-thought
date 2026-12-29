@@ -714,3 +714,28 @@ async fn read_only_records_block_managed_removal_before_unlinking_code() {
     fs::set_permissions(&records, permissions).unwrap();
     p.remove(db, "demo", &previous).await.unwrap();
 }
+
+#[tokio::test]
+async fn a_trial_loader_cannot_mutate_development_files_or_library_records() {
+    let lib = Library::new().await;
+    let (p, db) = (&lib.plugins, &lib.db);
+    let install = lib.inspect(DEMO).await.candidate;
+    p.install(db, install.clone(), false).await.unwrap();
+    let external = lib.root.path().join("demo.lua");
+    fs::write(&external, DEMO).unwrap();
+    let (trial, _) = p.clone().for_file(&external).await.unwrap();
+    let error = trial.remove(db, "demo", &install.hash).await.unwrap_err();
+    assert!(matches!(error, InstallError::Blocked(_)));
+    let replacement = lib
+        .inspect(&DEMO.replace("Demo", "replacement"))
+        .await
+        .candidate;
+    assert!(matches!(
+        trial.install(db, replacement, true).await,
+        Err(InstallError::Blocked(_))
+    ));
+    assert_eq!(fs::read_to_string(&external).unwrap(), DEMO);
+    assert_eq!(fs::read_to_string(&lib.path).unwrap(), DEMO);
+    assert_eq!(lib.inspect(DEMO).await.installed.state, FileState::Managed);
+    assert_eq!(lib.revision().await, 1);
+}
