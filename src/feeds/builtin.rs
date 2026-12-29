@@ -3,7 +3,7 @@ use super::{
 };
 use crate::{
     fragment::fragment,
-    http::{HttpClient, HttpError, MAX_URL, Response},
+    http::{HttpClient, HttpError, MAX_URL, RateLimit, Response},
 };
 use encoding_rs::Encoding;
 use feed_rs::{
@@ -50,6 +50,21 @@ pub enum FetchError {
     Gone(StatusCode),
     #[error("response is not a valid feed")]
     NotFeed,
+}
+
+impl FetchError {
+    pub(crate) fn http_status(status: StatusCode, limit: Option<RateLimit>) -> Self {
+        if status == StatusCode::GONE {
+            Self::Gone(status)
+        } else if let Some(limit) = limit {
+            Self::RateLimited {
+                status,
+                retry_after: limit.retry_after,
+            }
+        } else {
+            Self::Temporary(TemporaryError::Status(status))
+        }
+    }
 }
 
 /// Keep the original response available to site discovery when parsing fails.
@@ -130,16 +145,7 @@ impl FeedSource {
         match status {
             StatusCode::NOT_MODIFIED if unchanged => (),
             StatusCode::OK => (),
-            StatusCode::GONE => return Err(FetchError::Gone(status)),
-            _ => {
-                if let Some(limit) = response.rate_limit() {
-                    return Err(FetchError::RateLimited {
-                        status,
-                        retry_after: limit.retry_after,
-                    });
-                }
-                return Err(TemporaryError::Status(status).into());
-            }
+            _ => return Err(FetchError::http_status(status, response.rate_limit())),
         }
         let mut state = previous.cloned().unwrap_or_default();
         if let Some(value) = header(ETAG) {

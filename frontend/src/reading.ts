@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { hashKey, useInfiniteQuery, useMutation, useMutationState, useQuery, useQueryClient, type InfiniteData, type QueryClient } from '@tanstack/react-query'
-import type { ApiError, Entry, EntryDetail, EntryPage, EntryQuery, Feed, MarkRead, StateChange, Updated } from './api.generated'
+import type { ApiError, Entry, EntryDetail, EntryPage, EntryQuery, Feed, MarkRead, StateChange, Transform, Updated } from './api.generated'
 import { isFieldQuery } from './fields'
 
 export class RequestError extends Error {
@@ -20,13 +20,18 @@ export function limited(signal?: AbortSignal | null) {
   return signal ? AbortSignal.any([signal, timeout]) : timeout
 }
 
-export async function api<T>(path: string, init?: RequestInit): Promise<T> {
+async function request(path: string, init?: RequestInit) {
   const response = await fetch('/api/' + path, init?.method ? init : { ...init, signal: limited(init?.signal) })
   if (!response.ok) {
     // Listener policies and proxies can answer without an ApiError.
     const detail = await response.json().catch(() => null)
     throw new RequestError(response.status, detail?.code ? detail : null)
   }
+  return response
+}
+
+export async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await request(path, init)
   return response.status === 204 ? undefined as T : response.json()
 }
 
@@ -34,6 +39,30 @@ export function send<T = void>(method: string, path: string, body?: unknown, sig
   return api<T>(path, {
     method, signal,
     ...(body !== undefined && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+  })
+}
+
+const revisionHeader = 'X-Transform-Revision'
+
+export type TransformList = { feed: number | null, revision: string, steps: Transform[] }
+
+function transformPath(feed: number | null) {
+  return feed === null ? 'transforms' : `feeds/${feed}/transforms`
+}
+
+export async function readTransforms(feed: number | null, signal?: AbortSignal): Promise<TransformList> {
+  const response = await request(transformPath(feed), { signal })
+  const revision = response.headers.get(revisionHeader)
+  if (!revision) throw new Error('Missing transform revision')
+  return { feed, revision, steps: await response.json() }
+}
+
+/** Keep the snapshot from when editing began, even if a live update refreshes the cache. */
+export function saveTransforms(original: TransformList, steps: Transform[], signal?: AbortSignal) {
+  return api<void>(transformPath(original.feed), {
+    method: 'PUT', signal,
+    headers: { 'Content-Type': 'application/json', [revisionHeader]: original.revision },
+    body: JSON.stringify(steps),
   })
 }
 

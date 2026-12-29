@@ -6,7 +6,11 @@ export type ApiError = { code: Code, message: string, problem: Problem | null, r
 /**
  * The selector to correct after `bad_selector`, if a single one is at fault.
  */
-selector?: SelectorField, };
+selector?: SelectorField,
+/**
+ * Current assignments and subscriptions preventing plugin removal.
+ */
+uses?: Array<PluginUsage>, };
 export type Feed = { source: string, id: number, url: string, title: string | null, custom_title: string | null, site_url: string | null, icon: string | null, folder_id: number | null, unread: number, last_error: string | null, problem: Problem | null, fetch_interval_seconds: number | null, last_success_at: number | null, retry_after_until: number | null, gone_at: number | null,
 /**
  * The CSS selectors (`CssSelectors`) or plugin options. Null for built-in feeds.
@@ -119,6 +123,19 @@ fields: { [key in string]: FieldDefinition }, feeds: Array<PluginUsage>,
  * feeds that use it. Paths include the file and line.
  */
 problems: Array<string>, };
+export type Manifest = { name: string, description: string | null, api_version: number, hosts: Array<string>, config: { [key in string]: string }, fields: { [key in string]: FieldDefinition }, fetch: boolean, fetch_line: number, transform: boolean, transform_line: number, };
+export type Confirmation = { name: string, origin: Origin, update: boolean, source: string, hash: string, token: string, };
+export type Impact = { usage: PluginUsage,
+/**
+ * Null when processing can resume on refresh.
+ */
+problem: string | null, };
+export type Loss = { feed: number, key: string, previous: string, replacement: string | null, values: number, };
+export type Inspection = { candidate: Confirmation, manifest: Manifest, installed: PluginInfo, changed: boolean, new_hosts: Array<string>, uses: Array<Impact>, losses: Array<Loss>, };
+export type InspectRequest = { "source": string } | { "url": string };
+export type CheckUpdateRequest = { name: string, };
+export type InstallRequest = { candidate: Confirmation, overwrite?: boolean, };
+export type RemoveRequest = { name: string, version: string, };
 export type TailscaleProblemCode = "missing" | "outdated" | "stopped" | "signed_out" | "needs_approval" | "https_disabled" | "permission" | "no_owner" | "no_port" | "failed";
 export type TailscaleProblem = { code: TailscaleProblemCode,
 /**

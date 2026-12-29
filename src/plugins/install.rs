@@ -10,7 +10,7 @@ use crate::{
         FeedConfig,
         preview::{self, Assignment},
     },
-    http::{HttpClient, HttpError, MAX_URL},
+    http::{HttpClient, HttpError, MAX_URL, RateLimit},
     storage::{Storage, StorageError},
 };
 use reqwest::Url;
@@ -26,6 +26,11 @@ pub enum InstallError {
     Stale,
     #[error("{0}")]
     Blocked(String),
+    #[error("{name} is in use by {}", uses.iter().map(PluginUsage::scope).collect::<Vec<_>>().join(", "))]
+    InUse {
+        name: String,
+        uses: Vec<PluginUsage>,
+    },
     #[error("unmanaged or edited file, confirm replacement with --overwrite")]
     Overwrite,
     #[error("cannot read plugin source {path}: {source}")]
@@ -34,6 +39,11 @@ pub enum InstallError {
     Io(#[from] io::Error),
     #[error(transparent)]
     Http(#[from] HttpError),
+    #[error("plugin download returned HTTP {status}")]
+    Download {
+        status: reqwest::StatusCode,
+        rate_limit: Option<RateLimit>,
+    },
     #[error(transparent)]
     Storage(#[from] StorageError),
 }
@@ -48,6 +58,7 @@ type Result<T> = std::result::Result<T, InstallError>;
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Confirmation {
     pub name: String,
     pub origin: Origin,
@@ -58,6 +69,7 @@ pub struct Confirmation {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Inspection {
     pub candidate: Confirmation,
     pub manifest: Manifest,
@@ -69,6 +81,7 @@ pub struct Inspection {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Impact {
     pub usage: PluginUsage,
     /// Null when processing can resume on refresh.
@@ -76,6 +89,7 @@ pub struct Impact {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Loss {
     pub feed: i64,
     pub key: String,
@@ -125,10 +139,10 @@ async fn download(http: &HttpClient, url: &Url) -> Result<Vec<u8>> {
         Err(e) => return Err(e.into()),
     };
     if !response.status.is_success() {
-        return Err(InstallError::Invalid(format!(
-            "plugin download returned HTTP {}",
-            response.status
-        )));
+        return Err(InstallError::Download {
+            status: response.status,
+            rate_limit: response.rate_limit(),
+        });
     }
     if response
         .headers
@@ -251,14 +265,14 @@ impl Plugins {
         tx: Transaction<'_>,
         name: &str,
         before: &Destination,
-        change: impl FnOnce() -> io::Result<()>,
+        change: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         tx.execute("UPDATE library_changes SET transforms=transforms+1", [])?;
         let result = change();
         if result.is_ok() || !self.destination(name).is_ok_and(|after| &after == before) {
             tx.commit()?;
         }
-        Ok(result?)
+        result
     }
 
     async fn declaration(&self, bytes: &[u8]) -> Result<Manifest> {
@@ -513,16 +527,15 @@ impl Plugins {
         check_name(&name)?;
         let version = version.to_owned();
         self.mutate(db, move |tx, plugins| {
-            let dest = plugins.destination(&name)?;
+            // Even an unreadable file or record must not hide blocking uses.
             let assignments = preview::plugin_uses(&tx, Some(&name))?;
             if !assignments.is_empty() {
-                let list = assignments
-                    .iter()
-                    .map(|a| PluginUsage::new(a).scope())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                return Err(InstallError::Blocked(format!("{name} is in use by {list}")));
+                return Err(InstallError::InUse {
+                    name,
+                    uses: assignments.iter().map(PluginUsage::new).collect(),
+                });
             }
+            let dest = plugins.destination(&name)?;
             if let Some(reason) = dest.remove_blocked() {
                 return Err(InstallError::Blocked(reason.into()));
             }
