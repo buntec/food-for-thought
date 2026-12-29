@@ -93,8 +93,11 @@ fft extract-fields 12 hackernews --limit 100 --apply
 ```
 
 If the report gives a [continuation](cli.md#extract-fields-from-stored-articles), add the
-same `--before` value to the preview and apply commands for the next page. Then
-[rank the discussions](#rank-the-discussions) in the reader.
+same `--before` value to the preview and apply commands for the next page.
+
+Open the feed in the reader. Choose **Columns**, check **Points** and **Comments**, then
+close the picker and [rank the discussions](#rank-the-discussions). Each browser remembers
+its own column choices.
 
 ## Try the offline sample
 
