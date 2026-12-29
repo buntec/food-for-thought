@@ -26,7 +26,7 @@ jobs:
       # Keeps the compiled dependencies, which take most of the time.
       - uses: Swatinem/rust-cache@v2
       - uses: extractions/setup-just@v4
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -47,7 +47,7 @@ jobs:
       - if: matrix.part == 'hackernews'
         uses: Swatinem/rust-cache@v2
       - uses: extractions/setup-just@v4
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
