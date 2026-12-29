@@ -227,6 +227,25 @@ test('later plugin saves preserve the finished result with the column picker clo
   await expect(dialog.getByRole('button', { name: 'Choose columns…' })).toBeFocused()
 })
 
+test('the open result picker follows field changes for the managed feed', async ({ page }) => {
+  const state = await pluginLists(page, [hn], [{ name: 'hn' }])
+  library.definitions = hn.fields
+  await page.route(endpoint, route => route.fulfill({ json: valuePage(!route.request().postDataJSON().apply, ['updated']) }))
+  await openFeedPlugins(page, 'Journal')
+  await page.getByRole('button', { name: 'Preview values…' }).click()
+  await page.getByRole('button', { name: 'Fill in values' }).click()
+  await page.getByRole('button', { name: 'Choose columns…' }).click()
+  const points = page.getByRole('checkbox', { name: 'Points' })
+  await points.check()
+  library.definitions = { 'hn.comments': hn.fields['hn.comments'] }
+  state.plugins = [{ ...hn, version: 'new', fields: library.definitions }]
+  state.revision++
+  library.send({ type: 'transforms' })
+  await expect(points).toHaveCount(0)
+  await expect(page.getByRole('checkbox', { name: 'Comments' })).toBeFocused()
+  expect(await page.evaluate(() => localStorage.getItem('columns:1'))).toBe('["hn.points"]')
+})
+
 test('a later plugin save leaves a stopped run and its totals alone', async ({ page }) => {
   const state = await pluginLists(page, [hn], [{ name: 'hn' }])
   let resume!: () => void

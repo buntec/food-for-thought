@@ -251,9 +251,11 @@ function Results({ counts, step }: { counts: Counts, step: Step }) {
 }
 
 function ChooseColumns({ feed }: { feed: number }) {
-  const [open, setOpen] = useState(false)
+  const [picker, setPicker] = useState<'closed' | 'open' | { error: string }>('closed')
+  const open = picker === 'open'
   const catalog = useQuery({
-    queryKey: ['columnOptions', feed], gcTime: 0, enabled: open,
+    // Release the old choices on close. Each opening needs a fresh catalog.
+    queryKey: ['columnOptions', open ? feed : null], gcTime: 0, enabled: open,
     queryFn: async ({ signal }) => {
       const page = await entryPage({ feed_id: feed, limit: 1 }, signal)
       const fields = page?.field_definitions
@@ -263,12 +265,12 @@ function ChooseColumns({ feed }: { feed: number }) {
     },
   })
   const columns = useColumns(feed, catalog.data)
+  if (open && catalog.isError) setPicker({ error: diagnostic(catalog.error) })
+  if (open && catalog.isSuccess && !columns.available.length) setPicker({ error: 'This feed no longer has article fields.' })
   return <>
     <Text>Choose which fields to show in this feed. New columns stay hidden until you select them.</Text>
-    {open && catalog.error && <Text role="alert">{diagnostic(catalog.error)}</Text>}
-    {open && catalog.isSuccess && !columns.available.length && <Text role="alert">This feed no longer has article fields.</Text>}
-    <Button label="Choose columns…" aria-haspopup="dialog" isLoading={catalog.isFetching}
-      onClick={() => open ? void catalog.refetch() : setOpen(true)} />
-    <ColumnPicker {...columns} isOpen={open && !!columns.available.length} close={() => setOpen(false)} />
+    {typeof picker === 'object' && <Text role="alert">{picker.error}</Text>}
+    <Button label="Choose columns…" aria-haspopup="dialog" isLoading={catalog.isLoading} onClick={() => setPicker('open')} />
+    <ColumnPicker {...columns} isOpen={open && !!columns.available.length} close={() => setPicker('closed')} />
   </>
 }

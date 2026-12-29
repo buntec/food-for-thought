@@ -272,6 +272,7 @@ function synchronizer(client: QueryClient, onExpired: () => void) {
       await Promise.all([
         batch.has('tags') && refresh('tags', signal),
         batch.has('lists') && refresh('arrivals', signal),
+        batch.has('lists') && refresh('columnOptions', signal),
         batch.has('lists') && Promise.all(lists().map(query => refreshList(query, signal))),
         batch.has('article') && !article && refresh('entry', signal),
       ])
