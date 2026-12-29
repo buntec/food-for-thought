@@ -9,7 +9,7 @@ use std::{
 };
 
 use super::ServerError::{self, Invalid};
-use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
+use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use axum::{
     body::to_bytes,
     extract::{ConnectInfo, Request, State},
@@ -30,16 +30,14 @@ const LIFETIME: Duration = Duration::from_secs(12 * 3600);
 const LOGIN_BODY: Duration = Duration::from_secs(10);
 
 // PHC parsing alone accepts parameters, versions and salts that Argon2 rejects.
-fn parse_hash(encoded: &str) -> Option<PasswordHash<'_>> {
+fn parse_hash(encoded: &str) -> Option<PasswordHash> {
     let hash = PasswordHash::new(encoded).ok()?;
     if hash.algorithm.as_str() != "argon2id" || hash.hash.is_none() {
         return None;
     }
     argon2::Version::try_from(hash.version?).ok()?;
     argon2::Params::try_from(&hash).ok()?;
-    let mut salt = [0; argon2::password_hash::Salt::MAX_LENGTH];
-    let decoded = hash.salt?.decode_b64(&mut salt).ok()?;
-    (decoded.len() >= argon2::MIN_SALT_LEN).then_some(hash)
+    (hash.salt?.len() >= argon2::MIN_SALT_LEN).then_some(hash)
 }
 
 fn random<const N: usize>() -> io::Result<[u8; N]> {
@@ -67,9 +65,8 @@ fn save_password(dir: &Path, password: &str) -> Result<(), ServerError> {
     if password.trim().is_empty() || password.len() > 1024 {
         return Err(Invalid("password must be nonblank and at most 1024 bytes"));
     }
-    let salt = SaltString::encode_b64(&random::<16>()?).expect("16-byte salt");
-    let hash = Argon2::default()
-        .hash_password(password.as_bytes(), &salt)
+    let hash: PasswordHash = Argon2::default()
+        .hash_password_with_salt(password.as_bytes(), &random::<16>()?)
         .map_err(|_| Invalid("cannot hash password"))?;
     crate::storage::create_private_dir(dir)?;
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
@@ -462,7 +459,7 @@ impl Policy {
             let parsed = parse_hash(&hash).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
             match Argon2::default().verify_password(&password, &parsed) {
                 Ok(()) => Ok(hash),
-                Err(argon2::password_hash::Error::Password) => Err(StatusCode::UNAUTHORIZED),
+                Err(argon2::password_hash::Error::PasswordInvalid) => Err(StatusCode::UNAUTHORIZED),
                 Err(_) => Err(StatusCode::SERVICE_UNAVAILABLE),
             }
         })
@@ -622,6 +619,18 @@ mod tests {
             let err = listener.check_password(dir.path()).unwrap_err();
             assert!(err.to_string().contains("fft set-password"));
         }
+    }
+
+    #[test]
+    fn passwords_saved_before_argon2_0_6_still_work() {
+        let saved = "$argon2id$v=19$m=19456,t=2,p=1$GmiupUbd5HuN0LuVu5R6FQ$LBIhdUXKMbXJZQTP/H7NH+RklgntmSglQvFyGIu1r6Q";
+        let hash = parse_hash(saved).unwrap();
+        let verify = |password: &[u8]| Argon2::default().verify_password(password, &hash);
+        verify(b"correct horse").unwrap();
+        assert_eq!(
+            verify(b"wrong horse"),
+            Err(argon2::password_hash::Error::PasswordInvalid)
+        );
     }
 
     #[test]
