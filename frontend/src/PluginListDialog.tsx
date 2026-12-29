@@ -285,7 +285,9 @@ function PluginList({ rows, globals, plugins, feed, showTop, installed, disabled
   const focus = useCallback((id: number) => {
     const section = document.getElementById(prefix + id)
     section?.focus({ preventScroll: true })
-    section?.scrollIntoView({ block: 'nearest' })
+    // A long option list can fill several screens. Keep its heading and any
+    // validation message in view even when coming from Save at the bottom.
+    section?.scrollIntoView({ block: 'start' })
   }, [prefix])
   useEffect(() => {
     if (rejected) focus(rejected.id)
@@ -329,9 +331,9 @@ function PluginList({ rows, globals, plugins, feed, showTop, installed, disabled
         {index > 0 && <Divider />}
         <VStack gap={1}>
           <Heading level={4} wordBreak="break-word">{index + 1}. {label}</Heading>
+          {row === rejected && <Banner role="alert" status="error" title="Couldn’t save this plugin" description={message} />}
           {details(plugin)}
         </VStack>
-        {row === rejected && <Banner role="alert" status="error" title="Couldn’t save this plugin" description={message} />}
         {canRun && <Options row={row} plugin={plugin} disabled={disabled}
           change={next => edit(rows.map(item => item === row ? next : item))} />}
         <HStack gap={2} wrap="wrap">

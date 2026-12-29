@@ -152,6 +152,20 @@ test('feed plugins preserve unknown data and identify a rejected row before remo
   expect(state.steps).toEqual([{ name: 'score', config: { tag: 'new' } }])
 })
 
+test('feed plugins scroll to the rejected option list even when it spans several screens', async ({ page }) => {
+  await serve(page)
+  const config = Object.fromEntries(Array.from({ length: 18 }, (_, i) => ['option' + i, 'string']))
+  const state = await pluginLists(page, [{ ...score, config }])
+  state.error = 'transform 1: invalid option'
+  await page.goto('/')
+  await openFeedPlugins(page)
+  await button(page, 'Turn on').click()
+  await button(page, 'Save').click()
+  const row = section(page, '1. score')
+  await expect(row).toBeFocused()
+  await expect(row.getByText(state.error)).toBeInViewport()
+})
+
 test('feed plugins keep the draft across a missed live event and a second conflict after comparison', async ({ page }) => {
   await serve(page)
   const state = await pluginLists(page, [score], [{ name: 'score', config: { tag: 'before' } }])
