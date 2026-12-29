@@ -303,19 +303,29 @@ cannot expand the approved list. Install again to approve new hosts. An empty ap
 requests. A file you place by hand without an install record keeps its declared access.
 
 Add `--overwrite` to replace a file you edited or installed by hand. fft leaves symbolic links
-alone. Manage those in the tool that created them. Removal checks the current file version and
-refuses files still assigned globally, to a feed or as a subscription source, including OPML imports.
+alone. Manage those in the tool that created them. First installation needs a filesystem supporting
+atomic no-replace rename or hard links. Removal checks the current file version and refuses plugins
+still assigned globally, to a feed or as a subscription source, including OPML imports.
+
+If you deleted the file yourself or replaced it with a symbolic link, the approval record still
+limits that name. Use `fft plugin remove NAME --forget` to clear just the record of an unused
+plugin. This leaves any link and its target intact. **Only forget a record if you trust the linked
+file and future changes to it.** The plugin can then access every host it declares.
+A regular file always keeps its approval until you remove or reinstall it. An interrupted install
+or malformed record blocks network access. Restore the record from backup or review the source
+and install again with `--overwrite`.
 
 Use `--check` on install or update to review without writing the plugin. Each new invocation starts
 a fresh review unless you pass a saved JSON review to `fft plugin install --review FILE`.
 This accepts either an install or update review and makes no new download. A changed destination,
-declaration or impact requires a new review. Use `fft plugin remove NAME --hash SHA256` to require
-the version you saw in the inventory.
+declaration or impact requires a new review. Use `fft plugin remove NAME --hash VERSION` to require
+the version you saw in the inventory. For `--forget`, include the full `record:` prefix.
 
 Without a terminal or with `--json`, changes require `--yes`. This approves the current review,
 including hosts. With JSON, install and update return `saved` and
 `review`. Review includes `candidate` (source, name, hash, origin, update and token), `manifest`,
-`installed`, `changed`, `new_hosts`, `uses` and `losses`. Removal returns `removed` and `version`.
+`installed`, `changed`, `new_hosts`, `uses` and `losses`. Removal returns `removed`, `version` and
+`forgotten` (true for record-only removal).
 Keep output private as URLs, source and errors may contain secrets.
 
 ## Develop a plugin
@@ -368,8 +378,8 @@ a new path to record again.
 With `--json`, `new` prints `name`, `file` and `types`, the path
 of the definitions. `types` prints only the latter. `list` returns an array with
 `name`, `description`, `api_version`, `hooks`, `hosts`, `config`, `fields`, `feeds` and `problems`.
-It includes `origin` (file, URL object or null), `state`, current SHA-256 `version`, `installed_hash`,
-`approved_hosts`, `overwrite_required` and reasons for `install_blocked` and `remove_blocked` (null when eligible). `config` has the declared
+It includes `origin` (file, URL object or null), `state`, `version` (file SHA-256 or `record:…` for record-only removal),
+`installed_hash`, `approved_hosts`, `overwrite_required` and reasons for `install_blocked` and `remove_blocked` (null when eligible). `config` has the declared
 options and their types. `fields` maps qualified keys such as `scores.points` to
 [article field declarations](plugin-api.md#articlefield) with `type` and `label`. Global transforms
 have `global: true` and a null feed ID. Broken files and missing assignments

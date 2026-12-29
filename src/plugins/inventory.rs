@@ -37,7 +37,7 @@ pub struct PluginInfo {
     pub description: Option<String>,
     pub origin: Option<Origin>,
     pub state: FileState,
-    /// SHA-256 of the current regular file. Supply this on removal.
+    /// File SHA-256 for removal, or record:… to forget only an orphaned record.
     pub version: Option<String>,
     pub installed_hash: Option<String>,
     /// Null for unmanaged files. An empty array denies all requests.
@@ -254,7 +254,7 @@ impl Manifest {
 impl PluginInfo {
     pub(super) fn describe(&mut self, dest: &Destination) {
         self.state = dest.state;
-        self.version = dest.version.clone();
+        self.version = dest.removal_version().cloned();
         self.install_blocked = dest.blocked.clone();
         self.overwrite_required = dest.overwrite();
         self.remove_blocked = if !self.feeds.is_empty() {
@@ -266,12 +266,22 @@ impl PluginInfo {
                     .collect::<Vec<_>>()
                     .join(", ")
             ))
+        } else if dest.forget_version.is_some() {
+            None
         } else if dest.state == FileState::Missing {
             Some("file is missing".into())
         } else {
             dest.blocked.clone()
         };
-        if let Some(record) = &dest.record {
+        if let Some(stored) = &dest.record {
+            let record = match &stored.parsed {
+                Ok(record) => record,
+                Err(problem) => {
+                    self.problems.push(problem.clone());
+                    self.approved_hosts = Some(vec![]);
+                    return;
+                }
+            };
             self.origin = Some(record.origin.clone());
             self.installed_hash = Some(record.hash.clone());
             let hosts = if record.pending {
@@ -284,7 +294,8 @@ impl PluginInfo {
             for host in &self.hosts {
                 if !hosts.contains(host) {
                     self.problems.push(format!(
-                        "unapproved host: {host}. Review and reinstall to allow it"
+                        "unapproved host: {host}. {}",
+                        super::files::approval_hint(dest.state == FileState::Symlink)
                     ));
                 }
             }

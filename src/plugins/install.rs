@@ -28,7 +28,9 @@ pub enum InstallError {
     Blocked(String),
     #[error("unmanaged or edited file, confirm replacement with --overwrite")]
     Overwrite,
-    #[error("plugin file or install record unavailable (check directory permissions): {0}")]
+    #[error("cannot read plugin source {path}: {source}")]
+    Source { path: String, source: io::Error },
+    #[error("plugin file or install record unavailable: {0}")]
     Io(#[from] io::Error),
     #[error(transparent)]
     Http(#[from] HttpError),
@@ -168,6 +170,13 @@ fn text(bytes: &[u8]) -> Result<&str> {
     Ok(s)
 }
 
+fn check_name(name: &str) -> Result<()> {
+    if !super::valid_name(name) {
+        return Err(InstallError::Invalid("invalid plugin name".into()));
+    }
+    Ok(())
+}
+
 struct Snapshot {
     destination: Destination,
     assignments: Vec<Assignment>,
@@ -233,6 +242,13 @@ impl Snapshot {
     }
 }
 
+// After the review checks, reserve the revision before touching either file.
+// A failed file operation rolls the transaction back.
+fn signal_change(tx: &Connection) -> Result<()> {
+    tx.execute("UPDATE library_changes SET transforms=transforms+1", [])?;
+    Ok(())
+}
+
 impl Plugins {
     async fn declaration(&self, bytes: &[u8]) -> Result<Manifest> {
         text(bytes)?;
@@ -248,8 +264,11 @@ impl Plugins {
     }
 
     pub async fn inspect_file(&self, db: &Storage, path: &Path) -> Result<Inspection> {
-        let source = super::read_source(path)?;
-        self.inspect(db, source.as_bytes()).await
+        let bytes = super::read_bytes(path).map_err(|source| InstallError::Source {
+            path: path.display().to_string(),
+            source,
+        })?;
+        self.inspect(db, &bytes).await
     }
 
     pub async fn inspect_url(
@@ -264,6 +283,7 @@ impl Plugins {
     }
 
     async fn current(&self, name: &str) -> Result<Destination> {
+        check_name(name)?;
         let name = name.to_owned();
         let plugins = self.clone();
         Ok(tokio::task::spawn_blocking(move || {
@@ -277,6 +297,7 @@ impl Plugins {
     /// Redisplay a saved review without relying on its display fields or
     /// downloading new bytes. Any change requires starting over.
     pub async fn resume_review(&self, db: &Storage, saved: Confirmation) -> Result<Inspection> {
+        check_name(&saved.name)?;
         let dest = if saved.update {
             Some(self.current(&saved.name).await?)
         } else {
@@ -306,10 +327,13 @@ impl Plugins {
         if let Some(reason) = dest.blocked {
             return Err(InstallError::Blocked(reason));
         }
+        if let Some(Err(problem)) = dest.record.as_ref().map(|r| &r.parsed) {
+            return Err(InstallError::Invalid(problem.clone()));
+        }
         let Some(Record {
             origin: Origin::Url(url),
             ..
-        }) = &dest.record
+        }) = dest.installed_record()
         else {
             return Err(InstallError::Invalid(
                 "no recorded plugin URL, install from a file or URL".into(),
@@ -419,7 +443,6 @@ impl Plugins {
             if let Err(e) = change(&tx, &plugins) {
                 return Ok(Err(e));
             }
-            tx.execute("UPDATE library_changes SET transforms=transforms+1", [])?;
             tx.commit()?;
             drop(lock);
             Ok(Ok(()))
@@ -434,6 +457,7 @@ impl Plugins {
         candidate: Confirmation,
         overwrite: bool,
     ) -> Result<()> {
+        check_name(&candidate.name)?;
         let bytes = candidate.source.as_bytes();
         if hash(bytes) != candidate.hash {
             return Err(InstallError::Stale);
@@ -447,7 +471,7 @@ impl Plugins {
             let dest = &snapshot.destination;
             if candidate.token != snapshot.token(&candidate, &manifest)
                 || (candidate.update
-                    && !dest.record.as_ref().is_some_and(|r| {
+                    && !dest.installed_record().is_some_and(|r| {
                         r.origin == candidate.origin && matches!(r.origin, Origin::Url(_))
                     }))
             {
@@ -465,6 +489,7 @@ impl Plugins {
                 hosts: manifest.hosts,
                 pending: false,
             };
+            signal_change(tx)?;
             plugins.publish(&candidate.name, candidate.source.as_bytes(), record, dest)?;
             Ok(())
         })
@@ -473,6 +498,7 @@ impl Plugins {
 
     pub async fn remove(&self, db: &Storage, name: &str, version: &str) -> Result<()> {
         let name = name.to_owned();
+        check_name(&name)?;
         let version = version.to_owned();
         self.mutate(db, move |tx, plugins| {
             let dest = plugins.destination(&name)?;
@@ -485,12 +511,15 @@ impl Plugins {
                     .join(", ");
                 return Err(InstallError::Blocked(format!("{name} is in use by {list}")));
             }
-            if let Some(reason) = &dest.blocked {
+            if dest.forget_version.is_none()
+                && let Some(reason) = &dest.blocked
+            {
                 return Err(InstallError::Blocked(reason.clone()));
             }
-            if dest.version.as_ref() != Some(&version) {
+            if dest.removal_version() != Some(&version) {
                 return Err(InstallError::Stale);
             }
+            signal_change(tx)?;
             plugins.unlink(&name, &dest)?;
             Ok(())
         })

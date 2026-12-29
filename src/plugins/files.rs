@@ -44,13 +44,23 @@ pub enum FileState {
 pub(super) struct Destination {
     pub state: FileState,
     pub version: Option<String>,
-    pub record: Option<Record>,
+    pub record: Option<StoredRecord>,
+    pub forget_version: Option<String>,
     pub blocked: Option<String>,
 }
 
 impl Destination {
     pub fn overwrite(&self) -> bool {
         matches!(self.state, FileState::Edited | FileState::Unmanaged)
+            || self.record.as_ref().is_some_and(|r| r.parsed.is_err())
+    }
+
+    pub fn removal_version(&self) -> Option<&String> {
+        self.forget_version.as_ref().or(self.version.as_ref())
+    }
+
+    pub fn installed_record(&self) -> Option<&Record> {
+        self.record.as_ref()?.parsed.as_ref().ok()
     }
 }
 
@@ -94,16 +104,50 @@ fn optional<T>(result: io::Result<T>) -> io::Result<Option<T>> {
     }
 }
 
-fn read_record(path: &Path) -> io::Result<Option<Record>> {
-    let Some(meta) = optional(path.symlink_metadata())? else {
+// Preserve even a malformed record for rollback. Bind the review to its exact
+// bytes without putting those bytes into the review or the inventory.
+#[derive(Debug, Serialize, PartialEq)]
+pub(super) struct StoredRecord {
+    #[serde(skip)]
+    bytes: Vec<u8>,
+    digest: String,
+    pub parsed: Result<Record, String>,
+}
+
+impl StoredRecord {
+    fn approved(self) -> Vec<String> {
+        match self.parsed {
+            Ok(record) if !record.pending => record.hosts,
+            _ => vec![],
+        }
+    }
+}
+
+fn read_record(path: &Path) -> io::Result<Option<StoredRecord>> {
+    let failure = |e: io::Error| {
+        io::Error::new(
+            e.kind(),
+            format!(
+                "cannot read {}: {e}. Restore the install record or repair its permissions",
+                path.display()
+            ),
+        )
+    };
+    let Some(meta) = optional(path.symlink_metadata()).map_err(failure)? else {
         return Ok(None);
     };
     if !meta.is_file() {
-        return Err(io::Error::other("invalid plugin install record"));
+        return Err(failure(io::Error::other("expected a regular file")));
     }
-    serde_json::from_slice(&fs::read(path)?)
-        .map(Some)
-        .map_err(io::Error::other)
+    let bytes = fs::read(path).map_err(failure)?;
+    let parsed = serde_json::from_slice(&bytes).map_err(|e| format!(
+        "invalid install record {}: {e}. Restore the record or review and reinstall with --overwrite", path.display()
+    ));
+    Ok(Some(StoredRecord {
+        digest: hash(&bytes),
+        bytes,
+        parsed,
+    }))
 }
 
 // All changes are relative to this open directory. A new symlink in
@@ -137,11 +181,39 @@ impl<'a> Staged<'a> {
         Ok(staged)
     }
 
+    fn link_after_unsupported_rename(
+        &self,
+        name: &str,
+        error: rustix::io::Errno,
+    ) -> io::Result<()> {
+        let unsupported = |e| {
+            [
+                rustix::io::Errno::INVAL,
+                rustix::io::Errno::NOTSUP,
+                rustix::io::Errno::OPNOTSUPP,
+                rustix::io::Errno::NOSYS,
+            ]
+            .contains(&e)
+        };
+        if !unsupported(error) {
+            return Err(error.into());
+        }
+        match at::linkat(self.dir, &self.name, self.dir, name, AtFlags::empty()) {
+            Err(e) if unsupported(e) || e == rustix::io::Errno::PERM => Err(io::Error::other(
+                "this filesystem supports neither no-replace rename nor usable hard links. Choose a plugins directory that supports atomic installation",
+            )),
+            result => result.map_err(Into::into),
+        }
+    }
+
     fn publish(mut self, name: &str, replace: bool) -> io::Result<()> {
         if replace {
             at::renameat(self.dir, &self.name, self.dir, name)?;
-        } else {
-            at::renameat_with(self.dir, &self.name, self.dir, name, RenameFlags::NOREPLACE)?;
+        } else if let Err(error) =
+            at::renameat_with(self.dir, &self.name, self.dir, name, RenameFlags::NOREPLACE)
+        {
+            // Drop cleans up the staging name after the link succeeds.
+            return self.link_after_unsupported_rename(name, error);
         }
         self.name.clear();
         Ok(())
@@ -156,10 +228,10 @@ impl Drop for Staged<'_> {
     }
 }
 
-fn save(dir: &File, name: &str, record: Option<&Record>) -> io::Result<()> {
+fn save(dir: &File, name: &str, record: Option<&[u8]>) -> io::Result<()> {
     let file = format!("{name}.json");
     if let Some(record) = record {
-        Staged::new(dir, &serde_json::to_vec(record)?)?.publish(&file, true)?;
+        Staged::new(dir, record)?.publish(&file, true)?;
     } else {
         at::unlinkat(dir, file, AtFlags::empty())?;
     }
@@ -200,8 +272,17 @@ fn writable(directory: &Path) -> io::Result<()> {
 /// changes the record while a worker is waiting for a redirect.
 #[derive(Clone, Debug)]
 pub(crate) struct Approval {
-    path: PathBuf,
+    path: Option<PathBuf>,
     hosts: Option<Vec<String>>,
+    pub(super) link: bool,
+}
+
+pub(super) fn approval_hint(link: bool) -> &'static str {
+    if link {
+        "After removing any assignments, use fft plugin remove NAME --forget to trust the linked plugin's declaration"
+    } else {
+        "Review and reinstall the plugin to allow it"
+    }
 }
 
 impl Approval {
@@ -213,13 +294,23 @@ impl Approval {
         {
             return false;
         }
-        let path = self.path.clone();
+        let Some(path) = self.path.clone() else {
+            return true;
+        };
         match tokio::task::spawn_blocking(move || read_record(&path)).await {
-            Ok(Ok(Some(record))) => !record.pending && record.hosts.iter().any(|h| h == host),
+            Ok(Ok(Some(record))) => record.approved().iter().any(|h| h == host),
             Ok(Ok(None)) => self.hosts.is_none(),
             _ => false,
         }
     }
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Interrupt {
+    Publish,
+    Activate,
+    DeleteRecord,
 }
 
 impl Plugins {
@@ -251,9 +342,20 @@ impl Plugins {
     }
 
     pub(super) fn approval(&self, name: &str) -> io::Result<Approval> {
+        if self.external_test {
+            return Ok(Approval {
+                path: None,
+                hosts: None,
+                link: false,
+            });
+        }
         let path = self.record_path(name);
-        let hosts = read_record(&path)?.map(|r| if r.pending { vec![] } else { r.hosts });
-        Ok(Approval { path, hosts })
+        let hosts = read_record(&path)?.map(StoredRecord::approved);
+        Ok(Approval {
+            path: Some(path),
+            hosts,
+            link: self.directory.join(format!("{name}.lua")).is_symlink(),
+        })
     }
 
     pub(super) fn shared_lock(&self) -> io::Result<Option<File>> {
@@ -281,7 +383,16 @@ impl Plugins {
             blocked: writable(&self.directory).err().map(|e| e.to_string()),
             ..Default::default()
         };
-        let Some(meta) = optional(path.symlink_metadata())? else {
+        let meta = optional(path.symlink_metadata())?;
+        if let Some(record) = &dest.record
+            && meta.as_ref().is_none_or(|m| m.is_symlink())
+        {
+            let link = meta.as_ref().map(|_| fs::read_link(&path)).transpose()?;
+            let target = link.as_ref().map(|p| p.as_os_str().as_encoded_bytes());
+            let digest = hash(&serde_json::to_vec(&(name, &record.digest, target))?);
+            dest.forget_version = Some(format!("record:{digest}"));
+        }
+        let Some(meta) = meta else {
             return Ok(dest);
         };
         if meta.is_symlink() {
@@ -296,10 +407,10 @@ impl Plugins {
             dest.blocked = Some("filename differs in case, use its exact spelling".into());
         } else {
             let hash = version(&path)?;
-            dest.state = match &dest.record {
+            dest.state = match dest.installed_record() {
                 Some(record) if !record.pending && record.hash == hash => FileState::Managed,
-                Some(_) => FileState::Edited,
-                None => FileState::Unmanaged,
+                _ if dest.record.is_some() => FileState::Edited,
+                _ => FileState::Unmanaged,
             };
             dest.version = Some(hash);
         }
@@ -327,7 +438,7 @@ impl Plugins {
             ));
         }
         record.pending = true;
-        save(&records, name, Some(&record))?;
+        save(&records, name, Some(&serde_json::to_vec(&record)?))?;
         let result = (|| {
             // Check again after the potentially slow record sync. Never
             // follow a link or use a replace operation for a reviewed absence.
@@ -339,18 +450,39 @@ impl Plugins {
                     "plugin changed during installation, review again",
                 ));
             }
+            #[cfg(test)]
+            if self.interrupt == Some(Interrupt::Publish) {
+                return Err(io::Error::other("cannot publish code"));
+            }
             staged.publish(&format!("{name}.lua"), expected.version.is_some())
         })();
         if let Err(error) = result {
-            save(&records, name, expected.record.as_ref())?;
+            save(
+                &records,
+                name,
+                expected.record.as_ref().map(|r| r.bytes.as_slice()),
+            )?;
             return Err(error);
         }
         dir.sync_all()?;
+        #[cfg(test)]
+        if self.interrupt == Some(Interrupt::Activate) {
+            return Err(io::Error::other("cannot activate record"));
+        }
         record.pending = false;
-        save(&records, name, Some(&record))
+        save(&records, name, Some(&serde_json::to_vec(&record)?))
     }
 
     pub(super) fn unlink(&self, name: &str, expected: &Destination) -> io::Result<()> {
+        if expected.forget_version.is_some() {
+            let records = directory(&self.records())?;
+            if &self.destination(name)? != expected {
+                return Err(io::Error::other(
+                    "plugin or install record changed, review again",
+                ));
+            }
+            return save(&records, name, None);
+        }
         let dir = directory(&self.directory)?;
         let records = expected
             .record
@@ -365,6 +497,10 @@ impl Plugins {
         at::unlinkat(&dir, format!("{name}.lua"), AtFlags::empty())?;
         dir.sync_all()?;
         if let Some(records) = records {
+            #[cfg(test)]
+            if self.interrupt == Some(Interrupt::DeleteRecord) {
+                return Err(io::Error::other("cannot delete record"));
+            }
             save(&records, name, None)?;
         }
         Ok(())
@@ -385,6 +521,114 @@ fn exact_name(path: &Path) -> io::Result<bool> {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    fn record(host: &str) -> Record {
+        Record {
+            origin: Origin::File,
+            hash: hash(host.as_bytes()),
+            hosts: vec![host.into()],
+            pending: false,
+        }
+    }
+
+    fn publish(plugins: &Plugins, host: &str) -> io::Result<()> {
+        plugins.publish(
+            "demo",
+            host.as_bytes(),
+            record(host),
+            &plugins.destination("demo")?,
+        )
+    }
+
+    #[tokio::test]
+    async fn interrupted_publication_restores_or_denies_network_access() {
+        for update in [false, true] {
+            for step in [Interrupt::Publish, Interrupt::Activate] {
+                let root = tempfile::tempdir().unwrap();
+                let mut p = Plugins::new(root.path(), PathBuf::new());
+                if update {
+                    publish(&p, "old.test").unwrap();
+                }
+                let old = p.destination("demo").unwrap();
+                p.interrupt = Some(step);
+                let error = publish(&p, "new.test").unwrap_err();
+                let path = p.path("demo").unwrap();
+                let approval = p.approval("demo").unwrap();
+                if path.exists() {
+                    assert!(!approval.allows("new.test").await);
+                }
+                if step == Interrupt::Publish {
+                    assert_eq!(error.to_string(), "cannot publish code");
+                    assert_eq!(p.destination("demo").unwrap(), old);
+                    if update {
+                        assert!(approval.allows("old.test").await);
+                        assert_eq!(fs::read(path).unwrap(), b"old.test");
+                    } else {
+                        assert!(!path.exists());
+                    }
+                } else {
+                    assert_eq!(error.to_string(), "cannot activate record");
+                    assert_eq!(fs::read(path).unwrap(), b"new.test");
+                    assert!(
+                        p.destination("demo")
+                            .unwrap()
+                            .installed_record()
+                            .unwrap()
+                            .pending
+                    );
+                    assert!(!approval.allows("old.test").await);
+                }
+                for dir in [p.directory.clone(), p.records()] {
+                    assert!(fs::read_dir(dir).unwrap().all(|e| {
+                        !e.unwrap()
+                            .file_name()
+                            .to_string_lossy()
+                            .starts_with(".fft-")
+                    }));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn interrupted_removal_leaves_only_a_forgettable_record() {
+        let root = tempfile::tempdir().unwrap();
+        let mut p = Plugins::new(root.path(), PathBuf::new());
+        publish(&p, "old.test").unwrap();
+        let installed = p.destination("demo").unwrap();
+        p.interrupt = Some(Interrupt::DeleteRecord);
+        assert_eq!(
+            p.unlink("demo", &installed).unwrap_err().to_string(),
+            "cannot delete record"
+        );
+        let orphan = p.destination("demo").unwrap();
+        assert_eq!(orphan.state, FileState::Missing);
+        assert!(orphan.forget_version.is_some());
+        p.unlink("demo", &orphan).unwrap();
+        assert!(p.destination("demo").unwrap().record.is_none());
+    }
+
+    #[test]
+    fn hard_link_fallback_never_overwrites_an_intervening_file() {
+        use rustix::io::Errno;
+        let root = tempfile::tempdir().unwrap();
+        let dir = directory(root.path()).unwrap();
+        let attempt = |bytes: &[u8], error| {
+            Staged::new(&dir, bytes)
+                .unwrap()
+                .link_after_unsupported_rename("demo.lua", error)
+        };
+        assert!(attempt(b"denied", Errno::ACCESS).is_err());
+        attempt(b"first", Errno::INVAL).unwrap();
+        for e in [Errno::INVAL, Errno::NOTSUP, Errno::OPNOTSUPP, Errno::NOSYS] {
+            assert_eq!(
+                attempt(b"later", e).unwrap_err().kind(),
+                io::ErrorKind::AlreadyExists
+            );
+        }
+        assert_eq!(fs::read(root.path().join("demo.lua")).unwrap(), b"first");
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    }
 
     #[test]
     fn staged_files_stay_in_the_open_directory_and_fail_without_clobbering() {

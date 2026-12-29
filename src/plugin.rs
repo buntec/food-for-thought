@@ -33,10 +33,13 @@ pub enum Command {
         #[command(flatten)]
         options: InstallOptions,
     },
-    /// Remove an unused regular plugin file
+    /// Remove an unused regular plugin file or forget an orphaned install record
     Remove {
         name: String,
-        /// Require the exact file version from plugin list
+        /// Forget only the install record of a missing or linked plugin
+        #[arg(long)]
+        forget: bool,
+        /// Require the exact version from plugin list
         #[arg(long)]
         hash: Option<String>,
         /// Confirm removal without a terminal prompt
@@ -192,12 +195,18 @@ impl Command {
                 let review = plugins.check_update(&db, &network.client()?, &name).await?;
                 install(plugins, db, review, options, json).await
             }
-            Self::Remove { name, hash, yes } => {
+            Self::Remove {
+                name,
+                hash,
+                forget,
+                yes,
+            } => {
                 remove(
                     plugins,
                     Storage::open(&paths.data_dir).await?,
                     name,
                     hash,
+                    forget,
                     yes,
                     json,
                 )
@@ -304,7 +313,17 @@ fn file_details(out: &mut impl Write, row: &PluginInfo) -> io::Result<()> {
         out,
         "  Install: {}  Remove: {}",
         row.install_blocked.as_deref().unwrap_or(install),
-        row.remove_blocked.as_deref().unwrap_or("allowed")
+        row.remove_blocked.as_deref().unwrap_or(
+            if row
+                .version
+                .as_deref()
+                .is_some_and(|v| v.starts_with("record:"))
+            {
+                "install record only (--forget)"
+            } else {
+                "allowed"
+            }
+        )
     )
 }
 
@@ -353,6 +372,9 @@ fn show_review(review: &Inspection) -> Result<()> {
         }
     )?;
     file_details(&mut out, &review.installed)?;
+    for problem in &review.installed.problems {
+        writeln!(out, "  ! {}", plain(problem))?;
+    }
     for impact in &review.uses {
         writeln!(
             out,
@@ -426,9 +448,13 @@ async fn remove(
     db: Storage,
     name: String,
     hash: Option<String>,
+    forget: bool,
     yes: bool,
     json: bool,
 ) -> Result<()> {
+    if !valid_name(&name) {
+        return Err(CliError::Message("invalid plugin name".into()));
+    }
     let list = plugins.inventory(db.plugin_assignments().await?).await?;
     let row = list
         .into_iter()
@@ -446,14 +472,30 @@ async fn remove(
     if hash.is_some_and(|hash| hash != version) {
         return Err(fft_core::plugins::InstallError::Stale.into());
     }
-    confirm(&format!("Remove {name}.lua"), yes, json)?;
+    if forget != version.starts_with("record:") {
+        return Err(CliError::Message(if forget {
+            "--forget requires a missing file or symbolic link with an install record".into()
+        } else {
+            "only the install record can be removed. Use --forget to allow any linked plugin its declared hosts".into()
+        }));
+    }
+    let prompt = if forget {
+        format!(
+            "Forget the install record for {name} and allow any linked plugin its declared hosts"
+        )
+    } else {
+        format!("Remove {name}.lua")
+    };
+    confirm(&prompt, yes, json)?;
     plugins.remove(&db, &name, &version).await?;
     if json {
         writeln!(
             io::stdout().lock(),
             "{}",
-            json!({"removed":name,"version":version})
+            json!({"removed":name,"version":version,"forgotten":forget})
         )?
+    } else if forget {
+        writeln!(io::stdout().lock(), "Forgot the install record for {name}")?
     } else {
         writeln!(io::stdout().lock(), "Removed {name}")?
     }

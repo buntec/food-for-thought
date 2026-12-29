@@ -105,7 +105,8 @@ impl Host {
                         && !cap.allows(&host).await
                     {
                         return Some(format!(
-                            "unapproved host: {host}. Review and reinstall the plugin to allow it"
+                            "unapproved host: {host}. {}",
+                            super::files::approval_hint(cap.link)
                         ));
                     }
                     None

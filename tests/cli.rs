@@ -3116,6 +3116,117 @@ mod subscriptions {
     }
 
     #[tokio::test]
+    async fn plugin_sources_report_the_actual_input_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let source = root.join("demo.lua");
+        for path in [root, &source] {
+            let path = path.to_str().unwrap();
+            let result = run(root, &["plugin", "install", path, "--check"], 1).await;
+            let message = result["error"].as_str().unwrap();
+            assert!(
+                message.contains("cannot read plugin source") && message.contains(path),
+                "{message}"
+            );
+            if path == root.to_str().unwrap() {
+                assert!(message.contains("regular plugin file"));
+            }
+        }
+        for (bytes, expected) in [
+            (vec![255], "expected UTF-8 Luau plugin source"),
+            (vec![0; 256 * 1024 + 1], "plugin source exceeds 256 KiB"),
+        ] {
+            std::fs::write(&source, bytes).unwrap();
+            let result = run(
+                root,
+                &["plugin", "install", source.to_str().unwrap(), "--check"],
+                1,
+            )
+            .await;
+            assert_eq!(result["error"], expected);
+        }
+        let result = run(root, &["plugin", "update", "../x", "--check"], 1).await;
+        assert_eq!(result["error"], "invalid plugin name");
+    }
+
+    #[tokio::test]
+    async fn plugin_development_files_are_independent_and_forgetting_a_record_preserves_links() {
+        use std::fs;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let dev = root.join("demo.lua");
+        let installed = root.join("config/plugins/demo.lua");
+        let record = root.join("data/plugin-installs/demo.json");
+        fs::write(
+            &dev,
+            "return {api_version=1,name='demo',hosts={},transform=function() end}",
+        )
+        .unwrap();
+        run(
+            root,
+            &["plugin", "install", dev.to_str().unwrap(), "--yes"],
+            0,
+        )
+        .await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, Router::new().route("/", get(|| async { "ok" })))
+                .await
+                .unwrap();
+        });
+        let source = format!(
+            "return {{api_version=1,name='demo',hosts={{'127.0.0.1'}},transform=function(ctx,e) ctx.http.get('{url}') return e end}}"
+        );
+        fs::write(&dev, &source).unwrap();
+        let trial = ["plugin", "test", dev.to_str().unwrap()];
+        run(root, &trial, 0).await;
+        let original = fs::read(&record).unwrap();
+        fs::write(&record, "{").unwrap();
+        run(root, &trial, 0).await;
+        let review = super::success(super::fft(root).args([
+            "plugin",
+            "install",
+            dev.to_str().unwrap(),
+            "--check",
+        ]));
+        assert!(
+            review.contains("plugin-installs/demo.json") && review.contains("--overwrite"),
+            "{review}"
+        );
+        fs::write(&record, original).unwrap();
+        fs::write(&installed, &source).unwrap();
+        let installed_trial = ["plugin", "test", installed.to_str().unwrap()];
+        run(root, &installed_trial, 1).await;
+        let forget = ["plugin", "remove", "demo", "--forget", "--yes"];
+        run(root, &forget, 1).await;
+        assert!(record.exists() && installed.exists());
+        fs::remove_file(&installed).unwrap();
+        let missing = run(root, &["plugin", "list"], 0).await;
+        let old = missing[0]["version"].as_str().unwrap();
+        std::os::unix::fs::symlink(&dev, &installed).unwrap();
+        let (blocked, _) = plugin_failure(root, &installed_trial[1..]);
+        assert!(blocked.contains("--forget"), "{blocked}");
+        run(root, &["plugin", "remove", "demo", "--yes"], 1).await;
+        run(
+            root,
+            &[
+                "plugin", "remove", "demo", "--forget", "--yes", "--hash", old,
+            ],
+            1,
+        )
+        .await;
+        run(root, &["plugin", "remove", "demo", "--forget"], 1).await;
+        assert!(record.exists());
+        let result = run(root, &forget, 0).await;
+        assert_eq!(result["forgotten"], true);
+        assert!(installed.is_symlink() && !record.exists());
+        assert_eq!(fs::read_to_string(&dev).unwrap(), source);
+        run(root, &installed_trial, 0).await;
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn plugin_tools_create_record_and_replay() {
         use std::fs;
         let tmp = tempfile::tempdir().unwrap();

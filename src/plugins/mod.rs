@@ -32,18 +32,23 @@ const SOURCE_LIMIT: u64 = 256 * 1024;
 /// Live Rust allocations in a worker, including its VM heap.
 pub const HOST_MEMORY: usize = 64 * 1024 * 1024;
 
-fn read_source(path: &Path) -> io::Result<String> {
+fn read_bytes(path: &Path) -> io::Result<Vec<u8>> {
     if !path.metadata()?.is_file() {
         return Err(io::Error::other("expected a regular plugin file"));
     }
-    let mut source = String::new();
+    let mut source = Vec::new();
     File::open(path)?
         .take(SOURCE_LIMIT + 1)
-        .read_to_string(&mut source)?;
+        .read_to_end(&mut source)?;
+    Ok(source)
+}
+
+fn read_source(path: &Path) -> io::Result<String> {
+    let source = read_bytes(path)?;
     if source.len() as u64 > SOURCE_LIMIT {
         return Err(io::Error::other("plugin source exceeds 256 KiB"));
     }
-    Ok(source)
+    String::from_utf8(source).map_err(|_| io::Error::other("expected UTF-8 Luau plugin source"))
 }
 
 fn files(directory: &Path) -> io::Result<Vec<PathBuf>> {
@@ -106,6 +111,9 @@ impl PluginError {
 pub struct Plugins {
     data_dir: PathBuf,
     directory: PathBuf,
+    external_test: bool,
+    #[cfg(test)]
+    interrupt: Option<files::Interrupt>,
     executable: PathBuf,
 }
 
@@ -128,6 +136,9 @@ impl Plugins {
         Self {
             data_dir: data_dir.to_owned(),
             directory: config_dir.join("plugins"),
+            external_test: false,
+            #[cfg(test)]
+            interrupt: None,
             executable,
         }
     }
@@ -141,7 +152,14 @@ impl Plugins {
                 detail: "1: use a .lua file".into(),
             });
         }
-        self.directory = file.parent().unwrap().into();
+        // A development copy can share its name with a managed plugin.
+        // Keep the approval when testing the installed file itself.
+        let parent = file.parent().unwrap();
+        let installed = self.directory.join(file.file_name().unwrap());
+        self.external_test = !matches!(
+            (installed.canonicalize(), file.canonicalize()), (Ok(a), Ok(b)) if a == b
+        );
+        self.directory = parent.into();
         let manifest = self.evaluate(file.into(), None, None).await?.manifest;
         Ok((self, manifest))
     }

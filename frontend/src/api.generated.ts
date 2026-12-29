@@ -86,7 +86,7 @@ export type Origin = "file" | { "url": string };
 export type FileState = "missing" | "managed" | "edited" | "unmanaged" | "symlink" | "unavailable";
 export type PluginInfo = { name: string, description: string | null, origin: Origin | null, state: FileState,
 /**
- * SHA-256 of the current regular file. Supply this on removal.
+ * File SHA-256 for removal, or record:… to forget only an orphaned record.
  */
 version: string | null, installed_hash: string | null,
 /**

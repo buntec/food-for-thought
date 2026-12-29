@@ -481,9 +481,32 @@ async fn approval_survives_edits_and_stops_redirects_and_interrupted_installs() 
     assert!(review.installed.overwrite_required);
     assert_eq!(hits.load(Ordering::SeqCst), 2);
     // A malformed record must never be mistaken for an unmanaged file.
-    fs::write(record, "{").unwrap();
-    assert!(lib.invoke().await.is_err());
+    fs::write(&record, "{").unwrap();
+    assert!(lib.invoke().await.unwrap_err().contains("unapproved host"));
     assert_eq!(hits.load(Ordering::SeqCst), 2);
+    let review = lib.inspect(&source).await;
+    assert_eq!(review.installed.approved_hosts, Some(vec![]));
+    assert!(
+        review
+            .installed
+            .problems
+            .iter()
+            .any(|e| e.contains("plugin-installs/demo.json") && e.contains("--overwrite"))
+    );
+    assert!(matches!(
+        p.install(db, review.candidate.clone(), false).await,
+        Err(InstallError::Overwrite)
+    ));
+    fs::write(&record, "[]").unwrap();
+    assert!(matches!(
+        p.install(db, review.candidate, true).await,
+        Err(InstallError::Stale)
+    ));
+    p.install(db, lib.inspect(&source).await.candidate, true)
+        .await
+        .unwrap();
+    lib.invoke().await.unwrap();
+    assert_eq!(hits.load(Ordering::SeqCst), 3);
 }
 
 #[tokio::test]
@@ -586,4 +609,75 @@ async fn an_in_flight_subscription_cannot_assign_a_removed_file() {
         Err(feeds::ConfigError::Conflict)
     ));
     assert!(db.feeds().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_revision_update_cannot_change_files() {
+    let lib = Library::new().await;
+    let (p, db) = (&lib.plugins, &lib.db);
+    p.install(db, lib.inspect(DEMO).await.candidate, false)
+        .await
+        .unwrap();
+    let before = lib.inspect(DEMO).await.installed.version.unwrap();
+    let next = lib.inspect(&DEMO.replace("Demo", "New")).await.candidate;
+    db.write(|db| db.execute_batch("CREATE TEMP TRIGGER fail_revision BEFORE UPDATE OF transforms ON library_changes BEGIN SELECT RAISE(ABORT, 'revision failed'); END;")).await.unwrap();
+    for failure in [
+        p.install(db, next, false).await,
+        p.remove(db, "demo", &before).await,
+    ] {
+        assert!(failure.unwrap_err().to_string().contains("revision failed"));
+        assert_eq!(fs::read_to_string(&lib.path).unwrap(), DEMO);
+        assert_eq!(lib.inspect(DEMO).await.installed.state, FileState::Managed);
+        assert_eq!(lib.revision().await, 1);
+    }
+}
+
+#[tokio::test]
+async fn forgetting_a_missing_plugin_rechecks_the_record_file_and_assignments() {
+    let lib = Library::new().await;
+    let (p, db) = (&lib.plugins, &lib.db);
+    p.install(db, lib.inspect(DEMO).await.candidate, false)
+        .await
+        .unwrap();
+    let record = lib.root.path().join("plugin-installs/demo.json");
+    fs::remove_file(&lib.path).unwrap();
+    let row = lib.inspect(DEMO).await.installed;
+    assert!(row.remove_blocked.is_none());
+    let version = row.version.unwrap();
+    assert!(version.starts_with("record:"));
+    fs::write(&lib.path, DEMO.replace("Demo", "Edit")).unwrap();
+    assert!(matches!(
+        p.remove(db, "demo", &version).await,
+        Err(InstallError::Stale)
+    ));
+    assert!(record.exists() && lib.path.exists());
+    db.assign_transforms(Some(p), None, r#"[{"name":"demo"}]"#)
+        .await
+        .unwrap();
+    fs::remove_file(&lib.path).unwrap();
+    assert!(
+        p.remove(db, "demo", &version)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("global")
+    );
+    db.assign_transforms(Some(p), None, "[]").await.unwrap();
+    let old = fs::read_to_string(&record).unwrap();
+    fs::write(&record, old.replace("example.org", "another.test")).unwrap();
+    assert!(matches!(
+        p.remove(db, "demo", &version).await,
+        Err(InstallError::Stale)
+    ));
+    let before = lib.revision().await;
+    let version = lib.inspect(DEMO).await.installed.version.unwrap();
+    p.remove(db, "demo", &version).await.unwrap();
+    assert_eq!(lib.revision().await, before + 1);
+    assert!(!record.exists());
+    assert!(
+        p.inventory(db.plugin_assignments().await.unwrap())
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
