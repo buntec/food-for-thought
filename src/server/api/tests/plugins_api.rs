@@ -164,6 +164,14 @@ async fn unreadable_record_explains_the_file_error_on_every_route() {
         assert!(message.contains("score.json"), "{message}");
         assert!(message.contains("Restore the install record"), "{message}");
     }
+    // A use added after the inventory was displayed still blocks removal,
+    // even if fft can no longer read the install record.
+    lib.db
+        .write(|db| db.execute("INSERT INTO transforms VALUES(NULL,0,'score','{}')", []))
+        .await
+        .unwrap();
+    let blocked = lib.remove(&candidate["hash"], 409).await;
+    assert_eq!(blocked["uses"][0]["global"], true);
     assert_eq!(fs::read_to_string(lib.path).unwrap(), SOURCE);
 }
 

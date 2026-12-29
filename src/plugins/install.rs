@@ -527,7 +527,7 @@ impl Plugins {
         check_name(&name)?;
         let version = version.to_owned();
         self.mutate(db, move |tx, plugins| {
-            let dest = plugins.destination(&name)?;
+            // Even an unreadable file or record must not hide blocking uses.
             let assignments = preview::plugin_uses(&tx, Some(&name))?;
             if !assignments.is_empty() {
                 return Err(InstallError::InUse {
@@ -535,6 +535,7 @@ impl Plugins {
                     uses: assignments.iter().map(PluginUsage::new).collect(),
                 });
             }
+            let dest = plugins.destination(&name)?;
             if let Some(reason) = dest.remove_blocked() {
                 return Err(InstallError::Blocked(reason.into()));
             }
