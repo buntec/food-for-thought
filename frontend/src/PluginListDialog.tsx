@@ -178,7 +178,10 @@ function Editor({ feed, feeds, onClose, ref }: Props & { ref: Ref<() => void> })
           style={{ overflowWrap: 'anywhere', outlineOffset: 'var(--spacing-1)' }}>
           {error && <>
             <Banner role="alert" status="error" title="Couldn’t load plugins" description={diagnostic(error)} />
-            <Button label="Try again" isLoading={refresh.isPending} onClick={() => refresh.mutate(false)} />
+            <Button label="Try again" isLoading={refresh.isPending} onClick={() => {
+              showTop()
+              refresh.mutate(false)
+            }} />
           </>}
           {!ready && !error && <Text role="status">Loading plugins…</Text>}
           {saved && <Banner role="status" status="success" title="Plugins saved" />}

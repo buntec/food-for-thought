@@ -25,8 +25,9 @@ test('feed plugins wait for all data and retry a failed inventory', async ({ pag
   finish()
   await expect(page.getByText('Couldn’t load plugins')).toBeVisible()
   failed = false
-  await button(page, 'Try again').click()
+  await button(page, 'Try again').press('Enter')
   await expect(page.getByText(/No plugins installed/)).toBeVisible()
+  await expect(section(page, 'Plugins')).toBeFocused()
   await expect(button(page, 'Install a plugin…')).toBeEnabled()
 })
 
