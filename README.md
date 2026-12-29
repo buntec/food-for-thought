@@ -54,6 +54,7 @@ To keep fft running in the background from login, stop `fft serve` with Ctrl-C f
 
 | Extending fft | |
 | --- | --- |
+| [Rank Hacker News stories](docs/hackernews.md) | Install a plugin in the reader, show counts and filter discussions |
 | [Sites without feeds](docs/plugins.md) | Tutorial: from CSS selectors to your own plugin |
 | [Plugin API](docs/plugin-api.md), [examples](examples/README.md) | Reference, and plugins to start from |
 | [Reader API](docs/api.md) | The HTTP API and live updates |

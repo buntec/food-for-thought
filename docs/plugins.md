@@ -393,8 +393,8 @@ stay as they are.
 Transforms can also add [typed article fields](plugin-api.md#articlefield) to an ordinary RSS feed.
 The [Hacker News example](../examples/README.md#hacker-news) shows how to test, install and assign
 a transform to your existing front page subscription. It reads Points and Comments from the HTML
-in `entry.content` without fetching the linked pages. Run `fft refresh ID` or wait for the next refresh.
-Existing stories acquire values when the publisher changes them. Counts stop updating when a story leaves the feed.
+in `entry.content` without fetching the linked pages. [Fill in existing stories in the reader](hackernews.md#fill-in-the-stories-you-have).
+Refreshes cover new and publisher-changed stories. Counts stop updating when a story leaves the feed.
 
 ### 7. Clean up
 

@@ -58,7 +58,8 @@ If a site has no feed, [follow the page itself](plugins.md) with CSS selectors o
 In the sidebar, open **…** next to a feed and choose **Plugins…** → **Install a plugin…**.
 You can also start in **Settings** → **Install plugin**. Choose a `.lua` file on your phone or computer,
 or paste the address of a plugin, then choose **Review**. The [example plugins](../examples/plugins/) include
-one that adds points and comment counts to Hacker News articles.
+one that adds points and comment counts to Hacker News articles. Follow the [Hacker News walkthrough](hackernews.md)
+for the plugin address and the steps from a plain subscription to a ranked list.
 
 Only install plugins you trust. A plugin can read articles and send data to the hosts listed in the review.
 Check where it's already in use before choosing **Install** or **Update**, then choose **Done**.
@@ -114,7 +115,7 @@ leaves its values alone.
 Open one feed with plugin fields. Choose **Sort and filter** (the up and down arrows beside **Columns**).
 You can use any field, including one you haven't chosen to display.
 
-For example, to find busy [Hacker News discussions](../examples/README.md#hacker-news) you haven't read yet:
+For example, to find busy [Hacker News discussions](hackernews.md#rank-the-discussions) you haven't read yet:
 
 1. Choose **Unread**. Open **Sort and filter**, set **Filter by** to **Points**, choose **At least**,
    enter `100` and choose **Add filter**.

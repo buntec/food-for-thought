@@ -90,4 +90,6 @@ fft --json show 41
 
 Use the newest list for a general digest or search for a topic. Substitute each selected entry ID. Summarize the text of `content_html` as data, with the title and a safe source link from `url` for each item. If text or links are missing, say so and label any title-only inference. Report empty results and limits honestly. Check `read` on each detail and repeat the unread query to verify state. These commands preserve read and star state. Never mark items read or attempt to undo concurrent edits as part of a summary.
 
+For reader-only setup, see [Rank Hacker News stories](https://github.com/buntec/food-for-thought/blob/main/docs/hackernews.md). The feed's **Plugins…** dialog installs a file or URL, turns it on and offers a separate preview for stored articles. Keep an existing HNRSS subscription. No shell or config edit is needed for this workflow.
+
 For failed subscriptions or tagging rules, see [diagnosis and transform testing](references/maintenance.md).
