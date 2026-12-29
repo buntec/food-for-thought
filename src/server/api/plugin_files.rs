@@ -115,8 +115,18 @@ impl From<InstallError> for ApiError {
             InstallError::Http(e) => {
                 return FetchError::Temporary(TemporaryError::Transport(e)).into();
             }
+            InstallError::Download { status, rate_limit } => {
+                return Self {
+                    code: Code::FetchFailed,
+                    message: error.to_string(),
+                    ..FetchError::http_status(status, rate_limit).into()
+                };
+            }
             InstallError::Storage(e) => return e.into(),
-            InstallError::Io(_) | InstallError::Source { .. } => return Code::Internal.into(),
+            InstallError::Io(_) | InstallError::Source { .. } => {
+                tracing::error!(%error, "plugin file operation failed");
+                Code::Internal
+            }
         };
         Self {
             message: error.to_string(),

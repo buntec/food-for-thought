@@ -141,6 +141,67 @@ async fn changed_approval_invalidates_review_even_when_source_matches() {
 }
 
 #[tokio::test]
+async fn unreadable_record_explains_the_file_error_on_every_route() {
+    let lib = Library::new().await;
+    lib.install(&lib.review().await, false, 204).await;
+    let candidate = &lib.review().await["candidate"];
+    let record = lib.root.path().join("plugin-installs/score.json");
+    // A directory is unreadable as a record even for a privileged test runner.
+    fs::remove_file(&record).unwrap();
+    fs::create_dir(&record).unwrap();
+    for (action, body) in [
+        ("inspect", json!({"source":SOURCE})),
+        ("install", json!({"candidate":candidate})),
+        ("check-update", json!({"name":"score"})),
+        (
+            "remove",
+            json!({"name":"score","version":candidate["hash"]}),
+        ),
+    ] {
+        let error = lib.post(action, body, 500).await;
+        assert_eq!(error["code"], "internal");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains("score.json"), "{message}");
+        assert!(message.contains("Restore the install record"), "{message}");
+    }
+    assert_eq!(fs::read_to_string(lib.path).unwrap(), SOURCE);
+}
+
+#[tokio::test]
+async fn unsuccessful_downloads_report_the_remote_problem() {
+    let lib = Library::new().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let site = Router::new()
+        .route("/missing", get(|| async { Status::NOT_FOUND }))
+        .route(
+            "/limited",
+            get(|| async { (Status::TOO_MANY_REQUESTS, [("retry-after", "15")]) }),
+        )
+        .route("/down", get(|| async { Status::SERVICE_UNAVAILABLE }));
+    let server = tokio::spawn(async move { axum::serve(listener, site).await.unwrap() });
+    for (path, status, problem) in [
+        ("missing", Status::NOT_FOUND, "not_found"),
+        ("limited", Status::TOO_MANY_REQUESTS, "rate_limited"),
+        ("down", Status::SERVICE_UNAVAILABLE, "server_error"),
+    ] {
+        let error = lib
+            .post("inspect", json!({"url":format!("{origin}/{path}")}), 502)
+            .await;
+        assert_eq!(error["code"], "fetch_failed");
+        assert_eq!(error["problem"], problem);
+        assert_eq!(
+            error["message"],
+            format!("plugin download returned HTTP {status}")
+        );
+        if path == "limited" {
+            assert_eq!(error["retry_after_seconds"], 15);
+        }
+    }
+    server.abort();
+}
+
+#[tokio::test]
 async fn url_review_and_explicit_update_never_refetch_on_confirmation() {
     use std::sync::{
         Arc,

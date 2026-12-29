@@ -1,6 +1,6 @@
 //! Installed plugin files and where the library uses them, for `fft plugin list`
 //! and GET /api/plugins.
-use super::{FileState, Manifest, Origin, Plugins, files::Destination};
+use super::{FileState, InstallError, Manifest, Origin, Plugins, files::Destination};
 use crate::feeds::{
     FieldDefinition,
     preview::{Assignment, Inventory},
@@ -132,7 +132,7 @@ impl Plugins {
         &self,
         name: &str,
         assignments: &[Assignment],
-    ) -> io::Result<(PluginInfo, Destination)> {
+    ) -> Result<(PluginInfo, Destination), InstallError> {
         let path = self.path(name).map_err(io::Error::other)?;
         let plugins = self.clone();
         let key = name.to_owned();
@@ -152,11 +152,12 @@ impl Plugins {
                 && let Some(version) = &dest.version
                 && &super::files::hash(bytes.as_bytes()) != version
             {
-                return Err(io::Error::other("plugin changed while reading, try again"));
+                return Err(InstallError::Stale);
             }
             Ok((dest, source))
         })
-        .await??;
+        .await
+        .map_err(io::Error::other)??;
         let result = match source {
             Ok(source) => super::worker::evaluate(
                 &self.executable,

@@ -420,7 +420,12 @@ Stale, blocked, unconfirmed replacement and in-use operations return 409 `confli
 currently in use, `ApiError.uses` lists the blocking uses found in the removal transaction.
 Reload inventory and review again before retrying, including after a server error that may have
 occurred late in publication. Invalid source and changed update names return `invalid_request`.
-Bad URLs return `invalid_url` and transport failures return `fetch_failed`.
+Bad URLs return `invalid_url`. Transport failures and unsuccessful HTTP responses from the
+plugin host return 502 `fetch_failed`. Check `problem` for the reason, such as `not_found`,
+`server_error` or `rate_limited`, and respect `retry_after_seconds` when present.
+File and install record I/O failures return 500 `internal` with the filesystem diagnostic in
+`message`. The server logs that diagnostic too. A file that changes while fft reads it
+requires another review and returns 409 `conflict`.
 
 ### Fill in fields from stored articles
 

@@ -10,7 +10,7 @@ use crate::{
         FeedConfig,
         preview::{self, Assignment},
     },
-    http::{HttpClient, HttpError, MAX_URL},
+    http::{HttpClient, HttpError, MAX_URL, RateLimit},
     storage::{Storage, StorageError},
 };
 use reqwest::Url;
@@ -39,6 +39,11 @@ pub enum InstallError {
     Io(#[from] io::Error),
     #[error(transparent)]
     Http(#[from] HttpError),
+    #[error("plugin download returned HTTP {status}")]
+    Download {
+        status: reqwest::StatusCode,
+        rate_limit: Option<RateLimit>,
+    },
     #[error(transparent)]
     Storage(#[from] StorageError),
 }
@@ -134,10 +139,10 @@ async fn download(http: &HttpClient, url: &Url) -> Result<Vec<u8>> {
         Err(e) => return Err(e.into()),
     };
     if !response.status.is_success() {
-        return Err(InstallError::Invalid(format!(
-            "plugin download returned HTTP {}",
-            response.status
-        )));
+        return Err(InstallError::Download {
+            status: response.status,
+            rate_limit: response.rate_limit(),
+        });
     }
     if response
         .headers
