@@ -903,7 +903,7 @@ async fn change_state(
 
 fn sqlite_code(error: &StorageError) -> Option<std::ffi::c_int> {
     match error {
-        StorageError::Sql(rusqlite::Error::SqliteFailure(e, _)) => Some(e.extended_code),
+        StorageError::Sql(rusqlite::Error::SqliteFailure(e, _)) => Some(e.extended_code.get()),
         _ => None,
     }
 }

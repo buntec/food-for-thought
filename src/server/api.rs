@@ -254,7 +254,7 @@ impl From<StorageError> for Code {
             return Self::NotFound;
         }
         if let StorageError::Sql(rusqlite::Error::SqliteFailure(e, _)) = &err {
-            match e.extended_code {
+            match e.extended_code.get() {
                 rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE => return Self::Conflict,
                 rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY => return Self::NotFound,
                 _ => {}

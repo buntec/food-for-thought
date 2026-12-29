@@ -145,7 +145,7 @@ fn apply(tx: &rusqlite::Transaction<'_>, change: TagChange) -> Result<(), TagErr
             match tx.execute("UPDATE tags SET name=? WHERE id=?", (name.trim(), id)) {
                 Ok(0) => return Err(TagError::UnknownTag(id.to_string())),
                 Err(rusqlite::Error::SqliteFailure(e, _))
-                    if e.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE =>
+                    if e.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE =>
                 {
                     return Err(TagError::Duplicate(name.trim().into()));
                 }
