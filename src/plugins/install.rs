@@ -265,14 +265,14 @@ impl Plugins {
         tx: Transaction<'_>,
         name: &str,
         before: &Destination,
-        change: impl FnOnce() -> io::Result<()>,
+        change: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         tx.execute("UPDATE library_changes SET transforms=transforms+1", [])?;
         let result = change();
         if result.is_ok() || !self.destination(name).is_ok_and(|after| &after == before) {
             tx.commit()?;
         }
-        Ok(result?)
+        result
     }
 
     async fn declaration(&self, bytes: &[u8]) -> Result<Manifest> {

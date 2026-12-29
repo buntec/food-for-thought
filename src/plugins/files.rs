@@ -1,5 +1,5 @@
 //! File versions, install records and the network permissions of one invocation.
-use super::{Plugins, valid_name};
+use super::{InstallError, Plugins, valid_name};
 use crate::storage::create_private_dir;
 use rustix::fs::{self as at, Access, AtFlags, Mode, OFlags, RenameFlags};
 use serde::{Deserialize, Serialize};
@@ -454,7 +454,7 @@ impl Plugins {
         source: &[u8],
         mut record: Record,
         expected: &Destination,
-    ) -> io::Result<()> {
+    ) -> Result<(), InstallError> {
         create_private_dir(&self.directory)?;
         writable(&self.directory, "plugins")?;
         let dir = directory(&self.directory)?;
@@ -463,28 +463,30 @@ impl Plugins {
         let records = directory(&self.records())?;
         File::open(&self.data_dir)?.sync_all()?;
         if &self.destination(name)? != expected {
-            return Err(io::Error::other(
-                "plugin changed during installation, review again",
-            ));
+            return Err(InstallError::Stale);
         }
+        let save_record = |record: &Record| -> io::Result<()> {
+            save(&records, name, Some(&serde_json::to_vec(record)?))
+        };
         record.pending = true;
-        save(&records, name, Some(&serde_json::to_vec(&record)?))?;
+        save_record(&record)?;
         let result = (|| {
             // Check again after the potentially slow record sync. Never
             // follow a link or use a replace operation for a reviewed absence.
-            let path = self.path(name).map_err(io::Error::other)?;
-            if let Some(before) = &expected.version
-                && (version(&path)? != *before || !exact_name(&path)?)
-            {
-                return Err(io::Error::other(
-                    "plugin changed during installation, review again",
-                ));
+            let replace = expected.version.is_some();
+            if replace && self.destination(name)?.version != expected.version {
+                return Err(InstallError::Stale);
             }
             #[cfg(test)]
             if self.interrupt == Some(Interrupt::Publish) {
-                return Err(io::Error::other("cannot publish code"));
+                return Err(io::Error::other("cannot publish code").into());
             }
-            staged.publish(&format!("{name}.lua"), expected.version.is_some())
+            match staged.publish(&format!("{name}.lua"), replace) {
+                Err(e) if !replace && e.kind() == io::ErrorKind::AlreadyExists => {
+                    Err(InstallError::Stale)
+                }
+                result => result.map_err(Into::into),
+            }
         })();
         if let Err(error) = result {
             save(
@@ -497,21 +499,19 @@ impl Plugins {
         dir.sync_all()?;
         #[cfg(test)]
         if self.interrupt == Some(Interrupt::Activate) {
-            return Err(io::Error::other("cannot activate record"));
+            return Err(io::Error::other("cannot activate record").into());
         }
         record.pending = false;
-        save(&records, name, Some(&serde_json::to_vec(&record)?))
+        save_record(&record).map_err(Into::into)
     }
 
-    pub(super) fn unlink(&self, name: &str, expected: &Destination) -> io::Result<()> {
+    pub(super) fn unlink(&self, name: &str, expected: &Destination) -> Result<(), InstallError> {
         if expected.forget_version.is_some() {
             let records = directory(&self.records())?;
             if &self.destination(name)? != expected {
-                return Err(io::Error::other(
-                    "plugin or install record changed, review again",
-                ));
+                return Err(InstallError::Stale);
             }
-            return save(&records, name, None);
+            return save(&records, name, None).map_err(Into::into);
         }
         let dir = directory(&self.directory)?;
         let records = expected
@@ -520,16 +520,17 @@ impl Plugins {
             .map(|_| directory(&self.records()))
             .transpose()?;
         if expected.version.is_none() || &self.destination(name)? != expected {
-            return Err(io::Error::other(
-                "plugin changed during removal, review again",
-            ));
+            return Err(InstallError::Stale);
         }
-        at::unlinkat(&dir, format!("{name}.lua"), AtFlags::empty())?;
+        match at::unlinkat(&dir, format!("{name}.lua"), AtFlags::empty()) {
+            Err(rustix::io::Errno::NOENT) => return Err(InstallError::Stale),
+            result => result.map_err(io::Error::from)?,
+        }
         dir.sync_all()?;
         if let Some(records) = records {
             #[cfg(test)]
             if self.interrupt == Some(Interrupt::DeleteRecord) {
-                return Err(io::Error::other("cannot delete record"));
+                return Err(io::Error::other("cannot delete record").into());
             }
             save(&records, name, None)?;
         }
@@ -561,7 +562,7 @@ mod tests {
         }
     }
 
-    fn publish(plugins: &Plugins, host: &str) -> io::Result<()> {
+    fn publish(plugins: &Plugins, host: &str) -> Result<(), InstallError> {
         plugins.publish(
             "demo",
             host.as_bytes(),
@@ -581,7 +582,9 @@ mod tests {
                 }
                 let old = p.destination("demo").unwrap();
                 p.interrupt = Some(step);
-                let error = publish(&p, "new.test").unwrap_err();
+                let InstallError::Io(error) = publish(&p, "new.test").unwrap_err() else {
+                    panic!("expected an I/O failure");
+                };
                 let path = p.path("demo").unwrap();
                 let approval = p.approval("demo").unwrap();
                 if path.exists() {
@@ -663,10 +666,10 @@ mod tests {
         publish(&p, "old.test").unwrap();
         let installed = p.destination("demo").unwrap();
         p.interrupt = Some(Interrupt::DeleteRecord);
-        assert_eq!(
-            p.unlink("demo", &installed).unwrap_err().to_string(),
-            "cannot delete record"
-        );
+        let InstallError::Io(error) = p.unlink("demo", &installed).unwrap_err() else {
+            panic!("expected an I/O failure");
+        };
+        assert_eq!(error.to_string(), "cannot delete record");
         let orphan = p.destination("demo").unwrap();
         assert_eq!(orphan.state, FileState::Missing);
         assert!(orphan.forget_version.is_some());

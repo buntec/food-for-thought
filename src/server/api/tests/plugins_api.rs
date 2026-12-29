@@ -123,6 +123,47 @@ async fn confirm_exact_source_destination_and_removal_version() {
 }
 
 #[tokio::test]
+async fn late_destination_changes_conflict_on_install_and_removal() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+
+    for install in [false, true] {
+        let lib = Library::new().await;
+        lib.install(&lib.review().await, false, 204).await;
+        let review = lib.review().await;
+        let path = lib.path.clone();
+        let (_, before) = lib.db.transforms_with_revision(None).await.unwrap();
+        // An external editor can change the file despite fft.lock. Change it
+        // after review validation, when SQLite prepares the revision update.
+        lib.db
+            .write(move |db| {
+                db.authorizer(Some(move |ctx: AuthContext<'_>| {
+                    if matches!(
+                        ctx.action,
+                        AuthAction::Update {
+                            table_name: "library_changes",
+                            column_name: "transforms"
+                        }
+                    ) {
+                        fs::write(&path, "external edit").unwrap();
+                    }
+                    Authorization::Allow
+                }))
+            })
+            .await
+            .unwrap();
+        if install {
+            lib.install(&review, true, 409).await;
+        } else {
+            lib.remove(&review["installed"]["version"], 409).await;
+        }
+        assert_eq!(fs::read_to_string(&lib.path).unwrap(), "external edit");
+        assert_eq!(lib.inventory().await[0]["state"], "edited");
+        let (_, after) = lib.db.transforms_with_revision(None).await.unwrap();
+        assert_eq!(after, before + 1);
+    }
+}
+
+#[tokio::test]
 async fn changed_approval_invalidates_review_even_when_source_matches() {
     let lib = Library::new().await;
     lib.install(&lib.review().await, false, 204).await;
