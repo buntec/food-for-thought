@@ -57,13 +57,16 @@ export function move(rows: Row[], index: number, offset: number) {
 }
 
 /** A broken or missing file can still own values from an older declaration. */
-export function removedPlugins(saved: TransformList, rows: Row[], globals: Transform[], source?: string) {
+export function removedPlugins(saved: TransformList, rows: Row[], globals: Transform[],
+  catalog: Record<string, FieldDefinition>, source?: string) {
   const kept = new Set(rows.map(row => row.step.name))
   if (saved.feed !== null) {
     for (const step of globals) kept.add(step.name)
     if (source?.startsWith('plugin:')) kept.add(source.slice('plugin:'.length))
   }
-  return [...new Set(saved.steps.map(step => step.name))].filter(name => !kept.has(name))
+  const owners = new Set(Object.keys(catalog).map(key => key.split('.')[0]))
+  return [...new Set(saved.steps.map(step => step.name))]
+    .filter(name => !kept.has(name) && (saved.feed === null || owners.has(name)))
 }
 
 // Saving also reconciles changed declarations of plugins that stay on the list.
@@ -81,4 +84,23 @@ export function changedFields(catalog: Record<string, FieldDefinition>, plugins:
 export function rejectedRow(message: string, rows: Row[]) {
   const match = /^(?:invalid )?transform (\d+)\b/i.exec(message)
   return match ? rows[Number(match[1]) - 1] : undefined
+}
+
+/** Inventory diagnostics are plain text. Recognize the scope prefixes from
+ * plugins/inventory.rs and leave file and install diagnostics intact. */
+export function pluginProblems(problems: string[], feed: number | null) {
+  const result = new Set<string>()
+  for (const problem of problems) {
+    const refresh = /^feed (\d+), last refresh: /.exec(problem)
+    const assignment = /^(?:.*?\.lua:1: )?feed (\d+) (source|transform): /.exec(problem)
+    const scoped = refresh ?? assignment
+    if (scoped) {
+      if (Number(scoped[1]) !== feed) continue
+      const label = refresh ? 'Last refresh' : scoped[2] === 'source' ? 'Feed source' : 'This feed'
+      result.add(label + ' · ' + problem.slice(scoped[0].length))
+    } else {
+      result.add(problem.replace(/^(?:.*?\.lua:1: )?global transform: /, 'Every feed · '))
+    }
+  }
+  return [...result]
 }

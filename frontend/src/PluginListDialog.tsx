@@ -1,5 +1,5 @@
 // Dialog adapted from Astryx's DialogFormDialog, copyright Meta Platforms, Inc. and affiliates.
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertDialog } from '@astryxdesign/core/AlertDialog'
 import { Banner } from '@astryxdesign/core/Banner'
@@ -19,7 +19,7 @@ import { syncLibrary } from './live'
 import { name } from './management'
 import { diagnostic, refreshPlugins, visibleText } from './pluginInstall'
 import {
-  assignment, changedFields, changeOption, initialValue, move, newRow, optionKind, rejectedRow, removedPlugins,
+  assignment, changedFields, changeOption, initialValue, move, newRow, optionKind, pluginProblems, rejectedRow, removedPlugins,
   rowsFor, validNumber, type Draft, type Row,
 } from './pluginList'
 import { api, entryPage, limited, readTransforms, RequestError, saveTransforms, type TransformList } from './reading'
@@ -33,8 +33,17 @@ function useTransforms(feed: number | null) {
 
 type Props = { feed: Feed | null, feeds: Feed[], onClose: () => void }
 
-/** Pass null for the list that runs first on every feed. Mount only while open. */
-export function PluginListDialog({ feed, feeds, onClose }: Props) {
+/** Keep Dialog mounted so Astryx can restore focus. Only the open editor
+ * holds options and subscribes to queries. A null feed edits the global list. */
+export function PluginListDialog({ isOpen, ...props }: Props & { isOpen: boolean }) {
+  const requestClose = useRef<() => void>(null)
+  return <Dialog isOpen={isOpen} purpose="form" width={540}
+    onOpenChange={open => { if (!open) requestClose.current?.() }}>
+    {isOpen && <Editor {...props} ref={requestClose} />}
+  </Dialog>
+}
+
+function Editor({ feed, feeds, onClose, ref }: Props & { ref: Ref<() => void> }) {
   const client = useQueryClient()
   const list = useTransforms(feed?.id ?? null)
   const global = useTransforms(null)
@@ -99,6 +108,7 @@ export function PluginListDialog({ feed, feeds, onClose }: Props) {
     if (draft) setConfirm('discard')
     else onClose()
   }
+  useImperativeHandle(ref, () => close)
   function edit(rows: Row[]) {
     if (original && !busy) {
       setInstalled(undefined)
@@ -110,7 +120,7 @@ export function PluginListDialog({ feed, feeds, onClose }: Props) {
   const globals = feed ? global.data?.steps ?? [] : []
   // Only rely on a global use to protect values if both reads agree on the revision.
   const protectedBy = global.data?.revision === target?.revision ? globals : []
-  const removed = target ? removedPlugins(target, rows, protectedBy, feed?.source) : []
+  const removed = target ? removedPlugins(target, rows, protectedBy, catalog.data ?? {}, feed?.source) : []
   const changed = changedFields(catalog.data ?? {}, inventory.data ?? [], rows)
   const losses = [
     removed.length && `Turning off ${removed.map(visibleText).join(', ')} deletes any stored field values ${feed ? 'on this feed' : 'on feeds with no other use of the plugin'}.`,
@@ -137,9 +147,7 @@ export function PluginListDialog({ feed, feeds, onClose }: Props) {
 
   const invalid = rows.some(row => Object.values(row.numbers).some(text => !validNumber(text)))
   const ready = original && global.data && inventory.data && (!feed || catalog.data)
-  return <Dialog isOpen purpose={save.isPending ? 'required' : 'form'} width={540}
-    onOpenChange={open => { if (!open) close() }}>
-    <Layout header={<DialogHeader title={title} subtitle={feed ? name(feed) : undefined}
+  return <Layout header={<DialogHeader title={title} subtitle={feed ? name(feed) : undefined}
       onOpenChange={save.isPending ? undefined : close} />}
       content={<LayoutContent>
         <VStack gap={4} hAlign="stretch" ref={content} as="section" aria-label={title} tabIndex={-1}
@@ -170,17 +178,19 @@ export function PluginListDialog({ feed, feeds, onClose }: Props) {
               setDraft(undefined)
               setCompared(undefined)
               save.reset()
+              showTop()
             }} />
             <Divider />
           </>}
           {save.error && !conflict && !rejected &&
             <Banner role="alert" status="error" title="Couldn’t save plugins" description={message} />}
-          {ready && <PluginList rows={rows} globals={globals} plugins={inventory.data} allFeeds={!feed}
+          {ready && <PluginList rows={rows} globals={globals} plugins={inventory.data} feed={feed?.id ?? null} showTop={showTop}
             installed={installed} disabled={busy} comparing={!!compared} edit={edit}
             rejected={rejected} message={message} install={() => setInstalling(true)} />}
           {draft && <>
             <Divider />
             <Text>Plugins run only on new articles and articles the publisher changes. A plugin can permanently drop articles. Turning one off can delete its stored field values.</Text>
+            {!feed && <Text>Saving updates fields across every feed. If a plugin removed a field or changed its type, any stored values for that field will be deleted.</Text>}
             {invalid &&
               <Text role="alert">Enter a number for each enabled numeric option.</Text>}
           </>}
@@ -208,10 +218,9 @@ export function PluginListDialog({ feed, feeds, onClose }: Props) {
           actionLabel={removed.length ? 'Turn off and save' : 'Delete values and save'} onAction={submit}
           description={losses + ' You can’t undo this.'} />
       </LayoutContent>} />
-  </Dialog>
 }
 
-function Details({ plugin }: { plugin?: PluginInfo }) {
+function Details({ plugin, problems }: { plugin?: PluginInfo, problems: string[] }) {
   if (!plugin) return <Text>Plugin missing. Install it again or remove it from the list.</Text>
   const fields = Object.values(plugin.fields)
   return <>
@@ -219,16 +228,17 @@ function Details({ plugin }: { plugin?: PluginInfo }) {
     {fields.length > 0 && <Text color="secondary" wordBreak="break-word">Article fields · {fields.map(field => visibleText(field.label)).join(', ')}</Text>}
     {!plugin.hooks.includes('transform') && <Text>{plugin.state === 'missing' ? 'Plugin missing.'
       : plugin.api_version === null ? 'Plugin unavailable.' : 'This version can’t change articles.'}</Text>}
-    {plugin.problems.map((problem, i) => <Text key={i} color="secondary" wordBreak="break-word">{visibleText(problem)}</Text>)}
+    {problems.map((problem, i) => <Text key={i} color="secondary" wordBreak="break-word">{visibleText(problem)}</Text>)}
   </>
 }
 
 type ListProps = {
-  rows: Row[], globals: Transform[], plugins: PluginInfo[], allFeeds: boolean, installed?: string,
+  rows: Row[], globals: Transform[], plugins: PluginInfo[], feed: number | null, showTop: () => void, installed?: string,
   disabled: boolean, comparing: boolean, edit: (rows: Row[]) => void, rejected?: Row, message: string, install: () => void,
 }
 
-function PluginList({ rows, globals, plugins, allFeeds, installed, disabled, comparing, edit, rejected, message, install }: ListProps) {
+function PluginList({ rows, globals, plugins, feed, showTop, installed, disabled, comparing, edit, rejected, message, install }: ListProps) {
+  const allFeeds = feed === null
   const announce = useAnnounce()
   const added = useRef(0)
   const prefix = useId()
@@ -236,6 +246,13 @@ function PluginList({ rows, globals, plugins, allFeeds, installed, disabled, com
   const inUse = new Set(rows.map(row => row.step.name))
   const inherited = new Set(globals.map(step => step.name))
   const available = plugins.filter(p => p.hooks.includes('transform') && !inUse.has(p.name) && !inherited.has(p.name))
+  // Inventory describes a plugin as a whole, even when it runs several times.
+  const described = new Set<string>()
+  function details(plugin?: PluginInfo) {
+    const problems = plugin && !described.has(plugin.name) ? pluginProblems(plugin.problems, feed) : []
+    if (plugin) described.add(plugin.name)
+    return <Details plugin={plugin} problems={problems} />
+  }
   const recent = installed && byName.get(installed)
   const empty = !plugins.some(p => p.hooks.includes('transform'))
   const focus = useCallback((id: number) => {
@@ -265,7 +282,7 @@ function PluginList({ rows, globals, plugins, allFeeds, installed, disabled, com
         const plugin = byName.get(name)
         return <VStack key={index} gap={1} hAlign="stretch">
           <Text weight="semibold" wordBreak="break-word">{index + 1}. {visibleText(name)}</Text>
-          <Details plugin={plugin} />
+          {details(plugin)}
           {plugin?.hooks.includes('transform') && !inUse.has(name) &&
             <Button size="sm" label="Add again on this feed" isDisabled={disabled} onClick={() => add(plugin)} />}
         </VStack>
@@ -285,7 +302,7 @@ function PluginList({ rows, globals, plugins, allFeeds, installed, disabled, com
         {index > 0 && <Divider />}
         <VStack gap={1}>
           <Heading level={4} wordBreak="break-word">{index + 1}. {label}</Heading>
-          <Details plugin={plugin} />
+          {details(plugin)}
         </VStack>
         {row === rejected && <Banner role="alert" status="error" title="Couldn’t save this plugin" description={message} />}
         {canRun && <Options row={row} plugin={plugin} disabled={disabled}
@@ -294,11 +311,12 @@ function PluginList({ rows, globals, plugins, allFeeds, installed, disabled, com
           {rows.length > 1 && ([-1, 1] as const).map(offset => {
             const direction = offset < 0 ? 'up' : 'down'
             const action = `Move ${label} ${direction}`
-            return <Button key={offset} size="sm" label={action} tooltip={action} isIconOnly
+            return <Button key={offset} id={prefix + row.id + direction} size="sm" label={action} tooltip={action} isIconOnly
               icon={<Icon icon={offset < 0 ? 'arrowUp' : 'arrowDown'} />}
               isDisabled={disabled || !rows[index + offset]} onClick={() => {
                 edit(move(rows, index, offset))
-                requestAnimationFrame(() => focus(row.id))
+                const next = rows[index + 2 * offset] ? direction : offset < 0 ? 'down' : 'up'
+                requestAnimationFrame(() => document.getElementById(prefix + row.id + next)?.focus())
                 announce(`Moved ${label} to position ${index + offset + 1}`)
               }} />
           })}
@@ -306,7 +324,7 @@ function PluginList({ rows, globals, plugins, allFeeds, installed, disabled, com
           <Button size="sm" label="Remove" isDisabled={disabled} onClick={() => {
             edit(rows.filter(item => item !== row))
             const next = rows[index + 1] ?? rows[index - 1]
-            if (next) requestAnimationFrame(() => focus(next.id))
+            requestAnimationFrame(() => next ? focus(next.id) : showTop())
             announce(`Removed ${label} from the list`)
           }} />
         </HStack>
@@ -317,7 +335,7 @@ function PluginList({ rows, globals, plugins, allFeeds, installed, disabled, com
       <Heading level={3}>Available plugins</Heading>
       {available.map(plugin => <VStack as="section" key={plugin.name} aria-label={visibleText(plugin.name)} gap={2} hAlign="stretch">
         <Heading level={4} wordBreak="break-word">{visibleText(plugin.name)}</Heading>
-        <Details plugin={plugin} />
+        {details(plugin)}
         <HStack><Button label="Turn on" variant={plugin.name === installed ? 'primary' : 'secondary'}
           isDisabled={disabled} onClick={() => add(plugin)} /></HStack>
       </VStack>)}
@@ -343,15 +361,27 @@ function Options({ row, plugin, disabled, change }: {
     function set(value?: string | boolean) {
       change(changeOption(row, key, kind ?? '', value))
     }
+    if (type && !kind) {
+      return <Text key={key} wordBreak="break-word">{label} · This reader can’t edit this option.</Text>
+    }
     if (!kind || (value !== undefined && (numeric ? kind !== 'number' : typeof value !== kind))) {
       return <VStack key={key} gap={1} hAlign="stretch">
-        <Text wordBreak="break-word">{label} · This option is incompatible. Its value will be kept unless you remove it.</Text>
-        {value !== undefined && <Button size="sm" label="Remove option" isDisabled={disabled} onClick={() => set()} />}
+        <Text wordBreak="break-word">{label} · The plugin no longer accepts this option or its value. Remove it before saving.</Text>
+        {value !== undefined && <Button size="sm" label="Remove option" isDisabled={disabled} onClick={event => {
+          const section = event.currentTarget.closest('section')
+          set()
+          section?.focus()
+        }} />}
       </VStack>
     }
-    return <VStack key={key} gap={2} hAlign="stretch">
+    return <VStack key={key} gap={2} hAlign="stretch" data-option>
       {(optional || value === undefined) && <CheckboxInput label={`Set ${label} (${optional ? 'optional' : 'required'})`}
-        value={value !== undefined} isDisabled={disabled} onChange={checked => set(checked ? initialValue(kind) : undefined)} />}
+        value={value !== undefined} isDisabled={disabled} onChange={(checked, event) => {
+          const option = event.currentTarget.closest('[data-option]')
+          set(checked ? initialValue(kind) : undefined)
+          // The required option's Set checkbox disappears once it has a value.
+          if (!optional) requestAnimationFrame(() => option?.querySelector<HTMLElement>('input, textarea')?.focus())
+        }} />}
       {value !== undefined && (kind === 'boolean'
         ? <CheckboxInput label={label} value={value === true} isDisabled={disabled} onChange={set} />
         : kind === 'number'

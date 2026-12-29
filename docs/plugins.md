@@ -53,6 +53,7 @@ For everything a plugin can use, see the [API reference](plugin-api.md).
    The numbered list below them belongs to this feed. Each plugin receives the previous one's edits.
 2. Choose **Turn on** under an available plugin. You can [install one](#install-or-update-a-plugin) here too.
    After an update or restoration, check the existing options. There's no need to add it again.
+   If the new version rejects an old option, choose **Remove option** and fill in any new required values.
 3. Fill in the options. For an optional value, check **Set** to supply it. An empty string, zero and an
    unchecked boolean each pass a value. Clear **Set** to leave the option out. Options may contain secrets.
    Anyone with access to the reader can see them.

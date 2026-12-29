@@ -303,15 +303,14 @@ export function ManageDialogs({ managing, manage, feeds, refresh, folders, onClo
     removeFolder.reset()
     onClose()
   }
-  if (managing?.action === 'plugins') {
-    return <PluginListDialog feed={managing.feed} feeds={feeds} onClose={close} />
-  }
+  const plugins = managing?.action === 'plugins' ? managing.feed : null
   const removing = managing?.action === 'remove' ? managing.feed : null
   const deleting = managing?.action === 'delete' ? managing.folder : null
-  const form = managing && managing.action !== 'remove' && managing.action !== 'delete' ? managing : null
+  const form = managing && !plugins && managing.action !== 'remove' && managing.action !== 'delete' ? managing : null
   // Unlike a form, an explanation follows the feed's current state.
   const explained = form?.action === 'problem' ? feeds.find(feed => feed.id === form.feed.id) : undefined
   return <>
+    <PluginListDialog isOpen={!!plugins} feed={plugins} feeds={feeds} onClose={close} />
     <Dialog isOpen={!!form} onOpenChange={open => { if (!open) close() }}
       purpose={form?.action === 'problem' || form?.action === 'phone' ? 'info' : 'form'} width={480}>
       {form && <Layout header={<DialogHeader onOpenChange={close}

@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { score } from '../browser/pluginLists'
-import { assignment, changedFields, changeOption, move, newRow, rejectedRow, removedPlugins, rowsFor, validNumber } from './pluginList'
+import { assignment, changedFields, changeOption, move, newRow, pluginProblems, rejectedRow, removedPlugins, rowsFor, validNumber } from './pluginList'
 import type { TransformList } from './reading'
 
 const original: TransformList = {
@@ -42,11 +42,14 @@ test('a rejected assignment uses the submitted order and preserves opaque data',
 
 test('even an unavailable plugin can own stored values until its last use is removed', () => {
   const rows = rowsFor(original)
-  expect(removedPlugins(original, rows.slice(1), [])).toEqual([])
-  expect(removedPlugins(original, [], [{ name: 'score' }])).toEqual(['missing'])
-  expect(removedPlugins(original, [], [], 'plugin:missing')).toEqual(['score'])
-  expect(removedPlugins(original, [], [])).toEqual(['score', 'missing'])
-  expect(removedPlugins({ ...original, feed: null }, [], [{ name: 'score' }])).toEqual(['score', 'missing'])
+  const field = { label: 'Old', type: 'number' } as const
+  const catalog = { 'score.points': field, 'missing.old': field }
+  expect(removedPlugins(original, rows.slice(1), [], catalog)).toEqual([])
+  expect(removedPlugins(original, [], [{ name: 'score' }], catalog)).toEqual(['missing'])
+  expect(removedPlugins(original, [], [], catalog, 'plugin:missing')).toEqual(['score'])
+  expect(removedPlugins(original, [], [], catalog)).toEqual(['score', 'missing'])
+  expect(removedPlugins(original, [], [], { 'scoreboard.points': field })).toEqual([])
+  expect(removedPlugins({ ...original, feed: null }, [], [], {})).toEqual(['score', 'missing'])
 })
 
 test('only removed or retyped fields of plugins being saved lose stored values', () => {
@@ -57,4 +60,17 @@ test('only removed or retyped fields of plugins being saved lose stored values',
   } as const
   expect(changedFields(catalog, [score], rowsFor(original))).toEqual(['score.gone'])
   expect(changedFields(catalog, [{ ...score, fields: {} }], rowsFor(original))).toEqual(['score.points', 'score.gone'])
+})
+
+test('inventory problems are scoped to the open feed and include file and global problems once', () => {
+  const problems = [
+    'unapproved host', 'feed 17, last refresh: other', '/plugins/news.lua:1: feed 17 transform: wrong',
+    '/plugins/news.lua:1: feed 1 transform: invalid', '/plugins/news.lua:1: feed 1 transform: invalid',
+    'feed 1, last refresh: missing', '/plugins/news.lua:1: feed 1 source: bad source',
+    '/plugins/news.lua:1: global transform: missing option',
+  ]
+  expect(pluginProblems(problems, 1)).toEqual([
+    'unapproved host', 'This feed · invalid', 'Last refresh · missing', 'Feed source · bad source', 'Every feed · missing option',
+  ])
+  expect(pluginProblems(problems, null)).toEqual(['unapproved host', 'Every feed · missing option'])
 })

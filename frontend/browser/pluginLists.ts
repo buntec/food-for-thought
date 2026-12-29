@@ -19,7 +19,15 @@ export async function pluginLists(page: Page, plugins: PluginInfo[], steps: Tran
     state.writes.push(request.headers()[header])
     if (request.headers()[header] !== revision) return route.fulfill({ status: 409, json: { code: 'conflict' } })
     if (state.error) return route.fulfill({ status: 400, json: { code: 'invalid_request', message: state.error } })
-    state.steps = request.postDataJSON()
+    const steps: Transform[] = request.postDataJSON()
+    for (const [index, step] of steps.entries()) {
+      const plugin = state.plugins.find(p => p.name === step.name)
+      const extra = Object.keys(step.config ?? {}).find(key => plugin && !Object.hasOwn(plugin.config, key))
+      if (extra) return route.fulfill({ status: 400, json: {
+        code: 'invalid_request', message: `transform ${index + 1}: ${step.name}: undeclared config field "${extra}"`,
+      } })
+    }
+    state.steps = steps
     state.revision++
     return route.fulfill({ status: 204 })
   })
