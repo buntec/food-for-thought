@@ -37,7 +37,7 @@ Every food-for-thought epic holds a copy of this file. Epic E26 commits it to th
 - OPML export keeps everything that import can restore. Feeds that only fft can read are in the document's head, out of sight of other readers. [Feed ingestion](ingestion.md#opml-export-task-214) has the format.
 
 - fft [refuses to connect to the local network](ingestion.md#the-local-network-task-222) by default. Only the host of a feed the user follows or a plugin declares may be local, and only if its name shows that. Users list others in `[network] local_hosts`. This keeps feeds at home working without setup, while no site can lead fft to another local service.
-- Both `just audit` and a weekly workflow check dependencies for known problems. [SECURITY.md](../SECURITY.md) has the threat model and accepted risks.
+- Both `just audit` and a weekly workflow check dependencies for known problems. Dependabot opens weekly update pull requests and security fixes. [SECURITY.md](../SECURITY.md) has the threat model and accepted risks.
 
 ## Persistence
 - SQLite through `rusqlite` with bundled SQLite (includes FTS5). No database abstraction layer.

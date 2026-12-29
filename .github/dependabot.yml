@@ -1,0 +1,37 @@
+# Weekly updates, with minor and patch versions in one pull request per ecosystem.
+# Major versions come separately, as they are more likely to need changes.
+# docker/ is left out: its base image has no version or digest to update.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      cargo:
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: weekly
+    groups:
+      # These have to move together, also for major versions.
+      astryx:
+        patterns: ["@astryxdesign/*"]
+      react:
+        patterns: [react, react-dom, "@types/react", "@types/react-dom"]
+      npm:
+        update-types: [minor, patch]
+    ignore:
+      # Follows the Node version that the workflows use.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
