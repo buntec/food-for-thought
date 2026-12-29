@@ -4,7 +4,9 @@ use crate::{
     plugins::Plugins,
     server::events::{Counters, Events, LibraryEvent},
 };
-use std::fs;
+use futures_util::FutureExt;
+use std::{fs, time::Duration};
+use tokio::sync::watch;
 
 const PATH: &str = "feeds/1/extract-fields";
 const SOURCE: &str = r#"
@@ -15,6 +17,8 @@ return {api_version=1, name='score', hosts={},
         if e.title == 'Drop' then return nil end
         if e.title == 'Empty' then return e end
         if e.title == 'Error' then error(ctx.config.secret) end
+        if e.title == 'Invalid' then return {fields={x=ctx.config.secret}} end
+        if e.title == 'Unknown' then return {fields={[ctx.config.secret]=1}} end
         e.title = 'Edited'
         e.fields = {x=42}
         return e
@@ -23,10 +27,22 @@ return {api_version=1, name='score', hosts={},
 const LIST: &str = r#"[{"name":"score","config":{"secret":"private-value"}}]"#;
 
 struct Library {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
+    stop: watch::Sender<()>,
     db: Storage,
     plugins: Plugins,
     app: Router,
+}
+
+fn extraction_app(db: &Storage, plugins: Plugins, stopped: watch::Receiver<()>) -> Router {
+    let http = HttpClient::new().unwrap();
+    let source = PluginSource::new(plugins, http.clone(), db.clone());
+    let scheduler = Scheduler::new(db.clone(), FeedSource::new(http))
+        .with_plugins(source)
+        .with_shutdown(stopped);
+    crate::server::router()
+        .layer(Extension(scheduler))
+        .layer(Extension(db.clone()))
 }
 
 impl Library {
@@ -54,14 +70,11 @@ impl Library {
         db.assign_transforms(Some(&plugins), None, LIST)
             .await
             .unwrap();
-        let http = HttpClient::new().unwrap();
-        let source = PluginSource::new(plugins.clone(), http.clone(), db.clone());
-        let scheduler = Scheduler::new(db.clone(), FeedSource::new(http)).with_plugins(source);
-        let app = super::super::super::router()
-            .layer(Extension(scheduler))
-            .layer(Extension(db.clone()));
+        let (stop, stopped) = watch::channel(());
+        let app = extraction_app(&db, plugins.clone(), stopped);
         Self {
-            _dir: dir,
+            dir,
+            stop,
             db,
             plugins,
             app,
@@ -368,7 +381,6 @@ async fn queued_requests_can_be_cancelled_or_time_out_without_writing() {
     let preview = lib.preview().await;
     let body = json!({"plugin":"score","token":preview["token"],"apply":true});
     let permit = plugins::EXTRACTION.acquire().await.unwrap();
-    use futures_util::FutureExt;
     assert!(lib.post(body.clone(), 200).now_or_never().is_none());
     tokio::time::pause();
     assert_eq!(lib.post(body, 409).await["code"], "busy");
@@ -376,4 +388,72 @@ async fn queued_requests_can_be_cancelled_or_time_out_without_writing() {
     drop(permit);
     assert_eq!(lib.preview().await["updated"], 2);
     assert!(lib.saved().await.is_empty());
+}
+
+#[tokio::test]
+async fn shutdown_cancels_waiters_and_refuses_new_pages() {
+    let lib = Library::new().await;
+    let preview = lib.preview().await;
+    let apply = json!({"plugin":"score","token":preview["token"],"apply":true});
+    let permit = plugins::EXTRACTION.acquire().await.unwrap();
+    let mut queued = std::pin::pin!(lib.post(apply.clone(), 409));
+    assert!(queued.as_mut().now_or_never().is_none());
+    lib.stop.send(()).unwrap();
+    let response = tokio::time::timeout(Duration::from_secs(2), queued)
+        .await
+        .unwrap();
+    assert_eq!(response["code"], "busy");
+    drop(permit);
+    assert_eq!(lib.post(apply, 409).await["code"], "busy");
+    assert!(lib.saved().await.is_empty());
+}
+
+#[tokio::test]
+async fn unavailable_worker_allows_retry_with_the_reviewed_token() {
+    let lib = Library::new().await;
+    let preview = lib.preview().await;
+    let apply = json!({"plugin":"score","token":preview["token"],"apply":true});
+    let missing = Plugins::new(lib.dir.path(), lib.dir.path().join("missing-worker"));
+    let app = extraction_app(&lib.db, missing, lib.stop.subscribe());
+    let failure = request(&app, "POST", PATH, apply.clone(), 409).await;
+    assert_eq!(failure["code"], "busy");
+    assert!(
+        failure["message"]
+            .as_str()
+            .unwrap()
+            .contains("Retry this page")
+    );
+    assert!(lib.saved().await.is_empty());
+    assert_eq!(lib.post(apply, 200).await["updated"], 2);
+}
+
+#[tokio::test]
+async fn host_reasons_survive_but_plugin_text_and_unknown_field_names_stay_private() {
+    let lib = Library::new().await;
+    lib.db
+        .write(|db| {
+            db.execute_batch(
+                "
+        UPDATE entries SET title='Invalid' WHERE id=6;
+        UPDATE entries SET title='Unknown' WHERE id=5;
+        UPDATE entries SET content=hex(zeroblob(1048576)) WHERE id=4;
+    ",
+            )
+        })
+        .await
+        .unwrap();
+    let result = lib.preview().await;
+    let entries = &result["entries"];
+    for (i, reason) in [
+        (0, "fields.x must be a finite number"),
+        (1, "undeclared field"),
+        (2, "plugin input size limit exceeded"),
+        (4, "Plugin failed"),
+    ] {
+        assert_eq!(entries[i]["code"], "plugin_error");
+        assert!(
+            entries[i]["error"].as_str().unwrap().contains(reason),
+            "{result}"
+        );
+    }
 }

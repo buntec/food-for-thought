@@ -2,7 +2,7 @@
 use super::{Definitions, Values, definitions, owner, read_values};
 use crate::{
     feeds::{self, Entry, FeedConfig, FieldValue, TransformError, plugin, preview, transform},
-    plugins::{Plugins, Snapshot, valid_name},
+    plugins::{Diagnostic, Plugins, Snapshot, valid_name},
     storage::{Storage, StorageError},
 };
 use rusqlite::{Connection, OptionalExtension, Result, params};
@@ -85,6 +85,8 @@ pub(crate) enum ExtractionError {
     Invalid(String),
     #[error("The plugin or assignment changed. Preview again before continuing.")]
     Changed,
+    #[error("Could not check the plugin declaration. Retry this page.")]
+    WorkerUnavailable,
     #[error(transparent)]
     Storage(#[from] StorageError),
 }
@@ -254,16 +256,19 @@ impl ExtractFields {
                     let Value::Object(mut returned) = value else {
                         return Err("expected an entry table or nil".into());
                     };
-                    plugin::article_fields(returned.remove("fields"), &manifest).map(Some)
+                    plugin::article_fields(returned.remove("fields"), &manifest, reader).map(Some)
                 })
                 .await;
             let (code, result) = match result {
                 Err(error) => {
                     // Hook diagnostics can echo arbitrary config values.
                     let mut error = if reader {
-                        match error.line() {
-                            Some(line) => format!("Plugin failed at line {line}"),
-                            None => "Plugin failed".into(),
+                        match &error.detail {
+                            Diagnostic::Worker(text) | Diagnostic::Validation(text) => text.clone(),
+                            Diagnostic::Other(_) => match error.line() {
+                                Some(line) => format!("Plugin failed at line {line}"),
+                                None => "Plugin failed".into(),
+                            },
                         }
                     } else {
                         error.to_string()
@@ -457,10 +462,15 @@ impl ExtractFields {
         if token.is_some_and(|token| token != binding) {
             return Err(ExtractionError::Changed);
         }
-        let manifest = snapshot
-            .manifest()
-            .await
-            .map_err(|e| stale_or_invalid(e.to_string()))?;
+        let manifest = snapshot.manifest().await.map_err(|e| {
+            // The reviewed bytes matched. A worker failure alone does not
+            // invalidate the preview or require restarting the run.
+            if token.is_some() {
+                ExtractionError::WorkerUnavailable
+            } else {
+                ExtractionError::Invalid(e.to_string())
+            }
+        })?;
         if !manifest.transform || manifest.fields.is_empty() || manifest.fields != target.catalog {
             return Err(stale_or_invalid(
                 "expected a transform with fields matching the feed catalog. Check the assignment and declarations".into(),

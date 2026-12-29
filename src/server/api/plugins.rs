@@ -91,6 +91,7 @@ impl From<ExtractionError> for ApiError {
             ExtractionError::Storage(e) => return e.into(),
             ExtractionError::Invalid(_) => Code::InvalidRequest,
             ExtractionError::Changed => Code::Conflict,
+            ExtractionError::WorkerUnavailable => Code::Busy,
         };
         Self {
             message: error.to_string(),
@@ -125,14 +126,20 @@ pub(super) async fn extract(
         .ok_or(StorageError::MissingRuntime)?;
     // At most one extraction worker across listeners. Keep the worker future
     // in the handler so cancellation drops the child and any queued permit.
-    let pending = tokio::time::timeout(std::time::Duration::from_secs(25), async {
+    let evaluation = tokio::time::timeout(std::time::Duration::from_secs(25), async {
         let _permit = EXTRACTION.acquire().await.unwrap();
         request.review(&db, plugins, input.token.as_deref()).await
-    })
-    .await
-    .map_err(|_| ApiError {
-        message: "Field extraction timed out. Retry this page.".into(),
-        ..Code::Busy.into()
-    })??;
+    });
+    let pending = tokio::select! {
+        biased;
+        _ = scheduler.cancelled() => return Err(ApiError {
+            message: "Server shutting down. Retry this page.".into(),
+            ..Code::Busy.into()
+        }),
+        result = evaluation => result.map_err(|_| ApiError {
+            message: "Field extraction timed out. Retry this page.".into(),
+            ..Code::Busy.into()
+        })??,
+    };
     Ok(Json(pending.finish(&db).await?))
 }

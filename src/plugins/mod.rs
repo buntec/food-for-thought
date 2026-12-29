@@ -81,19 +81,36 @@ impl Hook {
     }
 }
 
+// Preserve the origin across the worker pipe. A plugin can make its own
+// message look like a host error, including the line and any prefix.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) enum Diagnostic {
+    Worker(String),
+    Validation(String),
+    Other(String),
+}
+
+impl Diagnostic {
+    fn text(&self) -> &str {
+        match self {
+            Self::Worker(text) | Self::Validation(text) | Self::Other(text) => text,
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
-#[error("{}:{detail}",path.display())]
+#[error("{}:{}",path.display(), detail.text())]
 pub struct PluginError {
     pub path: PathBuf,
     /// Longest publisher delay observed during a failed hook, including caught errors.
     pub rate_limit: Option<crate::http::RateLimit>,
-    pub(crate) detail: String,
+    pub(crate) detail: Diagnostic,
 }
 
 impl PluginError {
     /// Where it happened. Unlike the rest of the message, this is never the plugin's own text.
     pub(crate) fn line(&self) -> Option<u64> {
-        self.detail.split_once(':')?.0.parse().ok()
+        self.detail.text().split_once(':')?.0.parse().ok()
     }
 }
 
@@ -124,7 +141,7 @@ impl Plugins {
             return Err(PluginError {
                 path: file.into(),
                 rate_limit: None,
-                detail: "1: use a .lua file".into(),
+                detail: Diagnostic::Other("1: use a .lua file".into()),
             });
         }
         self.directory = file.parent().unwrap().into();
@@ -191,7 +208,7 @@ impl Plugins {
         let invalid = |detail: &str| PluginError {
             path: path.clone(),
             rate_limit: None,
-            detail: format!("1: {detail}"),
+            detail: Diagnostic::Other(format!("1: {detail}")),
         };
         let fields = options
             .as_object_mut()
@@ -215,7 +232,7 @@ impl Plugins {
         validate(output.value, output.manifest).map_err(|message| PluginError {
             path,
             rate_limit: output.rate_limit,
-            detail: format!("{line}: {message}"),
+            detail: Diagnostic::Other(format!("{line}: {message}")),
         })
     }
 
@@ -242,7 +259,7 @@ impl Plugins {
             return Err(PluginError {
                 path: self.directory.clone(),
                 rate_limit: None,
-                detail: "1: invalid plugin name".into(),
+                detail: Diagnostic::Other("1: invalid plugin name".into()),
             });
         }
         Ok(self.directory.join(format!("{name}.lua")))
@@ -261,7 +278,7 @@ impl Plugins {
         let error = |detail| PluginError {
             path: path.clone(),
             rate_limit: None,
-            detail,
+            detail: Diagnostic::Other(detail),
         };
         let name = path
             .file_stem()
@@ -327,7 +344,7 @@ impl Snapshot {
         validate(output.value, output.manifest).map_err(|message| PluginError {
             path: self.path.clone(),
             rate_limit: output.rate_limit,
-            detail: format!("{line}: transform: {message}"),
+            detail: Diagnostic::Validation(format!("{line}: transform: {message}")),
         })
     }
 

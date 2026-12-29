@@ -382,9 +382,13 @@ plugin storage, edits to article text or tags, or article removal. Omitted value
 The limit defaults to 5 and must be 1 to 10. The CLI's 8 MiB input budget can end a page sooner.
 The manifest and each article run sequentially with up to two seconds each. Allow 30 seconds
 per request (pass `limited()` to the reader's `send`). A 25-second deadline covers the queue and
-evaluation. A timeout returns `busy` (409) before saving. Disconnecting cancels outstanding
-evaluations. A write already dispatched can still commit the whole page. After a lost response
-repeat the same request to check the current values.
+evaluation. If the deadline expires, the server starts shutting down during this work, or a
+worker fails to load the declaration after the token matches, fft returns `busy` (409) without
+saving. Retry the same page when the server is available. A restart invalidates the token.
+
+Disconnecting or shutting down cancels queued and running evaluations. A write already
+dispatched can still commit the whole page. After a lost response repeat the same request
+to check the current values.
 
 The report keeps `feed_id`, `plugin`, `preview`, `updated`, `skipped`, `failed`, `entries` and
 `next_before` from the CLI. Each article counts once. In preview, updated means it would change.
@@ -394,7 +398,7 @@ Each entry has `id`, the stored `title` (or “Untitled”), `status` and a stab
 | --- | --- | --- |
 | updated | `updated` | `fields` maps changed qualified keys to values |
 | skipped | `unchanged`, `no_values`, `drop_ignored` | `reason` explains why |
-| failed | `plugin_error` | `error` omits plugin-supplied text that could reveal options. Other articles can succeed |
+| failed | `plugin_error` | `error` explains field validation failures and worker limits. Plugin-raised errors show only a generic message and the line when available. Undeclared keys are hidden to protect option values. Other articles can succeed |
 | failed | `page_conflict` | An article changed during apply. Nothing on this page was saved. Proposed updates become failures with an `error` and the page has `retryable: true` |
 
 A missing feed returns `not_found`. A missing required token or invalid limit or cursor returns

@@ -753,7 +753,7 @@ fn publisher_retry_delays_are_bounded_for_clients() {
     }
     let plugin = ApiError::from(FetchError::Plugin(crate::plugins::PluginError {
         path: "news.lua".into(),
-        detail: "3: too many requests".into(),
+        detail: crate::plugins::Diagnostic::Other("3: too many requests".into()),
         rate_limit: Some(crate::http::RateLimit {
             status: Status::TOO_MANY_REQUESTS,
             retry_after: None,

@@ -1,7 +1,7 @@
 //! One child per evaluation. Frame every pipe message with a big-endian length.
 //! Send page bodies separately so JSON escaping cannot multiply their size.
 use super::{
-    Hook, Host, Manifest, SOURCE_LIMIT,
+    Diagnostic, Hook, Host, Manifest, SOURCE_LIMIT,
     host::{Reply, Request},
     vm,
 };
@@ -28,7 +28,7 @@ static SLOTS: Semaphore = Semaphore::const_new(MAX_WORKERS);
 pub(super) const FRAME: usize = 2 * 1024 * 1024;
 pub(super) const CALLS: usize = 128;
 pub(super) const IO_TIME: Duration = Duration::from_secs(35);
-type Output = Result<(Manifest, super::json::Data), String>;
+type Output = Result<(Manifest, super::json::Data), Diagnostic>;
 
 #[derive(Serialize, Deserialize)]
 enum Message {
@@ -92,7 +92,7 @@ pub(super) async fn evaluate(
         Some(i) => {
             let mut args = Arguments::default();
             serde_json::to_writer(&mut args, &(i.config, i.entry))
-                .map_err(|e| format!("1: {e}"))?;
+                .map_err(|e| Diagnostic::Worker(format!("1: {e}")))?;
             args.0
         }
         None => b"[{},{}]".to_vec(),
@@ -152,7 +152,9 @@ pub(super) async fn evaluate(
                         } else {
                             "plugin worker stopped"
                         };
-                        Ok(Message::Done(Err(format!("{line}: {reason} ({status})"))))
+                        Ok(Message::Done(Err(Diagnostic::Worker(format!(
+                            "{line}: {reason} ({status})"
+                        )))))
                     }
                     result => result,
                 }
@@ -174,7 +176,9 @@ pub(super) async fn evaluate(
                     };
                     let elapsed = start.elapsed();
                     if result.is_err() || elapsed >= waits {
-                        return Ok(Err(format!("{line}: plugin I/O time limit exceeded")));
+                        return Ok(Err(Diagnostic::Worker(format!(
+                            "{line}: plugin I/O time limit exceeded"
+                        ))));
                     }
                     waits -= elapsed;
                     slot = SLOTS.acquire().await.unwrap();
@@ -186,9 +190,9 @@ pub(super) async fn evaluate(
     };
     run.await.map_err(|e: io::Error| {
         if e.kind() == io::ErrorKind::TimedOut {
-            "?: plugin worker unresponsive (time limit exceeded)".into()
+            Diagnostic::Worker("?: plugin worker unresponsive (time limit exceeded)".into())
         } else {
-            format!("1: plugin worker: {e}")
+            Diagnostic::Worker(format!("1: plugin worker: {e}"))
         }
     })?
 }
@@ -296,10 +300,10 @@ pub fn run_worker(name: &str, hook: Option<Hook>) -> io::Result<()> {
             Ok(Event::Call(request, tx)) if !remaining.is_zero() => {
                 calls += 1;
                 if calls > CALLS {
-                    break Err(format!(
+                    break Err(Diagnostic::Worker(format!(
                         "{}: host call limit exceeded",
                         line.load(Ordering::Relaxed)
-                    ));
+                    )));
                 }
                 emit(Message::Call(request, line.load(Ordering::Relaxed)))?;
                 let start = Instant::now();
@@ -319,7 +323,10 @@ pub fn run_worker(name: &str, hook: Option<Hook>) -> io::Result<()> {
                 } else {
                     "plugin worker time limit exceeded"
                 };
-                break Err(format!("{}: {detail}", line.load(Ordering::Relaxed)));
+                break Err(Diagnostic::Worker(format!(
+                    "{}: {detail}",
+                    line.load(Ordering::Relaxed)
+                )));
             }
         }
     };

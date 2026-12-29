@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use mlua::{ChunkMode, Lua, LuaOptions, StdLib, Value, VmState};
 
-use super::{Hook, Manifest, json::Data};
+use super::{Diagnostic, Hook, Manifest, json::Data};
 
 pub(super) const HEAP: usize = 16 * 1024 * 1024;
 pub(super) const TIME: Duration = Duration::from_millis(500);
@@ -59,11 +59,13 @@ pub(super) fn execute(
     line: Arc<AtomicUsize>,
     bridge: super::worker::Bridge,
     args: &str,
-) -> Result<(Manifest, Data), String> {
+) -> Result<(Manifest, Data), Diagnostic> {
     // Luau treats a literal NUL as end of input and ignores the remaining code.
     if let Some((before, _)) = source.split_once('\0') {
         let number = 1 + before.bytes().filter(|&b| b == b'\n').count();
-        return Err(format!("{number}: unexpected NUL byte in plugin source"));
+        return Err(Diagnostic::Other(format!(
+            "{number}: unexpected NUL byte in plugin source"
+        )));
     }
     let deadline = || bridge.expired();
     let run = || -> mlua::Result<_> {
@@ -112,16 +114,19 @@ pub(super) fn execute(
     let result = run();
     // Protected calls can catch an interrupt or replace its error object.
     if deadline() {
-        return Err(format!(
+        return Err(Diagnostic::Worker(format!(
             "{}: plugin time limit exceeded",
             line.load(Ordering::Relaxed)
-        ));
+        )));
     }
     result.map_err(|error| {
-        let mut message = match error {
-            mlua::Error::MemoryError(_) => "plugin memory limit exceeded".to_owned(),
-            _ => error.to_string(),
-        };
+        if matches!(error, mlua::Error::MemoryError(_)) {
+            return Diagnostic::Worker(format!(
+                "{}: plugin memory limit exceeded",
+                line.load(Ordering::Relaxed)
+            ));
+        }
+        let mut message = error.to_string();
         // Plugin error text and field names may themselves contain file:line
         // strings. Only trust the compiler prefix or Luau's appended stack.
         let prefix = format!("{name}.lua:");
@@ -145,7 +150,7 @@ pub(super) fn execute(
         }
         .unwrap_or_else(|| line.load(Ordering::Relaxed));
         message.truncate(message.floor_char_boundary(4096));
-        format!("{location}: {message}")
+        Diagnostic::Other(format!("{location}: {message}"))
     })
 }
 
