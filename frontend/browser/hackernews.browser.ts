@@ -10,7 +10,7 @@ import { promisify } from 'node:util'
 import { expect, test as base } from '@playwright/test'
 import type { EntryPage } from '../src/api.generated'
 import { add, button, choose, controls, list, row } from './fields'
-import { settle } from './layout'
+import { openFeedPlugins, settle } from './layout'
 
 const run = promisify(execFile)
 
@@ -177,4 +177,70 @@ test('Hacker News from RSS through the reader to a filtered bulk read', async ({
   expect(plain.entries).toHaveLength(61)
   expect(plain.field_definitions).toEqual({})
   expect(plain.entries.filter(entry => entry.fields)).toEqual([])
+})
+
+test('feed plugins guard against a second editor and an intervening CLI save even without events', async ({ page, context, library }) => {
+  const url = library.origin + '/#feed-1/unread'
+  const other = await context.newPage()
+  await page.route('**/api/events', route => route.fulfill({
+    contentType: 'text/event-stream', body: 'retry: 600000\n\n',
+  }))
+  await Promise.all([page, other].map(async tab => {
+    await tab.goto(url)
+    await openFeedPlugins(tab, 'Hacker News (sample front page)')
+    await button(tab, 'Add again').click()
+  }))
+  const writes: string[] = []
+  page.on('request', request => {
+    if (request.method() === 'PUT') writes.push(request.headers()['x-transform-revision'])
+  })
+  await button(other, 'Save').click()
+  await expect(other.getByText('Plugins saved')).toBeVisible()
+  await button(page, 'Save').click()
+  await button(page, 'Reload and compare').click()
+  await expect(button(page, 'Replace saved list')).toBeEnabled()
+  expect(writes).toHaveLength(1)
+  await button(other, 'Add again').first().click()
+  await library.removeTransform()
+  // One tab hears the CLI edit, keeps its draft and refreshes the underlying catalog.
+  await expect(button(other, 'Reload and compare')).toBeVisible()
+  await expect(button(other, 'Remove')).toHaveCount(3)
+  await expect(button(other, 'Columns')).toHaveCount(0)
+  // The other tab misses that edit too. The compared revision must still be checked.
+  await button(page, 'Replace saved list').click()
+  await button(page, 'Reload and compare').click()
+  await expect(page.getByText('No plugins in the saved list.')).toBeVisible()
+  await expect(button(page, 'Remove')).toHaveCount(2)
+  expect(writes).toHaveLength(2)
+  await button(page, 'Replace saved list').click()
+  await expect(page.getByText('Plugins saved')).toBeVisible()
+  expect(new Set(writes).size).toBe(3)
+  await button(other, 'Reload and compare').click()
+  await button(other, 'Discard my edits').click()
+  await expect(button(other, 'Remove')).toHaveCount(2)
+  await button(other, 'Done').click()
+  await expect(button(other, 'Columns')).toBeVisible()
+})
+
+test('installing topics over an unsaved feed list requires comparison and keeps both uses', async ({ page, library, request }) => {
+  await page.goto(library.origin + '/#feed-1/unread')
+  await openFeedPlugins(page, 'Hacker News (sample front page)')
+  await button(page, 'Add again').click()
+  await button(page, 'Install a plugin…').click()
+  await page.locator('input[type=file]').setInputFiles('../examples/plugins/topics.lua')
+  await button(page, 'Review').click()
+  await button(page, 'Install').click()
+  await page.getByRole('dialog', { name: 'Plugin installed' }).getByRole('button', { name: 'Done' }).click()
+  await button(page, 'Reload and compare').click()
+  await expect(page.getByRole('heading', { name: 'Saved list' })).toBeVisible()
+  await expect(button(page, 'Remove')).toHaveCount(2)
+  await page.getByRole('region', { name: 'topics', exact: true }).getByRole('button', { name: 'Turn on' }).click()
+  await page.getByLabel('tag', { exact: true }).fill('travel')
+  await page.getByLabel('words', { exact: true }).fill('ferry, train')
+  await button(page, 'Replace saved list').click()
+  await expect(page.getByText('Plugins saved')).toBeVisible()
+  const stored = await request.get(library.origin + '/api/feeds/1/transforms')
+  expect(await stored.json()).toMatchObject([
+    { name: 'hackernews' }, { name: 'hackernews' }, { name: 'topics', config: { tag: 'travel', words: 'ferry, train' } },
+  ])
 })

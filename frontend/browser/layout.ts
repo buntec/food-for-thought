@@ -44,3 +44,10 @@ export async function openInstaller(page: Page) {
   await page.getByRole('button', { name: 'Settings', exact: true }).click()
   await page.getByRole('button', { name: 'Install plugin' }).click()
 }
+
+export async function openFeedPlugins(page: Page, feed = 'Feed 1') {
+  await openFeeds(page)
+  await page.getByRole('button', { name: 'Actions for ' + feed, exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Plugins…' }).click()
+  await expect(page.getByRole('dialog', { name: 'Plugins' })).toBeVisible()
+}

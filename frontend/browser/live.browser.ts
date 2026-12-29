@@ -149,6 +149,19 @@ async function hide(page: Page, hidden: boolean) {
   }, hidden ? 'hidden' : 'visible')
 }
 
+test('a transforms event alone refreshes a feed’s field catalog', async ({ page }) => {
+  await page.goto('/#feed-1/unread')
+  await expect(row(page, 100)).toBeVisible()
+  const columns = page.getByRole('button', { name: 'Columns' })
+  await expect(columns).toHaveCount(0)
+  library.definitions = { 'hn.points': { label: 'Points', type: 'number' } }
+  library.send({ type: 'transforms' })
+  await expect(columns).toBeVisible()
+  library.definitions = {}
+  library.send({ type: 'transforms' })
+  await expect(columns).toHaveCount(0)
+})
+
 test('field edits refresh the catalog and retained read rows without an arrival', async ({ page }) => {
   library.definitions = { 'hn.points': { label: 'Points', type: 'number' } }
   library.entries[0].fields = { 'hn.points': 99 }

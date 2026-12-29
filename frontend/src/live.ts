@@ -6,16 +6,15 @@ import { isFieldQuery } from './fields'
 import { entryPage, limited, listPage, nextPage, RequestError, send, supersede, writes, type ReaderPage } from './reading'
 
 type List = InfiniteData<ReaderPage>
-type Part = 'feeds' | 'lists' | 'article' | 'tags'
+type Part = 'feeds' | 'lists' | 'article' | 'tags' | 'plugins' | 'transforms'
 
 const parts: Record<Exclude<LibraryEvent['type'], 'fetch'>, Part[]> = {
-  reload: ['feeds', 'lists', 'article', 'tags'],
+  reload: ['feeds', 'lists', 'article', 'tags', 'plugins', 'transforms'],
   entries: ['feeds', 'lists', 'article', 'tags'],
   state: ['feeds', 'lists'],
-  feeds: ['feeds'],
-  refresh: ['feeds'],
-  // The reader doesn't show transforms yet.
-  transforms: [],
+  feeds: ['feeds', 'plugins'],
+  refresh: ['feeds', 'plugins'],
+  transforms: ['plugins', 'transforms', 'lists'],
 }
 
 const pageSize = 50
@@ -277,7 +276,11 @@ function synchronizer(client: QueryClient, onExpired: () => void) {
         batch.has('article') && !article && refresh('entry', signal),
       ])
     }
-    await Promise.all([library(), article && refresh('entry', signal)])
+    await Promise.all([
+      library(), article && refresh('entry', signal),
+      batch.has('plugins') && refresh('plugins', signal),
+      batch.has('transforms') && refresh('transforms', signal),
+    ])
   }
 
   async function run(signal: AbortSignal) {
@@ -359,9 +362,11 @@ export function useLive(onExpired: () => void) {
           if (reconnect) sync.reset()
           reconnect = true
         }
-        if (event.type === 'reload' || event.type === 'entries' || event.type === 'state') supersede()
         // Ignore events added by a newer server.
-        if (event.type in parts) sync.add(parts[event.type])
+        if (!Object.hasOwn(parts, event.type)) return
+        const changed = parts[event.type]
+        if (changed.includes('lists')) supersede()
+        sync.add(changed)
       },
     })
     return () => {

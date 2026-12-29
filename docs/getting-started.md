@@ -55,15 +55,20 @@ If a site has no feed, [follow the page itself](plugins.md) with CSS selectors o
 
 ## Install a plugin
 
-Open **Settings** in the sidebar and choose **Install plugin**. Choose a `.lua` file on your phone or computer,
+In the sidebar, open **…** next to a feed and choose **Plugins…** → **Install a plugin…**.
+You can also start in **Settings** → **Install plugin**. Choose a `.lua` file on your phone or computer,
 or paste the address of a plugin, then choose **Review**. The [example plugins](../examples/plugins/) include
 one that adds points and comment counts to Hacker News articles.
 
 Only install plugins you trust. A plugin can read articles and send data to the hosts listed in the review.
-Check where it's already in use before choosing **Install** or **Update**. To use a new plugin,
-[turn it on for a feed](plugins.md#6-change-entries-with-a-transform) or, if it provides feeds,
-[subscribe from the command line](plugins.md#4-subscribe). Restoring a missing plugin can restart processing on the
-next refresh, even for a feed imported through OPML. See [installing and updating plugins](plugins.md#install-or-update-a-plugin).
+Check where it's already in use before choosing **Install** or **Update**, then choose **Done**.
+Restoring a missing plugin can restart processing on the next refresh, even for a feed imported through OPML.
+If the plugin provides feeds, [subscribe from the command line](plugins.md#4-subscribe).
+
+In the feed's **Plugins…** dialog, choose **Turn on** beside the plugin, fill in its options and choose **Save**.
+Plugins run in order on new articles and articles the publisher changes. A plugin can permanently drop articles.
+To turn one off, choose **Remove** and **Save**. This can delete its stored field values.
+See [plugins for a feed](plugins.md#turn-plugins-on-or-off-for-a-feed) for ordering, repeated uses and saving changes.
 
 ## Read
 

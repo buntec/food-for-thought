@@ -1,8 +1,9 @@
 import { AxeBuilder } from '@axe-core/playwright'
 import { expect, test, type Page } from '@playwright/test'
 import { longTitle, serve, tailscale } from './fixture'
+import { pluginLists, score } from './pluginLists'
 import { replacement } from './pluginReviews'
-import { closeFeeds, isPhone, openFeeds, openInstaller, settle, title } from './layout'
+import { closeFeeds, isPhone, openFeedPlugins, openFeeds, openInstaller, settle, title } from './layout'
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
 
@@ -67,6 +68,13 @@ const screens: Record<string, { hash?: string, library?: Parameters<typeof serve
     for (const box of await page.getByRole('checkbox').all()) await box.check()
     await page.keyboard.press('Escape')
     await expect(page.getByRole('link', { name: /Verified No/ })).toBeVisible()
+  } },
+  'feed plugins': { async open(page) {
+    await pluginLists(page, [score, { ...score, name: 'tags', description: 'Long'.repeat(80) }],
+      [{ name: 'score', config: { tag: 'news', scale: 0, enabled: false } }, { name: 'broken' }], [{ name: 'first' }])
+    await openFeedPlugins(page)
+    await page.getByLabel('tag', { exact: true }).fill('local')
+    await expect(button(page, 'Save')).toBeVisible()
   } },
   'choosing a plugin': { open: openInstaller },
   'reviewing a plugin update': { async open(page) {

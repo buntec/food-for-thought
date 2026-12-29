@@ -5,6 +5,7 @@ that you run yourself, so every step gives the results shown here. You need fft 
 repository, Python 3 to serve the site, and a text editor.
 
 - [Install or update a plugin](#install-or-update-a-plugin)
+- [Turn plugins on or off for a feed](#turn-plugins-on-or-off-for-a-feed)
 - [Set up](#set-up)
 - [When selectors are enough](#when-selectors-are-enough)
 - [Write a plugin](#write-a-plugin)
@@ -14,7 +15,8 @@ repository, Python 3 to serve the site, and a text editor.
 
 If you already have a plugin, you can install it in the reader without the tutorial setup.
 
-1. Open **Settings** and choose **Install plugin**. Pick a UTF-8 `.lua` file up to 256 KiB on the device
+1. Choose **Install plugin** in **Settings**, or open **…** next to a feed and choose **Plugins…** →
+   **Install a plugin…**. Pick a UTF-8 `.lua` file up to 256 KiB on the device
    you're using, or paste a file address. The [examples on GitHub](https://github.com/buntec/food-for-thought/tree/main/examples/plugins)
    open separately. You can paste the GitHub address of an individual file. For other sites use the raw file's
    HTTPS address. HTTP works on [trusted local hosts](configuration.md#feeds-on-your-own-network).
@@ -29,7 +31,7 @@ If you already have a plugin, you can install it in the reader without the tutor
 4. Choose **Install**, or **Update** for an existing file with the same plugin name. Choose **Done** to return.
 
 If the plugin only provides feeds, [subscribe from the command line](#4-subscribe) with
-`fft add URL --plugin NAME`. A plugin that changes articles can be [turned on for an existing feed](#6-change-entries-with-a-transform).
+`fft add URL --plugin NAME`. A plugin that changes articles can be [turned on for an existing feed](#turn-plugins-on-or-off-for-a-feed).
 
 fft saves exactly what you reviewed. It never checks the address for updates on its own.
 To update, repeat these steps with a new file or the address. An update must keep the plugin name.
@@ -44,6 +46,31 @@ details before confirming. For an address this downloads a fresh copy.
 On the command line, use `fft plugin install FILE` or `fft plugin install URL`. Follow the
 [CLI guide](cli.md#install-update-or-remove-a-plugin) to check for updates or remove a plugin.
 For everything a plugin can use, see the [API reference](plugin-api.md).
+
+## Turn plugins on or off for a feed
+
+1. In the sidebar, choose **…** beside the feed, then **Plugins…**. Plugins for every feed run first.
+   The numbered list below them belongs to this feed. Each plugin receives the previous one's edits.
+2. Choose **Turn on** under an available plugin. You can [install one](#install-or-update-a-plugin) here too.
+   After an update or restoration, check the existing options. There's no need to add it again.
+3. Fill in the options. For an optional value, check **Set** to supply it. An empty string, zero and an
+   unchecked boolean each pass a value. Clear **Set** to leave the option out. Options may contain secrets.
+   Anyone with access to the reader can see them.
+4. Use **Add again** for another set of options. For example, add [topics](../examples/plugins/topics.lua)
+   twice, once with `tag` set to `travel` and `words` to `ferry, train`, then with `software` and `release, beta`.
+   Move a plugin with the up and down arrows, or choose **Remove** to take it off this list.
+5. Choose **Save**. If the list or a plugin changed while you were editing, choose **Reload and compare**.
+   Check the saved order and options against your draft. Include any changes you want to keep before choosing
+   **Replace saved list**, or choose **Discard my edits** to keep the saved list.
+
+Plugins run only on new articles and ones the publisher changes. A plugin can drop an article permanently,
+as [mute](../examples/plugins/mute.lua) does. Removing the plugin won't bring the article back.
+fft protects existing starred articles from being dropped.
+
+Removing the last use of a plugin on a feed immediately deletes its stored field values, even on starred
+articles. A plugin that still runs for every feed or provides this feed remains in use. Changing a field's
+type or removing it from a plugin also deletes its values when fft updates the fields. A missing plugin
+can retain values. Reinstall it to resume processing, or remove its use and confirm the loss.
 
 ## Set up
 

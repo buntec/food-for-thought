@@ -19,16 +19,17 @@ import { Heading, Text } from '@astryxdesign/core/Text'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import type { AddFeed, Choice, Feed, FeedSettings, FeedUrl, Folder, FolderId, FolderName, Subscription } from './api.generated'
 import { FollowPage } from './FollowPage'
+import { PluginListDialog } from './PluginListDialog'
 import { InstallPlugin } from './InstallPlugin'
 import { FolderForm, Transfer } from './ManageLibrary'
-import { Address, Edit, FolderPlus, Refresh as RefreshIcon, Remove, Retention } from './icons'
+import { Address, Edit, FolderPlus, Plugins, Refresh as RefreshIcon, Remove, Retention } from './icons'
 import { advice, every, explain, name, reload, trouble, type useRefresh } from './management'
 import { RequestError, send } from './reading'
 import { RetentionForm } from './Retention'
 import { OpenOnPhone, TailscaleSettings } from './Tailscale'
 
 export type Managing = { action: 'add' } | { action: 'css', url: string, folder: FolderChoice } | { action: 'edit' | 'url' | 'problem', feed: Feed } | { action: 'remove', feed: Feed }
-  | { action: 'retention', feed: Feed } | { action: 'settings' } | { action: 'phone' }
+  | { action: 'retention' | 'plugins', feed: Feed } | { action: 'settings' } | { action: 'phone' }
   | { action: 'folder', folder?: Folder } | { action: 'delete', folder: Folder } | { action: 'transfer' }
 export type Manage = (managing: Managing) => void
 type Refresh = ReturnType<typeof useRefresh>
@@ -302,6 +303,9 @@ export function ManageDialogs({ managing, manage, feeds, refresh, folders, onClo
     removeFolder.reset()
     onClose()
   }
+  if (managing?.action === 'plugins') {
+    return <PluginListDialog feed={managing.feed} feeds={feeds} onClose={close} />
+  }
   const removing = managing?.action === 'remove' ? managing.feed : null
   const deleting = managing?.action === 'delete' ? managing.folder : null
   const form = managing && managing.action !== 'remove' && managing.action !== 'delete' ? managing : null
@@ -368,6 +372,7 @@ export const FeedMenu = memo(function FeedMenu({ feed, manage, refresh, isBusy, 
     items={[
       { label: 'Refresh', icon: RefreshIcon, isDisabled: isBusy, onClick: () => refresh(feed) },
       { label: 'Edit…', icon: Edit, onClick: () => manage({ action: 'edit', feed }) },
+      { label: 'Plugins…', icon: Plugins, onClick: () => manage({ action: 'plugins', feed }) },
       { label: 'Retention…', icon: Retention, onClick: () => manage({ action: 'retention', feed }) },
       // The address of a plugin or page belongs to its options.
       ...(feed.source === 'feed' ? [{ label: 'Change address…', icon: Address, onClick: () => manage({ action: 'url', feed }) }] : []),

@@ -58,12 +58,13 @@ export async function readTransforms(feed: number | null, signal?: AbortSignal):
 }
 
 /** Keep the snapshot from when editing began, even if a live update refreshes the cache. */
-export function saveTransforms(original: TransformList, steps: Transform[], signal?: AbortSignal) {
-  return api<void>(transformPath(original.feed), {
+export async function saveTransforms(original: TransformList, steps: Transform[], signal?: AbortSignal) {
+  const response = await request(transformPath(original.feed), {
     method: 'PUT', signal,
     headers: { 'Content-Type': 'application/json', [revisionHeader]: original.revision },
     body: JSON.stringify(steps),
   })
+  if (response.status !== 204) throw new Error('fft didn’t confirm the save. Reload to check the saved list.')
 }
 
 export function entryPage(query: EntryQuery, signal?: AbortSignal) {
