@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
-#[cfg_attr(test, derive(Default))]
+#[cfg_attr(test, derive(Default, ts_rs::TS))]
 pub struct Manifest {
     pub name: String,
     pub description: Option<String>,

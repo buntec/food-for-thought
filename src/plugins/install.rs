@@ -26,6 +26,11 @@ pub enum InstallError {
     Stale,
     #[error("{0}")]
     Blocked(String),
+    #[error("{name} is in use by {}", uses.iter().map(PluginUsage::scope).collect::<Vec<_>>().join(", "))]
+    InUse {
+        name: String,
+        uses: Vec<PluginUsage>,
+    },
     #[error("unmanaged or edited file, confirm replacement with --overwrite")]
     Overwrite,
     #[error("cannot read plugin source {path}: {source}")]
@@ -48,6 +53,7 @@ type Result<T> = std::result::Result<T, InstallError>;
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Confirmation {
     pub name: String,
     pub origin: Origin,
@@ -58,6 +64,7 @@ pub struct Confirmation {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Inspection {
     pub candidate: Confirmation,
     pub manifest: Manifest,
@@ -69,6 +76,7 @@ pub struct Inspection {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Impact {
     pub usage: PluginUsage,
     /// Null when processing can resume on refresh.
@@ -76,6 +84,7 @@ pub struct Impact {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Loss {
     pub feed: i64,
     pub key: String,
@@ -516,12 +525,10 @@ impl Plugins {
             let dest = plugins.destination(&name)?;
             let assignments = preview::plugin_uses(&tx, Some(&name))?;
             if !assignments.is_empty() {
-                let list = assignments
-                    .iter()
-                    .map(|a| PluginUsage::new(a).scope())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                return Err(InstallError::Blocked(format!("{name} is in use by {list}")));
+                return Err(InstallError::InUse {
+                    name,
+                    uses: assignments.iter().map(PluginUsage::new).collect(),
+                });
             }
             if let Some(reason) = dest.remove_blocked() {
                 return Err(InstallError::Blocked(reason.into()));

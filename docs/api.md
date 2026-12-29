@@ -338,14 +338,25 @@ These do what [`fft transforms`](cli.md#transforms) and [`fft plugin list`](cli.
 through the same code. [Entry transforms](ingestion.md#entry-transforms-task-210) explains how the lists run:
 global transforms first, then the feed's own, on new and changed articles only.
 
+Both list GETs return an `X-Transform-Revision` header from the same transaction as the array.
+Keep it as a string with the list that opened the editor. Send it unchanged in the same header
+on PUT, including when clearing the list. A background reload must never replace the revision of
+an unsaved edit. A malformed or repeated header returns 400 `invalid_request`. Older clients
+can omit it and retain whole-list replacement with checks only from the start of validation.
+
+One library-wide revision covers both scopes, including CLI writes, identical replacements of
+nonempty lists and managed plugin file changes. A stale revision returns 409 `conflict`.
+Keep the draft, load the current list and let the reader resolve the changes before saving again.
+The server checks again in the write transaction before changing assignments or stored values.
+
 A PUT replaces the whole list. Send `[]` to clear it. Each Transform has the plugin's `name` and its options in
 `config`, which defaults to `{}`. The body goes through the same checks as `fft transforms --set`: it must be a JSON
 array of objects without repeated fields, and each plugin file must load, have a transform hook and declare the
 options given. `config.url` is supplied by fft. A rejected list returns `invalid_request` and leaves the stored
 list as it was. The message is the CLI's. It names `transform N` if the Nth assignment is at fault, and has
-spaces for control characters. If a plugin or assignment changes during validation, the save returns
-409 `conflict`. Reload the list before retrying. A missing feed returns 404 before the plugins are checked. Changing the list
-leaves subscriptions and existing articles alone. Options can hold secrets, such as tokens.
+spaces for control characters. A missing feed returns 404 before the plugins are checked. Saving never
+backfills articles. Removing the last use or changing field types can immediately delete
+[stored values](ingestion.md#stored-fields-t516). Options can hold secrets, such as tokens.
 
 To read a plugin's declaration, fft runs the top level of its file in the [plugin sandbox](architecture.md#plugins),
 as the CLI does. These routes never call a `fetch` or `transform` hook. GET /plugins loads every `.lua` file in
@@ -359,11 +370,57 @@ fields are declared or the plugin cannot load. `feeds` lists where it is assigne
 the hook `fetch`, a transform the hook `transform`, and the global list has `global: true` and a null `id`.
 `problems` has broken files, assignments to missing files or hooks, options that no longer match and the
 last refresh errors of the feeds that use the plugin. A broken file has a null `api_version`. Show problems as
-text. There are no routes to create, edit or test plugin files. Use the [CLI](cli.md#develop-a-plugin) on the
-machine running fft for that.
+text. A missing file still has an inventory row if assigned, used as a source or recorded by fft.
 
 Changes to either list send a `transforms` [live update](#live-updates), from the CLI too. Assignments and
 problems also change with `feeds` and `refresh` events. Managed installs, updates and removals also send `transforms`. Manual file edits can occur without an event.
+
+### Plugin files
+
+| Request | JSON body | Result |
+| --- | --- | --- |
+| POST /plugins/inspect | InspectRequest with either `{"source":"…"}` or `{"url":"…"}` | Inspection |
+| POST /plugins/check-update | CheckUpdateRequest with `name` | Inspection for that name from its recorded URL |
+| POST /plugins/install | InstallRequest with `candidate` and optional `overwrite` | 204 after install or update |
+| POST /plugins/remove | RemoveRequest with `name` and `version` | 204 after removal |
+
+The normal Host, Origin and authentication checks apply. Inspect and install accept up to 2 MiB of JSON
+to allow for escaping. The other two accept 2 KiB. Larger bodies return 413 `invalid_request`.
+Source is limited to 256 KiB of valid UTF-8 after decoding. For a browser file, decode the bytes
+strictly and preserve any byte order mark and line endings. No route takes a server path, edits code
+or tests arbitrary hooks. The server downloads only on explicit inspection or update check,
+using the [CLI's URL rules](cli.md#install-update-or-remove-a-plugin). An update must keep the installed name.
+
+Review the Inspection before confirming. Treat source, origins and feed URLs as private and render them
+as text. Only install trusted plugins. They can drop articles or send their contents to approved hosts.
+
+- `candidate` holds the exact source, SHA-256 `hash`, name, origin, update flag and opaque token.
+  `manifest` has the description, hooks, options, fields and normalized hosts to approve.
+- `installed` is the current PluginInfo even when `state` is `missing`. Compare the declaration with
+  the installed one. `changed` compares file bytes. Highlight `new_hosts` even if the bytes match.
+  A null `approved_hosts` means unmanaged and an empty array denies all requests.
+- `uses` lists every global assignment, feed assignment and source subscription, including imports.
+  Each has a `usage` and a nullable compatibility `problem`. Stored option values stay private.
+  `losses` lists each affected feed and key, previous type, replacement type (null for removal)
+  and count of stored values at risk on reconciliation. Installing alone never assigns or reconciles.
+  Compatible source subscriptions can resume on refresh. Transforms run on new or changed articles.
+
+For both install and update, send only the original `candidate` and the overwrite choice.
+The server rechecks the bytes and declaration without another download. A changed candidate,
+approval, destination, use or loss requires a new review. Respect `install_blocked`. For
+`overwrite_required`, send `overwrite: true` only after explicit replacement confirmation.
+It cannot override a stale review or a blocked destination.
+
+For removal, require a null `remove_blocked` and confirm the exact opaque `version` displayed by GET /plugins.
+A `record:` prefix means **forget the install record only** for a missing or linked plugin.
+Confirm that separately. Any link and target stay intact, and the linked code can then use all
+its declared hosts. fft never replaces or unlinks a symbolic link.
+
+Stale, blocked, unconfirmed replacement and in-use operations return 409 `conflict`. For a plugin
+currently in use, `ApiError.uses` lists the blocking uses found in the removal transaction.
+Reload inventory and review again before retrying, including after a server error that may have
+occurred late in publication. Invalid source and changed update names return `invalid_request`.
+Bad URLs return `invalid_url` and transport failures return `fetch_failed`.
 
 ### Fill in fields from stored articles
 

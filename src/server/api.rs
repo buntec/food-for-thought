@@ -76,10 +76,15 @@ async fn change_tags(Extension(db): Db, Json(change): Json<TagChange>) -> Result
 mod article;
 mod css;
 mod entries;
+mod plugin_files;
 mod plugins;
 #[cfg(test)]
 mod tests;
 
+// A JSON escape can take six bytes per source byte. Leave room for the
+// rest of the confirmation, including the recorded URL.
+const PLUGIN_REVIEW_LIMIT: usize = 2 * 1024 * 1024;
+const PLUGIN_CONTROL_LIMIT: usize = 2048;
 const OPML_LIMIT: usize = 16 * 1024 * 1024;
 
 pub(super) fn routes() -> Router {
@@ -108,6 +113,22 @@ pub(super) fn routes() -> Router {
         .route("/folders/{id}/refresh", post(refresh_folder))
         .route("/icons/{hash}", get(icon))
         .route("/plugins", get(plugins::list))
+        .route(
+            "/plugins/inspect",
+            post(plugin_files::inspect).layer(DefaultBodyLimit::max(PLUGIN_REVIEW_LIMIT)),
+        )
+        .route(
+            "/plugins/install",
+            post(plugin_files::install).layer(DefaultBodyLimit::max(PLUGIN_REVIEW_LIMIT)),
+        )
+        .route(
+            "/plugins/check-update",
+            post(plugin_files::check_update).layer(DefaultBodyLimit::max(PLUGIN_CONTROL_LIMIT)),
+        )
+        .route(
+            "/plugins/remove",
+            post(plugin_files::remove).layer(DefaultBodyLimit::max(PLUGIN_CONTROL_LIMIT)),
+        )
         .route("/retention", post(retention))
         .route("/tailscale", get(tailscale::status).put(tailscale::switch))
         .route("/tags", get(tags).patch(change_tags))
@@ -188,6 +209,10 @@ struct ApiError {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     selector: Option<SelectorField>,
+    /// Current assignments and subscriptions preventing plugin removal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    uses: Option<Vec<crate::plugins::PluginUsage>>,
 }
 impl From<Code> for ApiError {
     fn from(code: Code) -> Self {
@@ -197,6 +222,7 @@ impl From<Code> for ApiError {
             problem: None,
             retry_after_seconds: None,
             selector: None,
+            uses: None,
         }
     }
 }
@@ -287,6 +313,7 @@ impl From<FetchError> for ApiError {
             problem,
             retry_after_seconds,
             selector,
+            uses: None,
         }
     }
 }
@@ -342,6 +369,15 @@ impl From<DiscoveryError> for ApiError {
             DiscoveryError::Storage(err) => err.into(),
         }
     }
+}
+
+// Serde also accepts positional arrays for structs. Require explicit named
+// fields for decisions such as applying a preview or overwriting a file.
+fn object<T: serde::de::DeserializeOwned>(body: &serde_json::value::RawValue) -> Result<T, Code> {
+    if !body.get().starts_with('{') {
+        return Err(Code::InvalidRequest);
+    }
+    serde_json::from_str(body.get()).map_err(|_| Code::InvalidRequest)
 }
 
 type Reply<T> = Result<Json<T>, Code>;

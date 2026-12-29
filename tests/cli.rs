@@ -691,6 +691,148 @@ mod serve {
     }
 
     #[tokio::test]
+    async fn plugin_file_events_from_reader_and_cli() {
+        use super::subscriptions::run;
+        use serde_json::{Value, json};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let (mut child, _logs, addr) = start(root).await;
+        let origin = format!("http://{addr}");
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let mut stream = client
+            .get(format!("{origin}/api/events"))
+            .header("accept", "text/event-stream")
+            .send()
+            .await
+            .unwrap();
+        let mut buffer = String::new();
+        let mut next = async || next_event(&mut stream, &mut buffer).await;
+        assert_eq!(next().await["type"], "reload");
+        let post = async |action: &str, body: Value| {
+            client
+                .post(format!("{origin}/api/plugins/{action}"))
+                .header("origin", &origin)
+                .header("content-type", "application/json")
+                .body(body.to_string())
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+        };
+        let file = "examples/plugins/hackernews.lua";
+        let review = post(
+            "inspect",
+            json!({"source":std::fs::read_to_string(file).unwrap()}),
+        )
+        .await;
+        let review: Value = serde_json::from_slice(&review.bytes().await.unwrap()).unwrap();
+        let saved = post("install", json!({"candidate":review["candidate"]})).await;
+        assert_eq!(saved.status(), 204);
+        assert_eq!(next().await["type"], "transforms");
+        let cli = run(root, &["plugin", "list"], 0).await;
+        let removed = post(
+            "remove",
+            json!({"name":"hackernews","version":cli[0]["version"]}),
+        )
+        .await;
+        assert_eq!(removed.status(), 204);
+        assert_eq!(next().await["type"], "transforms");
+        run(root, &["plugin", "install", file, "--yes"], 0).await;
+        assert_eq!(next().await["type"], "transforms");
+        run(root, &["plugin", "remove", "hackernews", "--yes"], 0).await;
+        assert_eq!(next().await["type"], "transforms");
+        child.kill().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn reader_and_cli_edits_invalidate_both_transform_lists() {
+        use super::subscriptions::run;
+        use serde_json::{Value, json};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let db = fft_core::storage::Storage::open(root.join("data"))
+            .await
+            .unwrap();
+        db.write(|db| {
+            db.execute_batch(
+                "INSERT INTO feeds(id,url,source,config,next_fetch_at)
+                 VALUES(1,'http://127.0.0.1:1/','feed','null',NULL)",
+            )
+        })
+        .await
+        .unwrap();
+        let (mut child, _logs, addr) = start(root).await;
+        run(
+            root,
+            &[
+                "plugin",
+                "install",
+                "examples/plugins/hackernews.lua",
+                "--yes",
+            ],
+            0,
+        )
+        .await;
+        let origin = format!("http://{addr}");
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(LIMIT)
+            .build()
+            .unwrap();
+        let list = r#"[{"name":"hackernews"}]"#;
+        for (path, scope) in [("transforms", "--all"), ("feeds/1/transforms", "1")] {
+            let url = format!("{origin}/api/{path}");
+            let open = async || {
+                let response = client
+                    .get(&url)
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap();
+                let revision = response.headers()["x-transform-revision"].clone();
+                let steps: Value =
+                    serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+                (revision, steps)
+            };
+            let save = async |revision: &reqwest::header::HeaderValue, body: &str, status| {
+                let response = client
+                    .put(&url)
+                    .header("origin", &origin)
+                    .header("content-type", "application/json")
+                    .header("x-transform-revision", revision)
+                    .body(body.to_owned())
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.status().as_u16(), status);
+                if status == 409 {
+                    let error: Value =
+                        serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+                    assert_eq!(error["code"], "conflict");
+                }
+            };
+            let first = open().await;
+            let second = open().await;
+            assert_eq!(first, second);
+            assert_eq!(first.1, json!([]));
+            save(&first.0, list, 204).await;
+            save(&second.0, "[]", 409).await;
+            let reopened = open().await;
+            assert_eq!(reopened.1, json!([{"name":"hackernews","config":{}}]));
+            // Even an identical CLI replacement invalidates outstanding edits.
+            run(root, &["transforms", scope, "--set", list], 0).await;
+            save(&reopened.0, "[]", 409).await;
+            let current = open().await;
+            assert_ne!(current.0, reopened.0);
+            assert_eq!(current.1, reopened.1);
+            save(&current.0, "[]", 204).await;
+        }
+        child.kill().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn api_manages_transforms_and_lists_plugins_like_the_cli() {
         use serde_json::{Value, json};
         let tmp = tempfile::tempdir().unwrap();

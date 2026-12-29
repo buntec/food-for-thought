@@ -1,38 +1,53 @@
 //! Transform assignments, plugin inventory and explicit stored article extraction.
-use super::{ApiError, Code, Db, Reply};
+use super::{ApiError, Code, Db, Reply, object};
 use crate::{
     feeds::{
-        ExtractFields, Scheduler, Transform, TransformError,
+        ExtractFields, Scheduler, TransformError,
         fields::extract::{ExtractionError, ExtractionPage},
     },
     plugins::PluginInfo,
     storage::StorageError,
 };
-use axum::{Extension, Json, extract::Path, http::StatusCode as Status};
+use axum::{
+    Extension, Json,
+    extract::Path,
+    http::{HeaderMap, StatusCode as Status},
+    response::IntoResponse,
+};
+use serde_json::value::RawValue;
 
-pub(super) async fn global(Extension(db): Db) -> Reply<Vec<Transform>> {
-    Ok(Json(db.transforms(None).await?))
+const REVISION: &str = "x-transform-revision";
+
+pub(super) async fn global(db: Db) -> Result<impl IntoResponse, Code> {
+    assignments(db, None).await
 }
 
-pub(super) async fn feed(Extension(db): Db, Path(id): Path<i64>) -> Reply<Vec<Transform>> {
-    Ok(Json(db.transforms(Some(id)).await?))
+pub(super) async fn feed(db: Db, Path(id): Path<i64>) -> Result<impl IntoResponse, Code> {
+    assignments(db, Some(id)).await
+}
+
+async fn assignments(Extension(db): Db, feed: Option<i64>) -> Result<impl IntoResponse, Code> {
+    let (steps, revision) = db.transforms_with_revision(feed).await?;
+    Ok(([(REVISION, revision.to_string())], Json(steps)))
 }
 
 pub(super) async fn replace_global(
     db: Db,
     scheduler: Extension<Scheduler>,
+    headers: HeaderMap,
     list: String,
 ) -> Result<Status, ApiError> {
-    replace(db, scheduler, None, &list).await
+    replace(db, scheduler, None, &headers, &list).await
 }
 
 pub(super) async fn replace_feed(
     db: Db,
     scheduler: Extension<Scheduler>,
     Path(id): Path<i64>,
+    headers: HeaderMap,
     list: String,
 ) -> Result<Status, ApiError> {
-    replace(db, scheduler, Some(id), &list).await
+    replace(db, scheduler, Some(id), &headers, &list).await
 }
 
 /// The core parses the body as the CLI's `--set`, so that malformed JSON and
@@ -41,9 +56,23 @@ async fn replace(
     Extension(db): Db,
     Extension(scheduler): Extension<Scheduler>,
     feed: Option<i64>,
+    headers: &HeaderMap,
     list: &str,
 ) -> Result<Status, ApiError> {
-    db.assign_transforms(scheduler.plugin_files(), feed, list)
+    let mut values = headers.get_all(REVISION).iter();
+    let expected = match (values.next(), values.next()) {
+        (None, _) => None, // Clients predating conditional saves.
+        (Some(value), None) => {
+            let text = value.to_str().map_err(|_| Code::InvalidRequest)?;
+            let revision = text.parse::<i64>().map_err(|_| Code::InvalidRequest)?;
+            if revision < 0 || text != revision.to_string() {
+                return Err(Code::InvalidRequest.into());
+            }
+            Some(revision)
+        }
+        _ => return Err(Code::InvalidRequest.into()),
+    };
+    db.assign_transforms_at(scheduler.plugin_files(), feed, list, expected)
         .await?;
     Ok(Status::NO_CONTENT)
 }
@@ -115,15 +144,9 @@ pub(super) async fn extract(
     Extension(db): Db,
     Extension(scheduler): Extension<Scheduler>,
     Path(feed_id): Path<i64>,
-    Json(body): Json<Box<serde_json::value::RawValue>>,
+    Json(body): Json<Box<RawValue>>,
 ) -> Result<Json<ExtractionPage>, ApiError> {
-    // Serde also accepts positional arrays for structs. Only a named
-    // "apply": true in an object may authorize a write.
-    if !body.get().starts_with('{') {
-        return Err(Code::InvalidRequest.into());
-    }
-    let input: ExtractionRequest =
-        serde_json::from_str(body.get()).map_err(|_| Code::InvalidRequest)?;
+    let input: ExtractionRequest = object(&body)?;
     let request = ExtractFields {
         feed_id,
         plugin: input.plugin,

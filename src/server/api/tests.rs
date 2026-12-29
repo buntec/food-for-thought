@@ -63,6 +63,15 @@ fn bindings() -> String {
         crate::plugins::Origin,
         crate::plugins::FileState,
         crate::plugins::PluginInfo,
+        crate::plugins::Manifest,
+        crate::plugins::Confirmation,
+        crate::plugins::Impact,
+        crate::plugins::Loss,
+        crate::plugins::Inspection,
+        plugin_files::InspectRequest,
+        plugin_files::CheckUpdateRequest,
+        plugin_files::InstallRequest,
+        plugin_files::RemoveRequest,
         crate::tailscale::ProblemCode,
         crate::tailscale::Problem,
         crate::server::tailscale::State,
@@ -1314,3 +1323,4 @@ fn config_conflicts_say_which_one() {
 
 mod article_fields;
 mod extraction;
+mod plugins_api;

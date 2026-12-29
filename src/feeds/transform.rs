@@ -349,10 +349,20 @@ pub(super) async fn prepare(
 
 impl Storage {
     pub async fn transforms(&self, feed: Option<i64>) -> Result<Vec<Transform>, StorageError> {
+        self.transforms_with_revision(feed)
+            .await
+            .map(|(steps, _)| steps)
+    }
+
+    /// Keep the editor's precondition and ordered list on one SQLite snapshot.
+    pub(crate) async fn transforms_with_revision(
+        &self,
+        feed: Option<i64>,
+    ) -> Result<(Vec<Transform>, i64), StorageError> {
         self.read(move |db| {
             let tx = db.unchecked_transaction()?;
             check_feed(&tx, feed)?;
-            assignments(&tx, feed)
+            Ok((assignments(&tx, feed)?, plugin_revision(&tx)?))
         })
         .await
     }
@@ -366,6 +376,16 @@ impl Storage {
         feed: Option<i64>,
         list: &str,
     ) -> Result<usize, TransformError> {
+        self.assign_transforms_at(plugins, feed, list, None).await
+    }
+
+    pub(crate) async fn assign_transforms_at(
+        &self,
+        plugins: Option<&Plugins>,
+        feed: Option<i64>,
+        list: &str,
+        expected: Option<i64>,
+    ) -> Result<usize, TransformError> {
         let steps = Transform::parse_list(list)?;
         // A stale client learns that the feed is gone before plugin errors.
         let revision = self
@@ -374,11 +394,22 @@ impl Storage {
                 plugin_revision(db)
             })
             .await?;
+        // Report an outdated edit before checking it against newer plugin files.
+        // replace_transforms checks this same revision again under BEGIN IMMEDIATE.
+        if expected.is_some_and(|before| before != revision) {
+            return Err(TransformError::Conflict);
+        }
         let manifests = if steps.is_empty() {
             vec![]
         } else {
             let plugins = plugins.ok_or(StorageError::MissingRuntime)?;
-            Transform::manifests(plugins, &steps).await?
+            let checked = Transform::manifests(plugins, &steps).await;
+            // A concurrent file removal or replacement can itself make the
+            // declaration check fail, before we reach the write transaction.
+            if checked.is_err() && self.read(plugin_revision).await? != revision {
+                return Err(TransformError::Conflict);
+            }
+            checked?
         };
         let count = steps.len();
         if !self
