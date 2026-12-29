@@ -18,6 +18,58 @@ fn check_settings(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 #[tokio::test]
+async fn file_removed_during_transform_validation_is_a_conflict() {
+    use crate::{feeds::TransformError, plugins::Plugins};
+    use futures_util::FutureExt;
+
+    let dir = tempdir().unwrap();
+    let db = Storage::open(dir.path()).await.unwrap();
+    let plugins = Plugins::new(dir.path(), Default::default());
+    fs::create_dir(plugins.directory()).unwrap();
+    let path = plugins.directory().join("new.lua");
+    fs::write(
+        &path,
+        "return {api_version=1,name='new',hosts={},transform=function() end}",
+    )
+    .unwrap();
+    db.write(|db| db.execute("INSERT INTO transforms VALUES(NULL,0,'old','{}')", []))
+        .await
+        .unwrap();
+    let (_, revision) = db.transforms_with_revision(None).await.unwrap();
+    let list = r#"[{"name":"new"}]"#;
+    let mut save =
+        std::pin::pin!(db.assign_transforms_at(Some(&plugins), None, list, Some(revision)));
+
+    // Hold the installer's lock so validation cannot load the file yet. Leave
+    // just one SQLite reader, then wait for the save to finish reading it.
+    let lock = File::open(dir.path().join("fft.lock")).unwrap();
+    lock.lock().unwrap();
+    let reserved = db.readers[0].lock().await;
+    assert!(save.as_mut().now_or_never().is_none());
+    drop(db.readers[1].lock().await);
+    drop(reserved);
+    db.write(move |db| {
+        let tx = db.transaction()?;
+        tx.execute("UPDATE library_changes SET transforms=transforms+1", [])?;
+        fs::remove_file(path).unwrap();
+        tx.commit()
+    })
+    .await
+    .unwrap();
+    drop(lock);
+
+    assert!(matches!(save.await, Err(TransformError::Conflict)));
+    let stored = db.transforms(None).await.unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].name, "old");
+    // A fresh attempt sees the same missing file as a validation error.
+    assert!(matches!(
+        db.assign_transforms(Some(&plugins), None, list).await,
+        Err(TransformError::Invalid(_))
+    ));
+}
+
+#[tokio::test]
 async fn fresh_database_and_reopen() {
     let temp = tempdir().unwrap();
     let dir = temp.path().join("data");
