@@ -333,3 +333,16 @@ test('a stale plugin update can be checked again when inventory still allows it'
   await expect(button(page, 'Update')).toBeDisabled()
   expect(checks).toBe(2)
 })
+
+test('an unexpected install response cannot report success or reuse the review', async ({ page }) => {
+  const requests = await start(page)
+  await page.route('**/api/plugins/inspect', route => route.fulfill({ json: unused() }))
+  await page.route('**/api/plugins/install', route => route.fulfill({ status: 200, json: { error: 'Sign in' } }))
+  await page.route('**/api/plugins', route => route.fulfill({ json: [] }))
+  await file(page).setInputFiles({ name: 'score.lua', mimeType: '', buffer: Buffer.from(unused().candidate.source) })
+  await button(page, 'Review').click()
+  await button(page, 'Install').click()
+  await expect(alert(page)).toContainText('Couldn’t confirm installation')
+  await expect(button(page, 'Review again')).toBeEnabled()
+  await expect.poll(() => requests).toEqual(['/api/plugins/inspect', '/api/plugins/install', '/api/plugins'])
+})

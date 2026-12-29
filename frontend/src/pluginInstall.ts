@@ -49,7 +49,10 @@ export async function install({ installed, candidate }: Inspection, overwrite: b
   if (installed.install_blocked !== null || (installed.overwrite_required && !overwrite)) {
     throw new Error('This replacement hasn’t been approved.')
   }
-  return send('POST', 'plugins/install', { candidate, overwrite: installed.overwrite_required && overwrite } satisfies InstallRequest, limited())
+  const body = { candidate, overwrite: installed.overwrite_required && overwrite } satisfies InstallRequest
+  const result = await send<unknown>('POST', 'plugins/install', body, limited())
+  // Only a 204 returns undefined. A proxy can return JSON with a 200 instead.
+  if (result !== undefined) throw new Error('fft didn’t return the expected installation confirmation.')
 }
 
 /** Make directional controls visible in the review without changing the installed bytes. */
