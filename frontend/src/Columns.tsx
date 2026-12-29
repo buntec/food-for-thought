@@ -143,10 +143,10 @@ function SortHeading({ column, sort, change }: Sorting & { column: Column }) {
 
 export type Sorting = { sort?: FieldSort, change: (sort: FieldSort) => void }
 
-export function ColumnHeadings({ columns, sorting }: { columns: Column[], sorting?: Sorting }) {
+export function ColumnHeadings({ columns, sorting, inset }: { columns: Column[], sorting?: Sorting, inset: number }) {
   return <HStack gap={2} padding={2} role="group" aria-label="Article columns" vAlign="center" style={{
     // Cover the scrollport's top padding so rows cannot show above the headings.
-    position: 'sticky', top: 'calc(-1 * var(--container-padding-block-start))',
+    position: 'sticky', top: `calc(-1 * var(--spacing-${inset}))`,
     zIndex: 2, background: 'var(--color-background-surface)',
   }}>
     <StackItem size="fill"><Text type="label">Article</Text></StackItem>
