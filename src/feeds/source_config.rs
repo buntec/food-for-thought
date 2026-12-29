@@ -212,9 +212,12 @@ pub async fn subscribe_plugin(
     if let Some(id) = db.subscription_id(config.clone()).await? {
         return Ok((id, false));
     }
+    let revision = db.read(super::transform::plugin_revision).await?;
     check_options(&source.plugins, name, &config.config).await?;
     let result = super::Source::fetch(source, &config, &FetchState::default()).await?;
-    Ok(db.subscribe(config, result, folder, source).await?)
+    db.subscribe_in(config, result, folder, Some(source), Some(revision))
+        .await?
+        .ok_or(ConfigError::Conflict)
 }
 
 /// Read subscription `id` and build its new config from `text`. Pass both to
@@ -264,6 +267,11 @@ impl Scheduler {
         if let Some(owner) = self.db.read(move |db| taken(db, id, &check)).await? {
             return Err(ConfigError::Taken(owner));
         }
+        let revision = if plugin_name(&to).is_some() {
+            Some(self.db.read(super::transform::plugin_revision).await?)
+        } else {
+            None
+        };
         let source = self.adapter(&to.source).expect("checked at claim");
         self.announce(&mut lock, id);
         // Without the old validators, so that the page is checked with the new config.
@@ -287,7 +295,10 @@ impl Scheduler {
                 let _lock = lock;
                 let tx = db.transaction()?;
                 let latest = tx.query_row("SELECT * FROM feeds WHERE id=?", [id], super::feed)?;
-                if !unchanged(&current, &latest) {
+                if !unchanged(&current, &latest)
+                    || (revision.is_some()
+                        && revision != Some(super::transform::plugin_revision(&tx)?))
+                {
                     return Ok(Err(ConfigError::Conflict));
                 }
                 if let Some(owner) = taken(&tx, id, &to)? {

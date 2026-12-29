@@ -1,4 +1,5 @@
 --!strict
+-- fft plugin install examples/plugins/releases.lua
 -- A JSON API: one entry per release. Subscribe with the address of the API.
 
 local function escape(text: string): string
@@ -8,6 +9,7 @@ end
 return {
     api_version = 1,
     name = "releases",
+    description = "Read releases from the example JSON API.",
     hosts = {"localhost"},
     config = {prereleases = "boolean?"}, -- Include beta versions
 

@@ -1,6 +1,6 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -49,9 +49,7 @@ const test = base.extend<{ library: Library }>({
         expect(JSON.parse(result.stdout)).toMatchObject([{ added, error: null }])
       }
 
-      const plugins = join(env.FFT_CONFIG_DIR, 'plugins')
-      await mkdir(plugins, { recursive: true })
-      await copyFile('../examples/plugins/hackernews.lua', join(plugins, 'hackernews.lua'))
+      await cli('plugin', 'install', '../examples/plugins/hackernews.lua', '--yes')
       // Import without a scheduler so the per-feed transform runs on the first fetch.
       const opml = join(home, 'feed.opml')
       await writeFile(opml, `<opml version="2.0"><body><outline type="rss" xmlUrl="${host}/feed.xml"/></body></opml>`)

@@ -1,6 +1,11 @@
 //! File-backed Luau plugins. Each evaluation reads a fresh source snapshot.
 mod api;
+mod files;
 mod host;
+mod install;
+pub(crate) use files::Approval;
+pub use files::{FileState, Origin};
+pub use install::{Confirmation, Impact, Inspection, InstallError, Loss};
 mod inventory;
 mod trial;
 pub use manifest::valid_name;
@@ -99,20 +104,29 @@ impl PluginError {
 
 #[derive(Debug, Clone)]
 pub struct Plugins {
+    data_dir: PathBuf,
     directory: PathBuf,
     executable: PathBuf,
 }
 
 struct Evaluation {
+    approval: Approval,
     manifest: Manifest,
     value: serde_json::Value,
     rate_limit: Option<crate::http::RateLimit>,
 }
 
 impl Plugins {
+    /// For colocated config and data. Use `for_library` for separate paths.
     /// Pass the path of the fft binary (std::env::current_exe in fft).
     pub fn new(config_dir: &Path, executable: PathBuf) -> Self {
+        Self::for_library(config_dir, config_dir, executable)
+    }
+
+    /// Keep permissions in the data directory shared by all users of this library.
+    pub fn for_library(config_dir: &Path, data_dir: &Path, executable: PathBuf) -> Self {
         Self {
+            data_dir: data_dir.to_owned(),
             directory: config_dir.join("plugins"),
             executable,
         }
@@ -148,6 +162,14 @@ impl Plugins {
         self.evaluate(self.path(name)?, None, None)
             .await
             .map(|x| x.manifest)
+    }
+
+    pub(crate) async fn icon_hosts(
+        &self,
+        name: &str,
+    ) -> Result<(Vec<String>, Approval), PluginError> {
+        let result = self.evaluate(self.path(name)?, None, None).await?;
+        Ok((result.manifest.hosts, result.approval))
     }
 
     /// Exercise a hook with empty inputs. Network and storage are unavailable.
@@ -275,10 +297,15 @@ impl Plugins {
             .filter(|s| manifest::valid_name(s))
             .ok_or_else(|| error("1: invalid plugin filename".into()))?;
         let file = path.clone();
-        let source = tokio::task::spawn_blocking(move || read_source(&file))
-            .await
-            .map_err(|e| error(format!("1: {e}")))?
-            .map_err(|e| error(format!("1: {e}")))?;
+        let plugins = self.clone();
+        let plugin = name.to_owned();
+        let (source, approval) = tokio::task::spawn_blocking(move || {
+            let _lock = plugins.shared_lock()?;
+            Ok::<_, io::Error>((read_source(&file)?, plugins.approval(&plugin)?))
+        })
+        .await
+        .map_err(|e| error(format!("1: {e}")))?
+        .map_err(|e| error(format!("1: {e}")))?;
         let mut rate_limit = None;
         worker::evaluate(
             &self.executable,
@@ -286,12 +313,14 @@ impl Plugins {
             source.as_bytes(),
             hook,
             input,
+            Some(&approval),
             &mut rate_limit,
         )
         .await
         .map(|(manifest, data)| Evaluation {
             manifest,
             value: data.0,
+            approval,
             rate_limit,
         })
         .map_err(|detail| PluginError {

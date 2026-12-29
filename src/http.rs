@@ -192,6 +192,10 @@ impl HttpClient {
         self.trusting(url.as_ref().and_then(Url::host_str))
     }
 
+    pub(crate) fn allows_local(&self, host: &str) -> bool {
+        self.trust.allows(host)
+    }
+
     /// Whether the name alone shows that this host is local, and nobody trusts it.
     pub(crate) fn refuses(&self, host: &str) -> bool {
         network::is_local_host(host) && !self.trust.allows(host)

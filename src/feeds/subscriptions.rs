@@ -238,8 +238,9 @@ impl Storage {
         folder: Option<i64>,
         plugins: &super::PluginSource,
     ) -> Result<(i64, bool), StorageError> {
-        self.subscribe_in(config, result, folder, Some(plugins))
+        self.subscribe_in(config, result, folder, Some(plugins), None)
             .await
+            .map(|r| r.expect("unconditional subscription"))
     }
 
     /// Commit a discovery selection without changing an existing subscription's settings.
@@ -256,7 +257,10 @@ impl Storage {
                 permanent: true,
             } => Ok((self.remember_redirect(id, config).await?, false)),
             Discovery::Existing { id, .. } => Ok((id, false)),
-            Discovery::Fetched(feed) => self.subscribe_in(config, *feed, folder, plugins).await,
+            Discovery::Fetched(feed) => self
+                .subscribe_in(config, *feed, folder, plugins, None)
+                .await
+                .map(|r| r.expect("unconditional subscription")),
         }
     }
 
@@ -314,23 +318,29 @@ impl Storage {
         .await
     }
 
-    async fn subscribe_in(
+    pub(super) async fn subscribe_in(
         &self,
         config: FeedConfig,
         result: FetchResult,
         folder: Option<i64>,
         plugins: Option<&super::PluginSource>,
-    ) -> Result<(i64, bool), StorageError> {
+        revision: Option<i64>,
+    ) -> Result<Option<(i64, bool)>, StorageError> {
         let batch = super::transform::prepare(self, None, &config.url, result, plugins).await?;
         self.write(move |db| {
             let tx = db.transaction()?;
+            if let Some(before) = revision
+                && before != super::transform::plugin_revision(&tx)?
+            {
+                return Ok(None);
+            }
             let result = &batch.result;
             if let Some(id) = existing(&tx, &config, result.permanent_url.as_deref())? {
                 if result.permanent_url.is_some() {
                     remember_requested_url(&tx, id, &config.url)?;
                     tx.commit()?;
                 }
-                return Ok((id, false));
+                return Ok(Some((id, false)));
             }
             let details = result.details.clone().unwrap_or_default();
             let state = &result.state;
@@ -358,7 +368,7 @@ impl Storage {
             }
             batch.store(&tx, id)?;
             tx.commit()?;
-            Ok((id, true))
+            Ok(Some((id, true)))
         })
         .await
     }

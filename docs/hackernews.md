@@ -20,8 +20,8 @@ for the local server and point the channel's site link there so even the icon ch
 demo=$(mktemp -d)
 export FFT_CONFIG_DIR="$demo/config" FFT_DATA_DIR="$demo/data"
 export NO_PROXY=127.0.0.1
-mkdir -p "$FFT_CONFIG_DIR/plugins" "$demo/rss"
-cp examples/plugins/hackernews.lua "$FFT_CONFIG_DIR/plugins/"
+mkdir -p "$demo/rss"
+fft plugin install examples/plugins/hackernews.lua
 publish_sample() {
   sed 's|<link>https://news.example.org/</link>|<link>http://127.0.0.1:8000/</link>|' \
     "examples/hackernews/$1" > "$demo/rss/feed.xml"

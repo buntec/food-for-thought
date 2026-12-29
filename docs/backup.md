@@ -7,7 +7,11 @@
 | Directory | Contents |
 | --- | --- |
 | Config | `config.toml` and your `plugins` |
-| Data | `fft.sqlite3` with feeds, articles, tags and what you read, the password hash, the Tailscale switch, and [automatic backups](#automatic-backups) |
+| Data | `fft.sqlite3` with feeds, articles, tags and what you read, the password hash, the Tailscale switch, `plugin-installs` with origins, hashes and approved hosts, and [automatic backups](#automatic-backups) |
+
+Back up and restore managed plugin files and their install records together. A file without a record
+uses only the hosts in its declaration. Omitting its record can grant access you never approved.
+With Home Manager, also include any files installed separately through fft and their records.
 
 Keep backups private, as feed addresses and plugin options can contain passwords or tokens. The commands below create files that only
 you can read.
@@ -79,12 +83,11 @@ command makes a correct copy, for example in a daily job. This replaces the prev
 )
 ```
 
-It has the whole library, but not the password, settings and plugins.
+This database copy excludes the password, settings, plugin files and install records.
 
 ## Restore
 
-Use the same version of fft as for the backup, or a later one, which upgrades the library when it starts. With Home Manager,
-which writes the settings and plugins itself, [restore only the database](#only-the-database).
+Use the same version of fft as for the backup, or a later one, which upgrades the library when it starts. If Home Manager supplies all your settings and plugins, [restore only the database](#only-the-database).
 
 1. [Stop fft](deployment.md#stop-and-start).
 2. Say which backup to use, with your own name here:

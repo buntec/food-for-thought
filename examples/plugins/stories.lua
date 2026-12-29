@@ -1,4 +1,5 @@
 --!strict
+-- fft plugin install examples/plugins/stories.lua
 -- Several pages: follows "Older" links through a listing, then opens each story
 -- for its date, author and full text.
 
@@ -34,6 +35,7 @@ end
 return {
     api_version = 1,
     name = "stories",
+    description = "Follow older pages and read full stories on the example site.",
     hosts = {"localhost"},
     config = {pages = "number?"}, -- How far to go back, 2 pages by default
 

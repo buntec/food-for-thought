@@ -3,7 +3,7 @@
 use crate::{
     feeds::FeedConfig,
     http::{HttpClient, HttpError, Response},
-    plugins::{Plugins, declares},
+    plugins::{Approval, Plugins, declares},
     scrape::{self, Document},
     storage::{Storage, StorageError},
 };
@@ -193,6 +193,7 @@ fn declared(page: &Document) -> Vec<Candidate> {
 struct Fetcher {
     http: HttpClient,
     hosts: Option<Vec<String>>,
+    approval: Option<Approval>,
     /// False once a server may have a better answer later.
     is_final: bool,
 }
@@ -200,12 +201,24 @@ struct Fetcher {
 impl Fetcher {
     async fn get(&mut self, address: &str, max_bytes: usize) -> Option<Response> {
         let hosts = &self.hosts;
+        let approval = self.approval.as_ref();
         let result = self
             .http
             .with_limit(max_bytes)
             .get_until(address, None, |url, _| {
                 let is_allowed = hosts.as_ref().is_none_or(|hosts| declares(hosts, url));
-                std::future::ready((!is_allowed).then_some(()))
+                let host = url.host_str().unwrap_or_default().to_owned();
+                async move {
+                    if !is_allowed {
+                        return Some(());
+                    }
+                    if let Some(cap) = approval
+                        && !cap.allows(&host).await
+                    {
+                        return Some(());
+                    }
+                    None
+                }
             })
             .await;
         match result {
@@ -233,10 +246,10 @@ impl Fetcher {
 }
 
 async fn check(http: HttpClient, plugins: &Plugins, site: &Site) -> Found {
-    let hosts = match site.source.strip_prefix("plugin:") {
-        None => None,
-        Some(name) => match plugins.load(name).await {
-            Ok(manifest) => Some(manifest.hosts),
+    let (hosts, approval) = match site.source.strip_prefix("plugin:") {
+        None => (None, None),
+        Some(name) => match plugins.icon_hosts(name).await {
+            Ok((hosts, approval)) => (Some(hosts), Some(approval)),
             // Without its hosts, there is nothing it may reach. The feed itself
             // reports a broken plugin.
             Err(_) => {
@@ -247,10 +260,15 @@ async fn check(http: HttpClient, plugins: &Plugins, site: &Site) -> Found {
             }
         },
     };
-    find(http, hosts, site).await
+    find(http, hosts, approval, site).await
 }
 
-async fn find(http: HttpClient, hosts: Option<Vec<String>>, site: &Site) -> Found {
+async fn find(
+    http: HttpClient,
+    hosts: Option<Vec<String>>,
+    approval: Option<Approval>,
+    site: &Site,
+) -> Found {
     let http = match &hosts {
         Some(hosts) => http.trusting(hosts.iter().map(String::as_str)),
         // The feed chose its site and icons. Only its own host is the user's choice.
@@ -259,6 +277,7 @@ async fn find(http: HttpClient, hosts: Option<Vec<String>>, site: &Site) -> Foun
     let mut fetcher = Fetcher {
         http,
         hosts,
+        approval,
         is_final: true,
     };
     let mut candidates = Vec::new();

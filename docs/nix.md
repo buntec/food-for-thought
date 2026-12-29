@@ -123,7 +123,9 @@ The `fft` command and the service always use the same directories. `--config-dir
 ### Files you can't edit
 
 `config.toml` and the plugins of `programs.fft.plugins` are links to read-only files in the Nix store. Change them in your
-Home Manager configuration. The plugins directory itself stays writable, so you can work on others there: `fft plugin new`,
+Home Manager configuration. fft refuses to replace, update or remove symbolic links, even with `--overwrite`.
+The directory itself stays writable. Use [`fft plugin install`](cli.md#install-update-or-remove-a-plugin)
+for other names. `fft plugin new`,
 `fft plugin types` and your editor work as usual. Move a plugin to your configuration once it is finished, and delete
 the original first, as Home Manager doesn't replace files that it didn't create.
 

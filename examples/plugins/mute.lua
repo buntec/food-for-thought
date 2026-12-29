@@ -1,4 +1,5 @@
 --!strict
+-- fft plugin install examples/plugins/mute.lua
 -- A transform that filters: drops entries with any of the given words in the title.
 -- Dropping is permanent: fft won't store the entry again, even without this transform.
 -- An existing article goes too once its publisher changes it, unless it is starred.
@@ -11,6 +12,7 @@
 return {
     api_version = 1,
     name = "mute",
+    description = "Permanently drop articles with selected words in the title.",
     hosts = {},
     config = {words = "string"}, -- Separated by commas
 

@@ -366,7 +366,12 @@ impl Storage {
     ) -> Result<usize, TransformError> {
         let steps = Transform::parse_list(list)?;
         // A stale client learns that the feed is gone before plugin errors.
-        self.read(move |db| check_feed(db, feed)).await?;
+        let revision = self
+            .read(move |db| {
+                check_feed(db, feed)?;
+                plugin_revision(db)
+            })
+            .await?;
         let manifests = if steps.is_empty() {
             vec![]
         } else {
@@ -374,7 +379,14 @@ impl Storage {
             Transform::manifests(plugins, &steps).await?
         };
         let count = steps.len();
-        self.replace_transforms(feed, steps, manifests).await?;
+        if !self
+            .replace_transforms(feed, steps, manifests, Some(revision))
+            .await?
+        {
+            return Err(invalid(
+                "plugin files or assignments changed, try again".into(),
+            ));
+        }
         Ok(count)
     }
 
@@ -384,7 +396,9 @@ impl Storage {
         feed: Option<i64>,
         steps: Vec<Transform>,
     ) -> Result<(), StorageError> {
-        self.replace_transforms(feed, steps, vec![]).await
+        self.replace_transforms(feed, steps, vec![], None)
+            .await
+            .map(|_| ())
     }
 
     async fn replace_transforms(
@@ -392,7 +406,8 @@ impl Storage {
         feed: Option<i64>,
         steps: Vec<Transform>,
         manifests: Vec<Manifest>,
-    ) -> Result<(), StorageError> {
+        revision: Option<i64>,
+    ) -> Result<bool, StorageError> {
         let mut observed = BTreeSet::new();
         let mut incoming = BTreeMap::new();
         for manifest in manifests {
@@ -402,6 +417,13 @@ impl Storage {
         self.write(move |db| {
             let tx = db.transaction()?;
             check_feed(&tx, feed)?;
+            // Never save declarations validated before another process replaced
+            // or removed the file, even if that process won by just one commit.
+            if let Some(before) = revision
+                && before != plugin_revision(&tx)?
+            {
+                return Ok(false);
+            }
             tx.execute("DELETE FROM transforms WHERE feed_id IS ?", [feed])?;
             for (position, step) in steps.into_iter().enumerate() {
                 tx.execute(
@@ -418,10 +440,15 @@ impl Storage {
                     }
                 }
             }
-            tx.commit()
+            tx.commit()?;
+            Ok(true)
         })
         .await
     }
+}
+
+pub(super) fn plugin_revision(db: &rusqlite::Connection) -> rusqlite::Result<i64> {
+    db.query_row("SELECT transforms FROM library_changes", [], |r| r.get(0))
 }
 
 fn check_feed(db: &rusqlite::Connection, feed: Option<i64>) -> rusqlite::Result<()> {

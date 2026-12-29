@@ -73,6 +73,7 @@ pub(super) async fn evaluate(
     source: &[u8],
     hook: Option<Hook>,
     input: Option<Input<'_>>,
+    approval: Option<&super::Approval>,
     rate_limit: &mut Option<crate::http::RateLimit>,
 ) -> Output {
     let _process = PROCESSES.acquire().await.unwrap();
@@ -167,8 +168,11 @@ pub(super) async fn evaluate(
                     let start = tokio::time::Instant::now();
                     let result = match input.as_ref().and_then(|i| i.host) {
                         Some(host) => {
-                            tokio::time::timeout(waits, host.serve(name, request, line, rate_limit))
-                                .await
+                            tokio::time::timeout(
+                                waits,
+                                host.serve(name, request, line, approval, rate_limit),
+                            )
+                            .await
                         }
                         None => Ok(Err("host unavailable".into())),
                     };

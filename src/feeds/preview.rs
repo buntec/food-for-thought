@@ -32,6 +32,7 @@ fn open(dir: &Path) -> Result<Connection, StorageError> {
 }
 
 /// A source subscription or a transform assignment of one plugin.
+#[derive(serde::Serialize)]
 pub struct Assignment {
     pub name: String,
     pub feed: Option<i64>,
@@ -64,23 +65,7 @@ fn assignments(db: &Connection) -> rusqlite::Result<Inventory> {
         .prepare("SELECT id,last_error FROM feeds WHERE last_error IS NOT NULL ORDER BY id")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
-    let assignments = db
-        .prepare(
-            "SELECT substr(source,8), id, url, 1, config
-        FROM feeds WHERE source GLOB 'plugin:*'
-        UNION ALL SELECT t.name,t.feed_id,f.url,0,t.config
-        FROM transforms t LEFT JOIN feeds f ON t.feed_id=f.id ORDER BY 1,2",
-        )?
-        .query_map([], |r| {
-            Ok(Assignment {
-                name: r.get(0)?,
-                feed: r.get(1)?,
-                url: r.get(2)?,
-                source: r.get(3)?,
-                config: json(r, "config")?,
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
+    let assignments = plugin_uses(db, None)?;
     Ok(Inventory {
         assignments,
         errors,
@@ -129,4 +114,27 @@ pub(super) fn stored_entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
         content: r.get("content")?,
         fields: Default::default(),
     })
+}
+
+pub(crate) fn plugin_uses(
+    db: &Connection,
+    name: Option<&str>,
+) -> rusqlite::Result<Vec<Assignment>> {
+    db
+        .prepare(
+            "SELECT substr(source,8), id, url, 1, config, 0 position
+        FROM feeds WHERE source GLOB 'plugin:*' AND (?1 IS NULL OR source='plugin:'||?1)
+        UNION ALL SELECT t.name,t.feed_id,f.url,0,t.config,t.position
+        FROM transforms t LEFT JOIN feeds f ON t.feed_id=f.id WHERE ?1 IS NULL OR t.name=?1 ORDER BY 1,2,4,6",
+        )?
+        .query_map([name], |r| {
+            Ok(Assignment {
+                name: r.get(0)?,
+                feed: r.get(1)?,
+                url: r.get(2)?,
+                source: r.get(3)?,
+                config: json(r, "config")?,
+            })
+        })?
+        .collect()
 }

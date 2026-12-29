@@ -13,7 +13,7 @@ fft --json --config-dir "$private" plugin new notices
 
 Before installing a tested plugin, inspect the active inventory with `fft --json plugin list | jq 'map(.name)'` (or extract names with Python). Stop if the command fails. A name can be assigned even when its file is missing. Recreating that file can activate code on the next refresh. If the name is taken, choose a fresh one and update the filename, manifest, tests and subscription or assignment together.
 
-With authorization to install, copy only the tested Lua file into the active config directory's `plugins/` subdirectory without overwriting any file. Locate the directory containing `config_file` via `fft --json config`. Verify the installed hook and check for problems in the inventory before use. For test-only requests, skip installation.
+Save a review with `fft --json plugin install --check -- "$plugin" > "$private/review.json"`. Check the source, hosts, uses and field losses privately. With authorization for this code and its hosts, run `fft --json plugin install --review --yes -- "$private/review.json"`. Verify the hash and installed hook and check for problems in the inventory before use. For test-only requests, skip installation. In a repository checkout, examples live in `examples/plugins/`.
 
 ## Extract the notices
 

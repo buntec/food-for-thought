@@ -3067,6 +3067,55 @@ mod subscriptions {
     }
 
     #[tokio::test]
+    async fn plugin_install_review_update_and_remove() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let source = "examples/plugins/hackernews.lua";
+        let review = run(root, &["plugin", "install", source, "--check"], 0).await;
+        assert_eq!(review["saved"], false);
+        assert_eq!(review["review"]["manifest"]["name"], "hackernews");
+        assert!(!root.join("config/plugins").exists());
+        let err = run(root, &["plugin", "install", source], 1).await;
+        assert!(err["error"].as_str().unwrap().contains("--yes"));
+        let snapshot = root.join("review.json");
+        std::fs::write(&snapshot, review.to_string()).unwrap();
+        let resume = [
+            "plugin",
+            "install",
+            "--review",
+            snapshot.to_str().unwrap(),
+            "--yes",
+        ];
+        let saved = run(root, &resume, 0).await;
+        run(root, &resume, 1).await;
+        assert_eq!(saved["saved"], true);
+        let list = run(root, &["plugin", "list"], 0).await;
+        assert_eq!(list[0]["version"], review["review"]["candidate"]["hash"]);
+        assert_eq!(list[0]["origin"], "file");
+        let file = root.join("config/plugins/hackernews.lua");
+        std::fs::write(&file, "broken").unwrap();
+        let err = run(root, &["plugin", "install", source, "--yes"], 1).await;
+        assert!(err["error"].as_str().unwrap().contains("--overwrite"));
+        run(
+            root,
+            &["plugin", "install", source, "--yes", "--overwrite"],
+            0,
+        )
+        .await;
+        run(root, &["plugin", "update", "hackernews", "--check"], 1).await;
+        run(root, &["plugin", "remove", "hackernews"], 1).await;
+        run(
+            root,
+            &["plugin", "remove", "hackernews", "--yes", "--hash", "wrong"],
+            1,
+        )
+        .await;
+        assert!(file.exists());
+        run(root, &["plugin", "remove", "hackernews", "--yes"], 0).await;
+        assert!(!file.exists());
+    }
+
+    #[tokio::test]
     async fn plugin_tools_create_record_and_replay() {
         use std::fs;
         let tmp = tempfile::tempdir().unwrap();

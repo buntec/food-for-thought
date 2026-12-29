@@ -46,16 +46,13 @@ under `fields` where available and saves nothing.
 ```sh
 fft list
 fft plugin test examples/plugins/hackernews.lua --feed 12 --json
-fft config
 ```
 
-To opt in, replace `$HOME/.config/fft` with the directory of the `config.toml` file shown by
-`fft config`. Copy the file under its original name and check the feed's current transforms.
+To opt in, [review and install](../docs/cli.md#install-update-or-remove-a-plugin) the file and check
+the feed's current transforms.
 
 ```sh
-config="$HOME/.config/fft"
-mkdir -p "$config/plugins"
-cp -i examples/plugins/hackernews.lua "$config/plugins/"
+fft plugin install examples/plugins/hackernews.lua
 fft transforms 12 --json
 ```
 

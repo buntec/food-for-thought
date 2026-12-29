@@ -56,6 +56,8 @@ fn bindings() -> String {
         crate::plugins::PluginUsage,
         crate::feeds::FieldType,
         crate::feeds::FieldDefinition,
+        crate::plugins::Origin,
+        crate::plugins::FileState,
         crate::plugins::PluginInfo,
         crate::tailscale::ProblemCode,
         crate::tailscale::Problem,

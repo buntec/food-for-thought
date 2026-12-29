@@ -1,4 +1,5 @@
 --!strict
+-- fft plugin install examples/plugins/topics.lua
 -- A transform that tags: adds a tag to entries with any of the given words in the title.
 -- List it once per tag. --set replaces the whole global list, so include the
 -- transforms from fft transforms --all --json that you want to keep:
@@ -10,6 +11,7 @@
 return {
     api_version = 1,
     name = "topics",
+    description = "Tag articles by words in the title.",
     hosts = {},
     config = {tag = "string", words = "string"}, -- Words separated by commas
 

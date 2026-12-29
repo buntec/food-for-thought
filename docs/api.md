@@ -348,7 +348,9 @@ leaves subscriptions and existing articles alone. Options can hold secrets, such
 
 To read a plugin's declaration, fft runs the top level of its file in the [plugin sandbox](architecture.md#plugins),
 as the CLI does. These routes never call a `fetch` or `transform` hook. GET /plugins loads every `.lua` file in
-the config directory's `plugins` folder. `hooks` has `fetch` for a
+the config directory's `plugins` folder. The [CLI inventory](cli.md#develop-a-plugin) describes
+`description`, `origin`, file state, version, host approvals and reasons blocking installation or removal.
+Treat origin URLs as private. `hooks` has `fetch` for a
 source and `transform` for a transform, or both. `config` declares the options by name, with type `string`,
 `number` or `boolean`, ending in `?` if optional. `fields` maps qualified article keys such as
 `scores.points` to their [declarations](plugin-api.md#articlefield) with `type` and `label`. It is empty if no
@@ -360,7 +362,7 @@ text. There are no routes to create, edit or test plugin files. Use the [CLI](cl
 machine running fft for that.
 
 Changes to either list send a `transforms` [live update](#live-updates), from the CLI too. Assignments and
-problems also change with `feeds` and `refresh` events. Plugin files can change at any time without an event.
+problems also change with `feeds` and `refresh` events. Managed installs, updates and removals also send `transforms`. Manual file edits can occur without an event.
 
 ## Tailscale
 
