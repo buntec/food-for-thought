@@ -183,7 +183,9 @@ test('a live file change keeps focus in plugin settings when a focused row disap
   library.send({ type: 'transforms' })
   await expect(page.getByText('No plugins installed.')).toBeVisible()
   await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click()
-  await expect(page.getByRole('region', { name: 'Manage plugins' })).toBeFocused()
+  await expect(page.getByRole('alertdialog')).toHaveCount(0)
+  // Astryx may restore focus to a nearby action if the opener is gone.
+  await expect(page.getByRole('dialog', { name: 'Manage plugins' }).locator(':focus')).toHaveCount(1)
 })
 
 test('a live file change invalidates the open removal confirmation', async ({ page }) => {
