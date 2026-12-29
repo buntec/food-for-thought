@@ -167,6 +167,25 @@ test('a transforms event alone refreshes a feed’s field catalog', async ({ pag
   await expect(columns).toHaveCount(0)
 })
 
+test('a live file change keeps focus in plugin settings when a focused row disappears', async ({ page }) => {
+  const state = await pluginLists(page, [score])
+  await openPluginSettings(page)
+  await page.getByRole('button', { name: 'Remove…' }).focus()
+  state.plugins = []
+  library.send({ type: 'transforms' })
+  await expect(page.getByText('No plugins installed.')).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Manage plugins' })).toBeFocused()
+
+  state.plugins = [score]
+  library.send({ type: 'transforms' })
+  await page.getByRole('button', { name: 'Remove…' }).click()
+  state.plugins = []
+  library.send({ type: 'transforms' })
+  await expect(page.getByText('No plugins installed.')).toBeVisible()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click()
+  await expect(page.getByRole('region', { name: 'Manage plugins' })).toBeFocused()
+})
+
 test('a live file change invalidates the open removal confirmation', async ({ page }) => {
   const state = await pluginLists(page, [score])
   await openPluginSettings(page)

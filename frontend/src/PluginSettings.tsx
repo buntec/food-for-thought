@@ -1,5 +1,5 @@
 // Dialog adapted from Astryx's DialogFormDialog, copyright Meta Platforms, Inc. and affiliates.
-import { useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { AlertDialog } from '@astryxdesign/core/AlertDialog'
 import { Banner } from '@astryxdesign/core/Banner'
@@ -61,14 +61,17 @@ function Inventory({ feeds, close }: { feeds: Feed[], close: () => void }) {
     content.current?.focus({ preventScroll: true })
     content.current?.scrollIntoView({ block: 'start' })
   }
+  // A live update or an edit can remove the focused action or the launcher
+  // of a nested dialog. Leave the usual focus restoration alone otherwise.
+  function restoreFocus() {
+    if (document.activeElement === document.body && content.current?.closest('dialog')?.open) showTop()
+  }
+  useLayoutEffect(restoreFocus, [inventory.data, inventory.error])
   function returnToList() {
     setReview(undefined)
     setEditing(undefined)
     remove.reset()
-    // An edit can remove the very link or button that opened the dialog.
-    requestAnimationFrame(() => {
-      if (document.activeElement === document.body) showTop()
-    })
+    requestAnimationFrame(restoreFocus)
   }
   const library = { byId: namedFeeds(feeds), edit: setEditing }
   const forget = confirm?.version.startsWith('record:')
@@ -109,7 +112,11 @@ function Inventory({ feeds, close }: { feeds: Feed[], close: () => void }) {
       </VStack>
       <PluginListDialog isOpen={editing !== undefined} feed={editing ?? null} feeds={feeds} onClose={returnToList} />
       {review && <InstallPluginDialog update={review.update} feeds={feeds} onClose={returnToList} />}
-      <AlertDialog ref={alert} isOpen={confirmOpen} onOpenChange={open => { if (!remove.isPending) setConfirmOpen(open) }}
+      <AlertDialog ref={alert} isOpen={confirmOpen} onOpenChange={open => {
+        if (remove.isPending) return
+        if (!open) alert.current?.addEventListener('close', restoreFocus, { once: true })
+        setConfirmOpen(open)
+      }}
         title={forget ? 'Forget install record?' : 'Remove plugin?'}
         description={confirm && forget
           ? 'Forget the install record for ' + visibleText(confirm.name) + '? Any symbolic link and its target stay in place. The linked plugin can then contact all hosts it declares, even after changes.'
