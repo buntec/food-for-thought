@@ -364,7 +364,8 @@ problems also change with `feeds` and `refresh` events. Plugin files can change 
 
 ### Fill in fields from stored articles
 
-POST /feeds/{id}/extract-fields accepts an `ExtractionRequest` and returns an `ExtractionPage`.
+POST /feeds/{id}/extract-fields accepts an `ExtractionRequest` JSON object and returns an `ExtractionPage`.
+Only a named `"apply": true` can save changes. Positional arrays are rejected.
 It runs one assigned transform on the articles already in the library, with the
 [same rules as the CLI](ingestion.md#stored-article-extraction-t523). No fetching, network,
 plugin storage, edits to article text or tags, or article removal. Omitted values leave existing fields alone.

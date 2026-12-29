@@ -106,8 +106,15 @@ pub(super) async fn extract(
     Extension(db): Db,
     Extension(scheduler): Extension<Scheduler>,
     Path(feed_id): Path<i64>,
-    Json(input): Json<ExtractionRequest>,
+    Json(body): Json<Box<serde_json::value::RawValue>>,
 ) -> Result<Json<ExtractionPage>, ApiError> {
+    // Serde also accepts positional arrays for structs. Only a named
+    // "apply": true in an object may authorize a write.
+    if !body.get().starts_with('{') {
+        return Err(Code::InvalidRequest.into());
+    }
+    let input: ExtractionRequest =
+        serde_json::from_str(body.get()).map_err(|_| Code::InvalidRequest)?;
     let request = ExtractFields {
         feed_id,
         plugin: input.plugin,

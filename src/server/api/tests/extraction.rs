@@ -188,6 +188,21 @@ async fn preview_apply_page_and_repeat() {
 }
 
 #[tokio::test]
+async fn saving_requires_a_named_apply_flag() {
+    let lib = Library::new().await;
+    let preview = lib.preview().await;
+    let token = &preview["token"];
+    let positional = json!(["score", 1, null, true, token]);
+    assert_eq!(lib.post(positional, 400).await["code"], "invalid_request");
+    let named = lib
+        .post(json!({"plugin":"score","limit":1,"token":token}), 200)
+        .await;
+    assert_eq!(named["preview"], true);
+    assert_eq!(named["updated"], 1);
+    assert!(lib.saved().await.is_empty());
+}
+
+#[tokio::test]
 async fn validates_requests_and_prioritizes_stale_runs() {
     let lib = Library::new().await;
     for body in [
