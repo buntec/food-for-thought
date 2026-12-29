@@ -346,3 +346,12 @@ test('an unexpected install response cannot report success or reuse the review',
   await expect(button(page, 'Review again')).toBeEnabled()
   await expect.poll(() => requests).toEqual(['/api/plugins/inspect', '/api/plugins/install', '/api/plugins'])
 })
+
+test('an unrecognized proxy error keeps the plugin chooser usable', async ({ page }) => {
+  await start(page)
+  await page.route('**/api/plugins/inspect', route => route.fulfill({ status: 502, json: { code: 'bad_gateway' } }))
+  await address(page).fill(url)
+  await button(page, 'Review').click()
+  await expect(alert(page)).toContainText('Request failed (502)')
+  await expect(address(page)).toBeEditable()
+})

@@ -65,7 +65,7 @@ export function diagnostic(error: Error) {
     return error instanceof TypeError ? 'Check the connection to fft.' : visibleText(error.message)
   }
   const detail = error.detail
-  if (!detail) return visibleText(error.message)
+  if (typeof detail?.message !== 'string') return visibleText(error.message)
   if (detail.code === 'invalid_url') return 'Enter a full address, such as https://example.org/plugin.lua.'
   const help = detail.problem === 'unreachable' ? 'fft couldn’t reach this address.'
     : detail.code === 'fetch_failed' ? 'fft couldn’t download the plugin.'
@@ -74,7 +74,8 @@ export function diagnostic(error: Error) {
   const after = detail.retry_after_seconds
   const message = detail.message.trim().replace(/\.$/, '')
   const reason = message && !/[!?]$/.test(message) ? sentence(message) : message
-  return [help, visibleText(reason), after && `Wait at least ${plural(after, 'second')} before trying again.`].filter(Boolean).join(' ')
+  const wait = typeof after === 'number' && after > 0 ? `Wait at least ${plural(after, 'second')} before trying again.` : ''
+  return [help, visibleText(reason), wait].filter(Boolean).join(' ')
 }
 
 export function origin(from: Origin | null) {
