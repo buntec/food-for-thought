@@ -133,6 +133,10 @@ const test = base.extend<{ library: Library, seed: 'cli' | 'empty' | 'linked' }>
   }, { timeout: 600_000 }],
 })
 
+// Each server starts plugin workers with wall-clock limits. Run one library
+// at a time so these tests don't compete with each other for CPU.
+test.describe.configure({ mode: 'default' })
+
 async function rank(page: Page) {
   await add(page, 'Points', '100')
   await add(page, 'Comments', '20')

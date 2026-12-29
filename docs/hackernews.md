@@ -31,9 +31,10 @@ for the stories already in your library, stay in the feed's **Plugins** dialog.
 
 1. Under **Existing articles**, choose **Preview values…**. Check the sample titles and counts.
    The preview saves nothing.
-2. Choose **Fill in values**. fft works through the articles in batches. If the plugin changes
-   partway through, close the dialog and preview again. Completed batches stay saved.
-3. Select **Choose columns…**, check **Points** and **Comments**, close the picker and choose
+2. Choose **Fill in values**. fft works through the articles in batches. If the dialog shows
+   **Paused**, choose **Retry page**. If the plugin changes, close the dialog and preview again.
+   Completed batches stay saved. See [how to resume after an interruption](getting-started.md#fill-in-values-for-existing-articles).
+3. When fft finishes, select **Choose columns…**, check **Points** and **Comments**, close the picker and choose
    **Done** in each dialog. You can also change these choices from **Columns** above the feed.
    On a phone the counts appear under each headline.
 
@@ -99,8 +100,17 @@ same `--before` value to the preview and apply commands for the next page. Then
 
 For a repeatable example, run `just test-browser hackernews.browser.ts` from a
 [development checkout](development.md), or start a temporary library yourself.
-Use a fresh terminal in the repository root with fft and Python 3 installed.
-The sample serves the feed locally and keeps the site icon check on loopback.
+For the manual sample, you need Python 3 and free ports 8000 and 3001. In a fresh terminal
+at the repository root, [build fft from this checkout](development.md#standalone-release).
+An installed release may lack **Install a plugin…** even if it shows the same version number.
+
+```sh
+just build
+export PATH="$PWD/target/release:$PATH"
+```
+
+In the same terminal, start the temporary library. The sample serves the feed locally and
+keeps the site icon check on loopback.
 
 ```sh
 demo=$(mktemp -d)
