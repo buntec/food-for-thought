@@ -19,16 +19,17 @@ import { Heading, Text } from '@astryxdesign/core/Text'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import type { AddFeed, Choice, Feed, FeedSettings, FeedUrl, Folder, FolderId, FolderName, Subscription } from './api.generated'
 import { FollowPage } from './FollowPage'
+import { PluginListDialog } from './PluginListDialog'
 import { InstallPlugin } from './InstallPlugin'
 import { FolderForm, Transfer } from './ManageLibrary'
-import { Address, Edit, FolderPlus, Refresh as RefreshIcon, Remove, Retention } from './icons'
+import { Address, Edit, FolderPlus, Plugins, Refresh as RefreshIcon, Remove, Retention } from './icons'
 import { advice, every, explain, name, reload, trouble, type useRefresh } from './management'
 import { RequestError, send } from './reading'
 import { RetentionForm } from './Retention'
 import { OpenOnPhone, TailscaleSettings } from './Tailscale'
 
 export type Managing = { action: 'add' } | { action: 'css', url: string, folder: FolderChoice } | { action: 'edit' | 'url' | 'problem', feed: Feed } | { action: 'remove', feed: Feed }
-  | { action: 'retention', feed: Feed } | { action: 'settings' } | { action: 'phone' }
+  | { action: 'retention' | 'plugins', feed: Feed } | { action: 'settings' } | { action: 'phone' }
   | { action: 'folder', folder?: Folder } | { action: 'delete', folder: Folder } | { action: 'transfer' }
 export type Manage = (managing: Managing) => void
 type Refresh = ReturnType<typeof useRefresh>
@@ -302,12 +303,14 @@ export function ManageDialogs({ managing, manage, feeds, refresh, folders, onClo
     removeFolder.reset()
     onClose()
   }
+  const plugins = managing?.action === 'plugins' ? managing.feed : null
   const removing = managing?.action === 'remove' ? managing.feed : null
   const deleting = managing?.action === 'delete' ? managing.folder : null
-  const form = managing && managing.action !== 'remove' && managing.action !== 'delete' ? managing : null
+  const form = managing && !plugins && managing.action !== 'remove' && managing.action !== 'delete' ? managing : null
   // Unlike a form, an explanation follows the feed's current state.
   const explained = form?.action === 'problem' ? feeds.find(feed => feed.id === form.feed.id) : undefined
   return <>
+    <PluginListDialog isOpen={!!plugins} feed={plugins} feeds={feeds} onClose={close} />
     <Dialog isOpen={!!form} onOpenChange={open => { if (!open) close() }}
       purpose={form?.action === 'problem' || form?.action === 'phone' ? 'info' : 'form'} width={480}>
       {form && <Layout header={<DialogHeader onOpenChange={close}
@@ -368,6 +371,7 @@ export const FeedMenu = memo(function FeedMenu({ feed, manage, refresh, isBusy, 
     items={[
       { label: 'Refresh', icon: RefreshIcon, isDisabled: isBusy, onClick: () => refresh(feed) },
       { label: 'Edit…', icon: Edit, onClick: () => manage({ action: 'edit', feed }) },
+      { label: 'Plugins…', icon: Plugins, onClick: () => manage({ action: 'plugins', feed }) },
       { label: 'Retention…', icon: Retention, onClick: () => manage({ action: 'retention', feed }) },
       // The address of a plugin or page belongs to its options.
       ...(feed.source === 'feed' ? [{ label: 'Change address…', icon: Address, onClick: () => manage({ action: 'url', feed }) }] : []),

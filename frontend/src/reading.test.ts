@@ -26,3 +26,19 @@ test('a missing revision cannot start an unconditional edit', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json([])))
   await expect(readTransforms(null)).rejects.toThrow('Missing transform revision')
 })
+
+test('a revision alone cannot make malformed assignments editable', async () => {
+  for (const body of [{}, [null], [{ name: 'label', config: 'private' }]]) {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(body, { headers: { 'X-Transform-Revision': '1' } })))
+    await expect(readTransforms(1)).rejects.toThrow('fft didn’t return a valid plugin list.')
+  }
+})
+
+test('an empty list loads with its revision and a proxy response cannot confirm a save', async () => {
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json([], { headers: { 'X-Transform-Revision': '0' } }))
+    .mockResolvedValueOnce(Response.json({}))
+  vi.stubGlobal('fetch', fetch)
+  const original = await readTransforms(1)
+  expect(original).toEqual({ feed: 1, steps: [], revision: '0' })
+  await expect(saveTransforms(original, [])).rejects.toThrow('confirm')
+})

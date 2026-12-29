@@ -2,6 +2,8 @@ import { createServer, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { expect, test, type BrowserContext, type Page } from '@playwright/test'
 import type { Entry, EntryPage } from '../src/api.generated'
+import { openFeedPlugins } from './layout'
+import { pluginLists, score } from './pluginLists'
 
 // A small library behind a real event stream, shared by every page of the context.
 class Library {
@@ -148,6 +150,54 @@ async function hide(page: Page, hidden: boolean) {
     document.dispatchEvent(new Event('visibilitychange'))
   }, hidden ? 'hidden' : 'visible')
 }
+
+test('a transforms event alone refreshes a feed’s field catalog', async ({ page }) => {
+  await page.goto('/#feed-1/unread')
+  await expect(row(page, 100)).toBeVisible()
+  const columns = page.getByRole('button', { name: 'Columns' })
+  await expect(columns).toHaveCount(0)
+  library.definitions = { 'hn.points': { label: 'Points', type: 'number' } }
+  library.send({ type: 'transforms' })
+  await expect(columns).toBeVisible()
+  library.definitions = {}
+  library.send({ type: 'transforms' })
+  await expect(columns).toHaveCount(0)
+})
+
+test('feed plugins warn about fields added by a refresh during editing', async ({ page }) => {
+  const state = await pluginLists(page, [score], [{ name: 'score', config: { tag: 'old' } }])
+  await openFeedPlugins(page, 'Journal')
+  await page.getByRole('button', { name: 'Remove', exact: true }).click()
+  library.definitions = { 'score.points': { label: 'Points', type: 'number' } }
+  library.entries[0].fields = { 'score.points': 42 }
+  library.requests = []
+  library.send({ type: 'entries', added: 0 })
+  await expect.poll(() => library.requests.some(path => path.startsWith('/api/entries?'))).toBe(true)
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(page.getByRole('alertdialog')).toContainText('Turning off score')
+  expect(state.writes).toHaveLength(0)
+})
+
+test('feed plugins do not redirect keyboard input to another assignment after a live reorder', async ({ page }) => {
+  const steps = ['first', 'second'].map(tag => ({ name: 'score', config: { tag } }))
+  const state = await pluginLists(page, [score], steps)
+  await openFeedPlugins(page, 'Journal')
+  const tag = page.getByRole('textbox', { name: 'tag', exact: true }).first()
+  await tag.focus()
+  state.steps = steps.slice().reverse()
+  state.revision++
+  library.send({ type: 'transforms' })
+  await expect(tag).toHaveValue('second')
+  await expect(page.getByRole('region', { name: '1. score' })).toBeFocused()
+
+  await tag.fill('my edit')
+  state.steps = steps
+  state.revision++
+  library.send({ type: 'transforms' })
+  await expect(page.getByText('The plugin list changed')).toBeVisible()
+  await expect(tag).toHaveValue('my edit')
+  await expect(tag).toBeFocused()
+})
 
 test('field edits refresh the catalog and retained read rows without an arrival', async ({ page }) => {
   library.definitions = { 'hn.points': { label: 'Points', type: 'number' } }
