@@ -2,12 +2,12 @@
 
 | Plugin | Shows |
 | --- | --- |
-| [notices.lua](notices.lua) | A simple scraper. The [tutorial](../docs/plugins.md) builds it step by step |
-| [stories.lua](stories.lua) | Several pages: a listing with "Older" links, and the full text of each story |
-| [releases.lua](releases.lua) | A JSON API, with an option |
-| [mute.lua](mute.lua) | A transform that drops entries by words in the title |
-| [topics.lua](topics.lua) | A transform that tags entries by words in the title |
-| [hackernews.lua](hackernews.lua) | A [Hacker News transform](#hacker-news) that adds numeric Points and Comments columns |
+| [notices.lua](plugins/notices.lua) | A simple scraper. The [tutorial](../docs/plugins.md) builds it step by step |
+| [stories.lua](plugins/stories.lua) | Several pages: a listing with "Older" links, and the full text of each story |
+| [releases.lua](plugins/releases.lua) | A JSON API, with an option |
+| [mute.lua](plugins/mute.lua) | A transform that drops entries by words in the title |
+| [topics.lua](plugins/topics.lua) | A transform that tags entries by words in the title |
+| [hackernews.lua](plugins/hackernews.lua) | A [Hacker News transform](#hacker-news) that adds numeric Points and Comments columns |
 
 The sources read a made-up site in [site](site). To try one, serve the site from the repository's root and leave
 it running:
@@ -19,13 +19,13 @@ python3 -m http.server 8000 --bind 127.0.0.1 --directory examples/site
 Then, in another terminal:
 
 ```sh
-fft plugin test examples/stories.lua --url http://localhost:8000/stories/
+fft plugin test examples/plugins/stories.lua --url http://localhost:8000/stories/
 ```
 
 The `.jsonl` files are saved responses, so this also works without the site:
 
 ```sh
-fft plugin test examples/stories.lua --url http://localhost:8000/stories/ --replay examples/stories.jsonl
+fft plugin test examples/plugins/stories.lua --url http://localhost:8000/stories/ --replay examples/plugins/stories.jsonl
 ```
 
 To use an example as a start for your own plugin, copy it to the `plugins` folder under your
@@ -45,17 +45,14 @@ under `fields` where available and saves nothing.
 
 ```sh
 fft list
-fft plugin test examples/hackernews.lua --feed 12 --json
-fft config
+fft plugin test examples/plugins/hackernews.lua --feed 12 --json
 ```
 
-To opt in, replace `$HOME/.config/fft` with the directory of the `config.toml` file shown by
-`fft config`. Copy the file under its original name and check the feed's current transforms.
+To opt in, [review and install](../docs/cli.md#install-update-or-remove-a-plugin) the file and check
+the feed's current transforms.
 
 ```sh
-config="$HOME/.config/fft"
-mkdir -p "$config/plugins"
-cp -i examples/hackernews.lua "$config/plugins/"
+fft plugin install examples/plugins/hackernews.lua
 fft transforms 12 --json
 ```
 
@@ -128,8 +125,8 @@ CI runs the source examples against their saved responses. After changing the si
 recording and save a new one:
 
 ```sh
-rm examples/stories.jsonl
-fft plugin test examples/stories.lua --url http://localhost:8000/stories/ --save examples/stories.jsonl
+rm examples/plugins/stories.jsonl
+fft plugin test examples/plugins/stories.lua --url http://localhost:8000/stories/ --save examples/plugins/stories.jsonl
 ```
 
 The addresses are `/notices/`, `/stories/` and `/api/releases.json`.

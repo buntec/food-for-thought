@@ -10,6 +10,7 @@ the file on every run, so edits apply from the next refresh without a restart.
 return {
     api_version = 1,
     name = "example",
+    description = "Read articles on a topic.",
     hosts = {"example.org"},
     config = {topic = "string", pages = "number?"},
     fetch = function(ctx: Context): Feed
@@ -24,6 +25,7 @@ return {
 | --- | --- | --- |
 | `api_version` | `number` | Always `1`. See [versioning](#versioning) |
 | `name` | `string` | The filename without `.lua`: 1–64 ASCII letters, digits, `-` or `_`, starting with a letter or digit |
+| `description` | `string?` | One line of plain text. fft trims it. Blank strings and control characters are errors |
 | `hosts` | `{string}` | Every host the plugin fetches from, including those it is redirected to. `{}` if there are none. See below |
 | `config` | `{[string]: string}?` | Options by name. See below |
 | `fields` | `{[string]: ArticleField}?` | [Article fields](#articlefield) by local key, shared by both hooks |
@@ -32,6 +34,10 @@ return {
 
 Types are written as in Luau: `{string}` is an array of strings, and a final `?` marks what you can leave out. Define
 `fetch`, `transform` or both. Any other field is an error.
+
+For [managed installs](cli.md#install-update-or-remove-a-plugin), fft also checks the hosts approved at installation.
+This covers redirects and site icons. A new declaration or an edit cannot grant another host access.
+Review and install the file again to approve a change.
 
 Hosts are exact ASCII names or IPv4 addresses, without a scheme, port, path or wildcard. Upper and lower case are the
 same, and listing a host twice is an error. Each part between dots has 1–63 letters, digits or hyphens, with no hyphen at
@@ -151,7 +157,7 @@ Omit a value with nil or `ctx.json.null`. Undeclared keys are errors even with J
 trimming and never converts between types. For example, use `tonumber` on a score taken from page text.
 The usual fetch and transform error rules apply.
 
-See [hackernews.lua](../examples/hackernews.lua) for a transform that reads two numbers from
+See [hackernews.lua](../examples/plugins/hackernews.lua) for a transform that reads two numbers from
 RSS description HTML, and [the example instructions](../examples/README.md#hacker-news) to try it offline
 or assign it to one subscription.
 
@@ -212,7 +218,7 @@ options. fft keeps them out of its own messages, but writes yours as they are.
 
 Converts a date to Unix seconds. It accepts RFC 3339, RFC 2822 and HTML dates such as `2026-12-18`,
 `2026-12-18T10:00` and `2026-12-18T10:00:00+0100`. A date alone means midnight, and a missing offset means UTC.
-Anything else raises an error, so rewrite other formats first as in [notices.lua](../examples/notices.lua).
+Anything else raises an error, so rewrite other formats first as in [notices.lua](../examples/plugins/notices.lua).
 
 ### `ctx.json.null: any`
 
@@ -311,6 +317,7 @@ Running out of time, calls or total memory ends the run, even inside `pcall`.
 | Limit | Value |
 | --- | --- |
 | Plugin file | 256 KiB |
+| Plugin description | 256 bytes |
 | Plugin name | 64 bytes |
 | Hosts, and options, per plugin | 128 |
 | Article fields per plugin | 16 |

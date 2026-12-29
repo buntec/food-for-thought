@@ -367,6 +367,16 @@ fn data_fields_match() {
         super::Manifest::parse("sample", &plugin).is_ok()
     };
     check_fields("Plugin", &manifest::FIELDS, &samples, parse);
+    let description = |s: &str| {
+        parse(
+            "description",
+            Some(Value::String(lua.create_string(s).unwrap())),
+        )
+    };
+    assert!(description(&"é".repeat(128)));
+    for invalid in [" ", "two\nlines", "a\tb", &"é".repeat(129)] {
+        assert!(!description(invalid));
+    }
 
     let declared = rows("ArticleField");
     assert_eq!(
@@ -507,6 +517,7 @@ fn limits_match() {
         ("Values in", json::ITEMS.to_string()),
         ("Options and entry", bytes(worker::FRAME)),
         ("Plugin file", bytes(super::SOURCE_LIMIT as usize)),
+        ("Plugin description", bytes(manifest::DESCRIPTION_LIMIT)),
         ("Plugin name", bytes(manifest::NAME_LIMIT)),
         ("Hosts, and options", manifest::DECLARATIONS.to_string()),
         ("Article fields", manifest::FIELD_LIMIT.to_string()),

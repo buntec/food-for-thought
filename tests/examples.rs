@@ -18,9 +18,9 @@ fn fft(root: &Path, args: &[&str]) -> Value {
 
 fn replay(name: &str, path: &str, config: &str) -> Value {
     let root = tempfile::tempdir().unwrap();
-    let file = format!("examples/{name}.lua");
+    let file = format!("examples/plugins/{name}.lua");
     let url = format!("{SITE}{path}");
-    let saved = format!("examples/{name}.jsonl");
+    let saved = format!("examples/plugins/{name}.jsonl");
     let args = [
         "plugin", "test", &file, "--url", &url, "--config", config, "--replay", &saved,
     ];
@@ -62,7 +62,7 @@ fn notices_read_one_page() {
 #[test]
 fn notices_survive_an_impossible_date() {
     let root = tempfile::tempdir().unwrap();
-    let saved = fs::read_to_string("examples/notices.jsonl").unwrap();
+    let saved = fs::read_to_string("examples/plugins/notices.jsonl").unwrap();
     let changed = saved.replace("9 December", "31 February");
     assert_ne!(saved, changed);
     let file = root.path().join("saved.jsonl");
@@ -70,7 +70,7 @@ fn notices_survive_an_impossible_date() {
     let args = [
         "plugin",
         "test",
-        "examples/notices.lua",
+        "examples/plugins/notices.lua",
         "--url",
         &format!("{SITE}/notices/"),
         "--replay",
@@ -173,7 +173,7 @@ fn transforms_filter_and_tag() {
     let id = fft(root.path(), &["add", "example.org", "--plugin", "seed"])["id"].to_string();
 
     let transform = |name: &str, config: &str| {
-        let file = format!("examples/{name}.lua");
+        let file = format!("examples/plugins/{name}.lua");
         let args = ["plugin", "test", &file, "--feed", &id, "--config", config];
         fft(root.path(), &args)
     };
@@ -204,7 +204,7 @@ fn transforms_filter_and_tag() {
 fn recordings_match_the_site() {
     let mut sources = BTreeSet::new();
     let mut plugins = BTreeSet::new();
-    for entry in fs::read_dir("examples").unwrap() {
+    for entry in fs::read_dir("examples/plugins").unwrap() {
         let path = entry.unwrap().path();
         let name = path.file_stem().unwrap().to_str().unwrap().to_owned();
         match path.extension().and_then(|e| e.to_str()) {
@@ -236,7 +236,7 @@ fn recordings_match_the_site() {
     assert_eq!(plugins, sources, "add tests and docs for new examples");
     let readme = fs::read_to_string("examples/README.md").unwrap();
     for name in plugins {
-        assert!(readme.contains(&format!("({name}.lua)")), "{name}");
+        assert!(readme.contains(&format!("(plugins/{name}.lua)")), "{name}");
     }
 }
 
@@ -248,13 +248,13 @@ fn tutorial_ends_with_the_example() {
         .skip(1)
         .map(|block| block.split("```").next().unwrap())
         .collect();
-    let example = fs::read_to_string("examples/notices.lua").unwrap();
+    let example = fs::read_to_string("examples/plugins/notices.lua").unwrap();
     // The example starts with two comments about itself.
     let code = example.split_once("\n\n").unwrap().1;
     assert!(
         blocks
             .iter()
             .any(|b| b.strip_prefix("--!strict\n").map(str::trim) == Some(code.trim())),
-        "docs/plugins.md must contain examples/notices.lua"
+        "docs/plugins.md must contain examples/plugins/notices.lua"
     );
 }

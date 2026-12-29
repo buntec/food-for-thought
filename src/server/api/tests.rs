@@ -60,6 +60,8 @@ fn bindings() -> String {
         crate::plugins::PluginUsage,
         crate::feeds::FieldType,
         crate::feeds::FieldDefinition,
+        crate::plugins::Origin,
+        crate::plugins::FileState,
         crate::plugins::PluginInfo,
         crate::tailscale::ProblemCode,
         crate::tailscale::Problem,
@@ -1297,6 +1299,12 @@ async fn transform_lists_count_as_changes_and_need_a_plugin_runtime() {
 
 #[test]
 fn config_conflicts_say_which_one() {
+    let save = ApiError::from(crate::feeds::TransformError::Conflict);
+    assert!(matches!(save.code, Code::Conflict));
+    assert_eq!(
+        save.message,
+        "plugin files or assignments changed, try again"
+    );
     let taken = ApiError::from(ConfigError::Taken(2));
     let stale = ApiError::from(ConfigError::Conflict);
     assert!(matches!(taken.code, Code::Conflict) && matches!(stale.code, Code::Conflict));

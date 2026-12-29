@@ -1,4 +1,5 @@
 --!strict
+-- fft plugin install examples/plugins/hackernews.lua
 -- Assign to the https://hnrss.org/frontpage feed. The RSS comments element
 -- links to the discussion. Both counts are in the description HTML.
 
@@ -14,6 +15,7 @@ end
 return {
     api_version = 1,
     name = "hackernews",
+    description = "Add points and comment counts to Hacker News articles.",
     hosts = {},
     fields = {
         points = {type = "number", label = "Points"},

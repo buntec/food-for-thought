@@ -69,7 +69,7 @@ are missing from `frontend/dist`.
 After changing what plugins can use, or a limit, update `src/plugin/fft.d.luau` and
 [plugin-api.md](plugin-api.md). The tests in `src/plugins/reference.rs` fail until both match the code.
 Keep the [versioning promise](plugin-api.md#versioning). The [examples](../examples/README.md) run against
-saved responses, and the last listing in the [tutorial](plugins.md) is `examples/notices.lua`.
+saved responses, and the last listing in the [tutorial](plugins.md) is `examples/plugins/notices.lua`.
 
 ## User docs
 

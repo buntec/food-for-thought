@@ -92,7 +92,12 @@ and password hash. Docker initializes the config volume with
 copy out the file with `docker compose cp fft:/config/config.toml .`.
 After editing, copy it back with `docker compose cp config.toml fft:/config/config.toml`
 and run `docker compose restart fft`. Make sure files are readable by 65532.
-Install trusted plugins the same way under `/config/plugins/`.
+For a trusted plugin, run `docker compose exec fft /opt/fft/fft plugin install URL` and
+[review the source and hosts](cli.md#install-update-or-remove-a-plugin). For a file, first copy it
+to a temporary location with `docker compose cp example.lua fft:/tmp/example.lua`, then use
+`docker compose exec fft /opt/fft/fft plugin install /tmp/example.lua`. The installed file
+lives under `/config/plugins/` and its approval under `/data/plugin-installs/`. Both must be writable
+by 65532. No restart is needed for a plugin change.
 Keep the first listener on the wildcard address with password auth. The health
 check validates the stored password hash, then asks for `/api/health` and
 expects the unauthenticated 401 response.

@@ -80,6 +80,7 @@ impl Host {
         &self,
         request: String,
         hosts: Vec<String>,
+        approval: Option<&super::Approval>,
         rate_limit: &mut Option<RateLimit>,
     ) -> Reply {
         let cached = self
@@ -94,8 +95,22 @@ impl Host {
             .http
             .trusting(hosts.iter().map(String::as_str))
             .get_until(&request, scoped, |url, _| {
-                let host = url.host_str().unwrap_or_default();
-                std::future::ready((!declares(&hosts, url)).then(|| undeclared_host(host)))
+                let host = url.host_str().unwrap_or_default().to_owned();
+                let declared = declares(&hosts, url);
+                async move {
+                    if !declared {
+                        return Some(undeclared_host(&host));
+                    }
+                    if let Some(cap) = approval
+                        && !cap.allows(&host).await
+                    {
+                        return Some(format!(
+                            "unapproved host: {host}. {}",
+                            super::files::approval_hint(cap.link)
+                        ));
+                    }
+                    None
+                }
             })
             .await
             .map_err(|e| e.to_string())?
@@ -159,6 +174,7 @@ impl Host {
         name: &str,
         request: Request,
         line: usize,
+        approval: Option<&super::Approval>,
         rate_limit: &mut Option<RateLimit>,
     ) -> Reply {
         let db = match &self.backend {
@@ -170,13 +186,13 @@ impl Host {
                 if let Some(reply) = state.lock().unwrap().replay(&url, &hosts, line) {
                     return reply;
                 }
-                let reply = self.get(url.clone(), hosts, rate_limit).await;
+                let reply = self.get(url.clone(), hosts, approval, rate_limit).await;
                 return state.lock().unwrap().record(url, reply, line);
             }
         };
         let plugin = name.to_owned();
         let result = match request {
-            Request::Get { url, hosts } => return self.get(url, hosts, rate_limit).await,
+            Request::Get { url, hosts } => return self.get(url, hosts, approval, rate_limit).await,
             Request::Log(message) => {
                 tracing::info!(%plugin,?message,"plugin");
                 None
@@ -261,7 +277,10 @@ mod tests {
         let fetch = |path: &str| {
             let url = format!("{base}/{path}");
             let host = &host;
-            async move { host.get(url, vec!["127.0.0.1".into()], &mut None).await }
+            async move {
+                host.get(url, vec!["127.0.0.1".into()], None, &mut None)
+                    .await
+            }
         };
         fetch("private").await.unwrap();
         assert!(host.cache.lock().unwrap().is_empty());
@@ -274,7 +293,7 @@ mod tests {
         }
         assert_eq!(host.cache.lock().unwrap().len(), 2);
         let error = host
-            .get(format!("{base}/large?2"), vec![], &mut None)
+            .get(format!("{base}/large?2"), vec![], None, &mut None)
             .await
             .unwrap_err();
         assert!(error.contains("undeclared host"));

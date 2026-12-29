@@ -29,7 +29,7 @@ generation() {
           pkgs = import nixpkgs { inherit system; config.allowDeprecatedx86_64Darwin = true; };
           modules = [ flake.homeModules.default {
             home = { username = \"$USER\"; homeDirectory = \"$work/home\"; stateVersion = \"26.05\"; };
-            programs.fft = { enable = true; plugins.stories = flake + \"/examples/stories.lua\"; $2 };
+            programs.fft = { enable = true; plugins.stories = flake + \"/examples/plugins/stories.lua\"; $2 };
           } ];
         }).activationPackage"
 }

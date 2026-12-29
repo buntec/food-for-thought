@@ -192,6 +192,10 @@ impl HttpClient {
         self.trusting(url.as_ref().and_then(Url::host_str))
     }
 
+    pub(crate) fn allows_local(&self, host: &str) -> bool {
+        self.trust.allows(host)
+    }
+
     /// Whether the name alone shows that this host is local, and nobody trusts it.
     pub(crate) fn refuses(&self, host: &str) -> bool {
         network::is_local_host(host) && !self.trust.allows(host)
@@ -278,11 +282,13 @@ impl HttpClient {
             {
                 return Err(HttpError::InvalidUrl);
             }
+            let limit = self.limit(url.host_str().ok_or(HttpError::InvalidUrl)?);
+            let _permit = limit.acquire().await.expect("host semaphore never closed");
+            // Plugin approval can be revoked while a request waits for the host.
+            // Check after queueing and before any DNS lookup, on every hop.
             if let Some(value) = stop(&url, permanent && permanent_url.is_some()).await {
                 return Ok(std::ops::ControlFlow::Break(value));
             }
-            let limit = self.limit(url.host_str().ok_or(HttpError::InvalidUrl)?);
-            let _permit = limit.acquire().await.expect("host semaphore never closed");
             // Only charge network time, including earlier redirect hops.
             let started = tokio::time::Instant::now();
             let client = match tokio::time::timeout(remaining, self.client(&url)).await {
@@ -407,6 +413,23 @@ mod tests {
         );
         drop(permits);
         assert_eq!(queued.await.unwrap().body, b"ok");
+    }
+
+    #[tokio::test]
+    async fn a_queued_request_honors_revocation_before_dispatch() {
+        let url = serve(Router::new().route("/", get(|| async { "sent" }))).await;
+        let client = client();
+        let limit = client.limit("127.0.0.1");
+        let permits = limit.acquire_many(PER_HOST as u32).await.unwrap();
+        let revoked = std::cell::Cell::new(false);
+        let queued = client.get_until(&url, None, |_, _| {
+            std::future::ready(revoked.get().then_some(()))
+        });
+        tokio::pin!(queued);
+        assert!(futures_util::FutureExt::now_or_never(queued.as_mut()).is_none());
+        revoked.set(true);
+        drop(permits);
+        assert!(queued.await.unwrap().is_break());
     }
 
     #[tokio::test]

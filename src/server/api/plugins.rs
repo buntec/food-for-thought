@@ -44,15 +44,24 @@ async fn replace(
     list: &str,
 ) -> Result<Status, ApiError> {
     db.assign_transforms(scheduler.plugin_files(), feed, list)
-        .await
-        .map_err(|error| match error {
+        .await?;
+    Ok(Status::NO_CONTENT)
+}
+
+impl From<TransformError> for ApiError {
+    fn from(error: TransformError) -> Self {
+        match error {
+            TransformError::Conflict => ApiError {
+                message: error.to_string(),
+                ..Code::Conflict.into()
+            },
             TransformError::Invalid(message) => ApiError {
                 message,
                 ..Code::InvalidRequest.into()
             },
             TransformError::Storage(error) => error.into(),
-        })?;
-    Ok(Status::NO_CONTENT)
+        }
+    }
 }
 
 pub(super) async fn list(

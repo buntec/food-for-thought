@@ -484,7 +484,7 @@ async fn hackernews_reads_rss_descriptions_and_updates_the_same_story() {
     let db = &lib.db;
     let plugins = &lib.source.plugins;
     std::fs::copy(
-        "examples/hackernews.lua",
+        "examples/plugins/hackernews.lua",
         plugins.directory().join("hackernews.lua"),
     )
     .unwrap();
@@ -568,7 +568,7 @@ async fn hackernews_extracts_stored_pages_without_refresh_and_retries_interrupte
     let db = &lib.db;
     let plugins = &lib.source.plugins;
     std::fs::copy(
-        "examples/hackernews.lua",
+        "examples/plugins/hackernews.lua",
         plugins.directory().join("hackernews.lua"),
     )
     .unwrap();

@@ -343,12 +343,15 @@ A PUT replaces the whole list. Send `[]` to clear it. Each Transform has the plu
 array of objects without repeated fields, and each plugin file must load, have a transform hook and declare the
 options given. `config.url` is supplied by fft. A rejected list returns `invalid_request` and leaves the stored
 list as it was. The message is the CLI's. It names `transform N` if the Nth assignment is at fault, and has
-spaces for control characters. A missing feed returns 404 before the plugins are checked. Changing the list
+spaces for control characters. If a plugin or assignment changes during validation, the save returns
+409 `conflict`. Reload the list before retrying. A missing feed returns 404 before the plugins are checked. Changing the list
 leaves subscriptions and existing articles alone. Options can hold secrets, such as tokens.
 
 To read a plugin's declaration, fft runs the top level of its file in the [plugin sandbox](architecture.md#plugins),
 as the CLI does. These routes never call a `fetch` or `transform` hook. GET /plugins loads every `.lua` file in
-the config directory's `plugins` folder. `hooks` has `fetch` for a
+the config directory's `plugins` folder. The [CLI inventory](cli.md#develop-a-plugin) describes
+`description`, `origin`, file state, version, host approvals and reasons blocking installation or removal.
+Treat origin URLs as private. `hooks` has `fetch` for a
 source and `transform` for a transform, or both. `config` declares the options by name, with type `string`,
 `number` or `boolean`, ending in `?` if optional. `fields` maps qualified article keys such as
 `scores.points` to their [declarations](plugin-api.md#articlefield) with `type` and `label`. It is empty if no
@@ -360,7 +363,7 @@ text. There are no routes to create, edit or test plugin files. Use the [CLI](cl
 machine running fft for that.
 
 Changes to either list send a `transforms` [live update](#live-updates), from the CLI too. Assignments and
-problems also change with `feeds` and `refresh` events. Plugin files can change at any time without an event.
+problems also change with `feeds` and `refresh` events. Managed installs, updates and removals also send `transforms`. Manual file edits can occur without an event.
 
 ### Fill in fields from stored articles
 
@@ -406,7 +409,8 @@ A missing feed returns `not_found`. A missing required token or invalid limit or
 `invalid_request`. An initial preview also returns `invalid_request` if the plugin isn't assigned
 exactly once across the two lists or its fields are missing or differ from the catalog.
 A mismatched token, changed plugin file, transform list change anywhere in the library or server
-restart requires a **fresh preview** (`conflict`, 409). This takes precedence over revalidating
+restart requires a **fresh preview** (`conflict`, 409). Managed plugin installs, updates and
+removals also invalidate previews, even when the source bytes stay the same. This takes precedence over revalidating
 a changed assignment. Only saved changes send an [entries event](#live-updates), with zero arrivals.
 
 ## Tailscale

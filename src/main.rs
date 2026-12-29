@@ -75,6 +75,8 @@ enum Command {
 
 #[derive(Debug, thiserror::Error)]
 enum CliError {
+    #[error(transparent)]
+    Plugin(#[from] fft_core::plugins::InstallError),
     #[error("cannot initialize logging: {0}")]
     Logging(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("cannot start runtime: {0}")]
@@ -115,7 +117,9 @@ fn run(cli: Cli) -> Result<(), CliError> {
     // Validate paths after clap has resolved global flags over environment values.
     let paths = Paths::resolve(cli.config_dir.map(Into::into), cli.data_dir.map(Into::into))?;
     let plugins = || {
-        std::env::current_exe().map(|exe| fft_core::plugins::Plugins::new(&paths.config_dir, exe))
+        std::env::current_exe().map(|exe| {
+            fft_core::plugins::Plugins::for_library(&paths.config_dir, &paths.data_dir, exe)
+        })
     };
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if let Command::Service(action) = cli.command {

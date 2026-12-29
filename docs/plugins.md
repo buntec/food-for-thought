@@ -9,6 +9,9 @@ repository, Python 3 to serve the site, and a text editor.
 - [Write a plugin](#write-a-plugin)
 - [Set up your editor](#set-up-your-editor)
 
+Already have a plugin? Use `fft plugin install FILE` or `fft plugin install URL`.
+Check the source, hosts and existing uses before confirming. Follow the
+[CLI guide](cli.md#install-update-or-remove-a-plugin) to update or remove it.
 For everything a plugin can use, see the [API reference](plugin-api.md).
 
 ## Set up
@@ -139,6 +142,7 @@ One of the four links isn't a notice. Replace the whole file with this version, 
 return {
     api_version = 1,
     name = "notices",
+    description = "Read dated notices from the example site.",
     hosts = {"localhost"},
 
     fetch = function(ctx: Context): Feed
@@ -195,6 +199,7 @@ end
 return {
     api_version = 1,
     name = "notices",
+    description = "Read dated notices from the example site.",
     hosts = {"localhost"},
 
     fetch = function(ctx: Context): Feed
@@ -284,15 +289,16 @@ fft transforms 2 --set '[{"name":"harbour"}]'
 stay as they are.
 
 Transforms can also add [typed article fields](plugin-api.md#articlefield) to an ordinary RSS feed.
-The [Hacker News example](../examples/README.md#hacker-news) shows how to test, copy and assign
+The [Hacker News example](../examples/README.md#hacker-news) shows how to test, install and assign
 a transform to your existing front page subscription. It reads Points and Comments from the HTML
 in `entry.content` without fetching the linked pages. Run `fft refresh ID` or wait for the next refresh.
 Existing stories acquire values when the publisher changes them. Counts stop updating when a story leaves the feed.
 
 ### 7. Clean up
 
-Stop the site with Ctrl-C. Copy anything you want to keep to the `plugins` folder of your real
-[config directory](configuration.md#config-file-and-directories), then delete the tutorial's directory:
+Stop the site with Ctrl-C. To keep a plugin, install it in your usual library from a separate
+terminal, using the full path shown by `fft plugin new`. For example, run `fft plugin install /path/to/notices.lua`.
+Then delete the tutorial's directory:
 
 ```sh
 rm -r "$TUTORIAL"

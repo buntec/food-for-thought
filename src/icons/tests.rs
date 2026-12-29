@@ -77,7 +77,7 @@ impl Web {
     }
 
     async fn find(&self, site: &Site) -> Found {
-        find(HttpClient::new().unwrap().background(), None, site).await
+        find(HttpClient::new().unwrap().background(), None, None, site).await
     }
 }
 
@@ -243,7 +243,7 @@ impl Library {
         let http = HttpClient::new().unwrap().background();
         let mut count = 0;
         while let Some(site) = self.db.claim_icon(now).await.unwrap() {
-            let found = find(http.clone(), None, &site).await;
+            let found = find(http.clone(), None, None, &site).await;
             self.db.store_icon(site, found, now).await.unwrap();
             count += 1;
         }
@@ -539,11 +539,11 @@ async fn plugin_hosts_limit_pages_icons_and_redirects() {
     site.source = "plugin:news".into();
     web.set("/favicon.ico", png(64));
     let http = HttpClient::new().unwrap().background();
-    let found = find(http.clone(), Some(vec![]), &site).await;
+    let found = find(http.clone(), Some(vec![]), None, &site).await;
     assert!(found.icon.is_none() && !found.is_final);
     assert_eq!(web.requests(), [""; 0]);
     let hosts = Some(vec!["127.0.0.1".into()]);
-    assert!(find(http, hosts, &site).await.icon.is_some());
+    assert!(find(http, hosts, None, &site).await.icon.is_some());
 }
 
 #[tokio::test]
@@ -588,4 +588,29 @@ async fn sites_cannot_lead_to_other_local_hosts() {
             .iter()
             .any(|path| path == "/secret.png" || path == "/blog/")
     );
+}
+
+#[tokio::test]
+async fn managed_icon_checks_require_approval_even_after_an_edit() {
+    let web = Web::start().await;
+    let mut site = web.site();
+    site.source = "plugin:news".into();
+    web.set("/favicon.ico", png(64));
+    let http = HttpClient::new().unwrap().background();
+    let dir = tempfile::tempdir().unwrap();
+    let db = Storage::open(dir.path()).await.unwrap();
+    let plugins = Plugins::new(dir.path(), Default::default());
+    let source = "return {api_version=1,name='news',hosts={},fetch=function() end}";
+    let empty = plugins.inspect(&db, source.as_bytes()).await.unwrap();
+    plugins.install(&db, empty.candidate, false).await.unwrap();
+    let edited = source.replace("hosts={}", "hosts={'127.0.0.1'}");
+    std::fs::write(plugins.directory().join("news.lua"), &edited).unwrap();
+    let found = check(http.clone(), &plugins, &site).await;
+    assert!(found.icon.is_none() && !found.is_final);
+    assert!(web.requests().is_empty());
+    let review = plugins.inspect(&db, edited.as_bytes()).await.unwrap();
+    assert!(!review.changed);
+    assert_eq!(review.new_hosts, ["127.0.0.1"]);
+    plugins.install(&db, review.candidate, true).await.unwrap();
+    assert!(check(http, &plugins, &site).await.icon.is_some());
 }

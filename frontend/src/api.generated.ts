@@ -86,7 +86,21 @@ export type PluginUsage = {
 id: number | null, url: string | null, hook: PluginHook, global: boolean, };
 export type FieldType = "number" | "text" | "boolean" | "timestamp";
 export type FieldDefinition = { type: FieldType, label: string, };
-export type PluginInfo = { name: string,
+export type Origin = "file" | { "url": string };
+export type FileState = "missing" | "managed" | "edited" | "unmanaged" | "symlink" | "unavailable";
+export type PluginInfo = { name: string, description: string | null, origin: Origin | null, state: FileState,
+/**
+ * File SHA-256 for removal, or record:… to forget only an orphaned record.
+ */
+version: string | null, installed_hash: string | null,
+/**
+ * Null for unmanaged files. An empty array denies all requests.
+ */
+approved_hosts: Array<string> | null, overwrite_required: boolean,
+/**
+ * Null when eligible. Overwrite confirmation may still be required.
+ */
+install_blocked: string | null, remove_blocked: string | null,
 /**
  * Null if the file can't be loaded.
  */

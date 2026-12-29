@@ -3,13 +3,13 @@ use fft_core::{
     Paths,
     feeds::{Entry, FeedConfig, FeedDetails, FetchState, PluginSource, Source, preview},
     network::NetworkConfig,
-    plugins::{PluginHook, PluginInfo, Plugins, Trial, valid_name},
-    storage::StorageError,
+    plugins::{Inspection, Origin, PluginHook, PluginInfo, Plugins, Trial, valid_name},
+    storage::{Storage, StorageError},
 };
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -18,6 +18,34 @@ type Result<T> = std::result::Result<T, CliError>;
 
 #[derive(clap::Subcommand)]
 pub enum Command {
+    /// Review and install a plugin from a local file or URL
+    Install {
+        source: String,
+        /// Read a saved install or update review from this JSON file
+        #[arg(long, conflicts_with = "check")]
+        review: bool,
+        #[command(flatten)]
+        options: InstallOptions,
+    },
+    /// Fetch the recorded URL and review the update
+    Update {
+        name: String,
+        #[command(flatten)]
+        options: InstallOptions,
+    },
+    /// Remove an unused regular plugin file or forget an orphaned install record
+    Remove {
+        name: String,
+        /// Forget only the install record of a missing or linked plugin
+        #[arg(long)]
+        forget: bool,
+        /// Require the exact version from plugin list
+        #[arg(long)]
+        hash: Option<String>,
+        /// Confirm removal without a terminal prompt
+        #[arg(long)]
+        yes: bool,
+    },
     /// Create a source plugin in the config directory
     New {
         name: String,
@@ -31,6 +59,19 @@ pub enum Command {
     List,
     /// Run a file without writing to the library
     Test(Test),
+}
+
+#[derive(clap::Args)]
+pub struct InstallOptions {
+    /// Review only, without installing
+    #[arg(long, conflicts_with = "yes")]
+    check: bool,
+    /// Confirm installation and listed hosts without a terminal prompt
+    #[arg(long)]
+    yes: bool,
+    /// Allow replacing an unmanaged or edited file
+    #[arg(long)]
+    overwrite: bool,
 }
 
 #[derive(clap::Args)]
@@ -120,6 +161,57 @@ impl Command {
     ) -> Result<()> {
         let dir = paths.config_dir.join("plugins");
         match self {
+            Self::Install {
+                source,
+                review,
+                options,
+            } => {
+                let db = Storage::open(&paths.data_dir).await?;
+                let review = if review {
+                    #[derive(serde::Deserialize)]
+                    struct Saved {
+                        review: Reviewed,
+                    }
+                    #[derive(serde::Deserialize)]
+                    struct Reviewed {
+                        candidate: fft_core::plugins::Confirmation,
+                    }
+                    let file = Path::new(&source);
+                    let reader = fs::File::open(file).map_err(|e| file_error(file, e))?;
+                    let saved: Saved = serde_json::from_reader(io::BufReader::new(reader))
+                        .map_err(|e| file_error(file, e))?;
+                    plugins.resume_review(&db, saved.review.candidate).await?
+                } else if source.contains("://") {
+                    plugins
+                        .inspect_url(&db, &network.client()?, &source)
+                        .await?
+                } else {
+                    plugins.inspect_file(&db, Path::new(&source)).await?
+                };
+                install(plugins, db, review, options, json).await
+            }
+            Self::Update { name, options } => {
+                let db = Storage::open(&paths.data_dir).await?;
+                let review = plugins.check_update(&db, &network.client()?, &name).await?;
+                install(plugins, db, review, options, json).await
+            }
+            Self::Remove {
+                name,
+                hash,
+                forget,
+                yes,
+            } => {
+                remove(
+                    plugins,
+                    Storage::open(&paths.data_dir).await?,
+                    name,
+                    hash,
+                    forget,
+                    yes,
+                    json,
+                )
+                .await
+            }
             Self::New { name, transform } => {
                 if !valid_name(&name) {
                     return Err(CliError::Message(
@@ -170,6 +262,246 @@ impl Command {
     }
 }
 
+fn confirm(action: &str, yes: bool, json: bool) -> Result<()> {
+    if yes {
+        return Ok(());
+    }
+    if json || !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return Err(CliError::Message(
+            "confirmation required, use --yes to proceed".into(),
+        ));
+    }
+    write!(io::stdout().lock(), "{action}? [y/N] ")?;
+    io::stdout().flush()?;
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer)?;
+    if !matches!(answer.trim().to_ascii_lowercase().as_str(), "yes" | "y") {
+        return Err(CliError::Message("cancelled".into()));
+    }
+    Ok(())
+}
+
+fn origin_label(origin: &Origin) -> String {
+    match origin {
+        Origin::File => "file".into(),
+        Origin::Url(url) => plain(url),
+    }
+}
+
+fn file_details(out: &mut impl Write, row: &PluginInfo) -> io::Result<()> {
+    if let Some(description) = &row.description {
+        writeln!(out, "  {description}")?;
+    }
+    writeln!(
+        out,
+        "  {:?}  {}  {}",
+        row.state,
+        row.origin
+            .as_ref()
+            .map_or("no install record".into(), origin_label),
+        row.version.as_deref().unwrap_or("")
+    )?;
+    if let Some(hosts) = &row.approved_hosts {
+        writeln!(out, "  Approved hosts [{}]", hosts.join(", "))?;
+    }
+    let install = if row.overwrite_required {
+        "requires --overwrite"
+    } else {
+        "allowed"
+    };
+    writeln!(
+        out,
+        "  Install: {}  Remove: {}",
+        row.install_blocked.as_deref().unwrap_or(install),
+        row.remove_blocked.as_deref().unwrap_or(
+            if row
+                .version
+                .as_deref()
+                .is_some_and(|v| v.starts_with("record:"))
+            {
+                "install record only (--forget)"
+            } else {
+                "allowed"
+            }
+        )
+    )
+}
+
+fn show_review(review: &Inspection) -> Result<()> {
+    let mut out = io::stdout().lock();
+    let m = &review.manifest;
+    for line in review.candidate.source.lines() {
+        writeln!(out, "  | {}", plain(line))?;
+    }
+    writeln!(
+        out,
+        "{} from {}  SHA-256 {}",
+        m.name,
+        origin_label(&review.candidate.origin),
+        review.candidate.hash
+    )?;
+    if let Some(description) = &m.description {
+        writeln!(out, "{description}")?
+    }
+    writeln!(
+        out,
+        "Source: {}  Transform: {}  Hosts [{}]  New hosts [{}]",
+        m.fetch,
+        m.transform,
+        m.hosts.join(", "),
+        review.new_hosts.join(", ")
+    )?;
+    for (key, kind) in &m.config {
+        writeln!(out, "  option {key} ({kind})")?
+    }
+    for (key, field) in &m.fields {
+        writeln!(
+            out,
+            "  field {key} ({}) {}",
+            field.kind.as_str(),
+            field.label
+        )?
+    }
+    writeln!(
+        out,
+        "Current file ({}):",
+        if review.changed {
+            "different or missing"
+        } else {
+            "same content"
+        }
+    )?;
+    file_details(&mut out, &review.installed)?;
+    for problem in &review.installed.problems {
+        writeln!(out, "  ! {}", plain(problem))?;
+    }
+    for impact in &review.uses {
+        writeln!(
+            out,
+            "  {} {}: {}",
+            impact.usage.scope(),
+            plain(impact.usage.url.as_deref().unwrap_or("")),
+            plain(impact.problem.as_deref().unwrap_or("can resume on refresh"))
+        )?;
+    }
+    for loss in &review.losses {
+        writeln!(
+            out,
+            "  Feed {} {} ({} -> {}): {} stored values will be deleted on field reconciliation",
+            loss.feed,
+            loss.key,
+            loss.previous,
+            loss.replacement.as_deref().unwrap_or("removed"),
+            loss.values
+        )?;
+    }
+    writeln!(
+        out,
+        "Only install code you trust. It can send article text to approved hosts or drop articles. Installing adds no assignments."
+    )?;
+    Ok(())
+}
+
+async fn install(
+    plugins: Plugins,
+    db: Storage,
+    review: Inspection,
+    options: InstallOptions,
+    json: bool,
+) -> Result<()> {
+    if !json {
+        show_review(&review)?
+    }
+    if !options.check {
+        if let Some(reason) = &review.installed.install_blocked {
+            return Err(CliError::Message(reason.clone()));
+        }
+        if review.installed.overwrite_required && !options.overwrite {
+            return Err(fft_core::plugins::InstallError::Overwrite.into());
+        }
+        confirm(
+            &format!(
+                "Install {} and approve the listed hosts",
+                review.manifest.name
+            ),
+            options.yes,
+            json,
+        )?;
+        plugins
+            .install(&db, review.candidate.clone(), options.overwrite)
+            .await?;
+    }
+    if json {
+        writeln!(
+            io::stdout().lock(),
+            "{}",
+            json!({"saved":!options.check,"review":review})
+        )?;
+    } else if !options.check {
+        writeln!(io::stdout().lock(), "Installed {}", review.manifest.name)?;
+    }
+    Ok(())
+}
+
+async fn remove(
+    plugins: Plugins,
+    db: Storage,
+    name: String,
+    hash: Option<String>,
+    forget: bool,
+    yes: bool,
+    json: bool,
+) -> Result<()> {
+    if !valid_name(&name) {
+        return Err(CliError::Message("invalid plugin name".into()));
+    }
+    let list = plugins.inventory(db.plugin_assignments().await?).await?;
+    let row = list
+        .into_iter()
+        .find(|row| row.name == name)
+        .ok_or_else(|| CliError::Message("plugin not found, check the exact name".into()))?;
+    if !json {
+        file_details(&mut io::stdout().lock(), &row)?
+    }
+    if let Some(reason) = row.remove_blocked {
+        return Err(CliError::Message(reason));
+    }
+    let version = row
+        .version
+        .ok_or_else(|| CliError::Message("missing plugin file".into()))?;
+    if hash.is_some_and(|hash| hash != version) {
+        return Err(fft_core::plugins::InstallError::Stale.into());
+    }
+    if forget != version.starts_with("record:") {
+        return Err(CliError::Message(if forget {
+            "--forget requires a missing file or symbolic link with an install record".into()
+        } else {
+            "only the install record can be removed. Use --forget to allow any linked plugin its declared hosts".into()
+        }));
+    }
+    let prompt = if forget {
+        format!(
+            "Forget the install record for {name} and allow any linked plugin its declared hosts"
+        )
+    } else {
+        format!("Remove {name}.lua")
+    };
+    confirm(&prompt, yes, json)?;
+    plugins.remove(&db, &name, &version).await?;
+    if json {
+        writeln!(
+            io::stdout().lock(),
+            "{}",
+            json!({"removed":name,"version":version,"forgotten":forget})
+        )?
+    } else if forget {
+        writeln!(io::stdout().lock(), "Forgot the install record for {name}")?
+    } else {
+        writeln!(io::stdout().lock(), "Removed {name}")?
+    }
+    Ok(())
+}
+
 async fn list(paths: &Paths, plugins: Plugins, dir: &Path, json: bool) -> Result<()> {
     // File discovery is still useful if assignment data is unavailable.
     let (inventory, status) = match preview::inventory(&paths.data_dir) {
@@ -205,12 +537,14 @@ fn print_list(rows: Vec<PluginInfo>, dir: &Path, json: bool) -> Result<()> {
                 row.name.escape_debug(),
                 row.api_version.map_or("?".into(), |v| v.to_string()),
                 row.hooks
-                    .into_iter()
+                    .iter()
+                    .copied()
                     .map(hook)
                     .collect::<Vec<_>>()
                     .join(", "),
                 row.hosts.join(", ")
             )?;
+            file_details(&mut out, &row)?;
             for (key, declaration) in row.fields {
                 writeln!(
                     out,

@@ -3,10 +3,11 @@ use mlua::{Error, Result, Table, Value};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[cfg_attr(test, derive(Default))]
 pub struct Manifest {
     pub name: String,
+    pub description: Option<String>,
     pub api_version: u32,
     pub hosts: Vec<String>,
     pub config: BTreeMap<String, String>,
@@ -17,7 +18,8 @@ pub struct Manifest {
     pub(super) transform_line: usize,
 }
 
-pub(super) const FIELDS: [&str; 7] = [
+pub(super) const FIELDS: [&str; 8] = [
+    "description",
     "name",
     "api_version",
     "hosts",
@@ -122,6 +124,7 @@ fn schema(value: Value) -> Result<BTreeMap<String, String>> {
     Ok(fields)
 }
 
+pub(super) const DESCRIPTION_LIMIT: usize = 256;
 pub(super) const FIELD_LIMIT: usize = 16;
 pub(super) const FIELD_LABEL_LIMIT: usize = 128;
 pub(super) const FIELD_MEMBERS: [&str; 2] = ["type", "label"];
@@ -224,11 +227,27 @@ impl Manifest {
             }
         }
         let declared = table.raw_get::<Value>("name")?;
-        if !matches!(declared, Value::String(s) if s.as_bytes().as_ref() == name.as_bytes()) {
+        let declared = declared
+            .as_string()
+            .and_then(|s| s.to_str().ok())
+            .filter(|s| valid_name(s))
+            .ok_or_else(|| Error::runtime("invalid plugin name"))?;
+        // An inspection has no filename yet. Installed files always supply one.
+        if !name.is_empty() && declared.as_ref() != name {
             return Err(Error::runtime(format!(
                 "plugin name must match filename stem {name:?}"
             )));
         }
+        let name = declared.as_ref();
+        let description = match table.raw_get::<Value>("description")? {
+            Value::Nil => None,
+            value => Some(value.as_string().and_then(|s| s.to_str().ok())
+                .filter(|s| s.len() <= DESCRIPTION_LIMIT && !s.trim().is_empty()
+                    && !s.contains(['\u{2028}', '\u{2029}']) && !s.contains(char::is_control))
+                .ok_or_else(|| Error::runtime(format!(
+                    "description must be one nonblank line of at most {DESCRIPTION_LIMIT} bytes without control characters"
+                )))?.trim().to_owned()),
+        };
         let hook = |key: &str| match table.raw_get::<Value>(key)? {
             Value::Nil => Ok(false),
             Value::Function(_) => Ok(true),
@@ -241,6 +260,7 @@ impl Manifest {
         }
         Ok(Self {
             name: name.into(),
+            description,
             api_version: 1,
             hosts: hosts(table.raw_get("hosts")?)?,
             config: schema(table.raw_get("config")?)?,

@@ -1,4 +1,5 @@
 --!strict
+-- fft plugin install examples/plugins/notices.lua
 -- A simple scraper: one page, one entry per list item.
 -- The tutorial in docs/plugins.md builds this plugin step by step.
 
@@ -27,6 +28,7 @@ end
 return {
     api_version = 1,
     name = "notices",
+    description = "Read dated notices from the example site.",
     hosts = {"localhost"},
 
     fetch = function(ctx: Context): Feed

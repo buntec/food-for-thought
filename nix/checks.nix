@@ -46,10 +46,10 @@ let
       network.local_hosts = [ "wiki.example.org" ];
     };
     plugins = {
-      topics = ../examples/topics.lua;
+      topics = ../examples/plugins/topics.lua;
       # A file name that needs quotes.
-      stories = "${pkgs.writeTextDir "my plugin.lua" (builtins.readFile ../examples/stories.lua)}/my plugin.lua";
-      mute = builtins.readFile ../examples/mute.lua;
+      stories = "${pkgs.writeTextDir "my plugin.lua" (builtins.readFile ../examples/plugins/stories.lua)}/my plugin.lua";
+      mute = builtins.readFile ../examples/plugins/mute.lua;
     };
     service.tailscale = true;
   };
@@ -70,7 +70,7 @@ let
 in
 assert evaluates { };
 assert !evaluates { settings.log_level = "loud"; };
-assert !evaluates { plugins."my site" = ../examples/stories.lua; };
+assert !evaluates { plugins."my site" = ../examples/plugins/stories.lua; };
 # A file that the build can't see.
 assert !evaluates { plugins.stories = "/Users/alice/my plugin.lua"; };
 {
@@ -86,9 +86,9 @@ assert !evaluates { plugins.stories = "/Users/alice/my plugin.lua"; };
     config="$generation/home-files/${
       if isDarwin then "Library/Application Support/fft" else ".config/fft"
     }"
-    diff ${../examples/stories.lua} "$config/plugins/stories.lua"
-    diff ${../examples/topics.lua} "$config/plugins/topics.lua"
-    diff ${../examples/mute.lua} "$config/plugins/mute.lua"
+    diff ${../examples/plugins/stories.lua} "$config/plugins/stories.lua"
+    diff ${../examples/plugins/topics.lua} "$config/plugins/topics.lua"
+    diff ${../examples/plugins/mute.lua} "$config/plugins/mute.lua"
     grep -F 'allow = ["partner@example.com"]' "$config/config.toml"
     # Not set above, so left to fft.
     if grep port "$config/config.toml"; then exit 1; fi

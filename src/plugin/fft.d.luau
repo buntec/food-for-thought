@@ -104,6 +104,8 @@ export type Plugin = {
 	api_version: number,
 	--- The filename without `.lua`.
 	name: string,
+	--- One line of plain text, up to 256 UTF-8 bytes.
+	description: string?,
 	--- Every host the plugin fetches from, including redirects.
 	hosts: { string },
 	--- Options by name, with the type "string", "number" or "boolean". Add ? if optional.

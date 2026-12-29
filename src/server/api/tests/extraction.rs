@@ -300,6 +300,45 @@ fn page(apply: bool) -> ExtractFields {
 }
 
 #[tokio::test]
+async fn managed_reinstall_invalidates_a_pending_page_even_with_identical_bytes() {
+    let lib = Library::new().await;
+    let install = async |overwrite| {
+        let review = lib
+            .plugins
+            .inspect(&lib.db, SOURCE.as_bytes())
+            .await
+            .unwrap();
+        lib.plugins
+            .install(&lib.db, review.candidate, overwrite)
+            .await
+            .unwrap();
+    };
+    install(true).await;
+    let preview = lib.preview().await;
+    let pending = page(true)
+        .review(&lib.db, &lib.plugins, preview["token"].as_str())
+        .await
+        .unwrap();
+
+    install(false).await;
+    assert!(matches!(
+        pending.finish(&lib.db).await,
+        Err(ExtractionError::Changed)
+    ));
+    lib.conflict(json!({"plugin":"score","apply":true,"token":preview["token"]}))
+        .await;
+    assert!(lib.saved().await.is_empty());
+
+    let fresh = lib.preview().await;
+    lib.post(
+        json!({"plugin":"score","apply":true,"token":fresh["token"]}),
+        200,
+    )
+    .await;
+    assert_eq!(lib.saved().await, [5, 6]);
+}
+
+#[tokio::test]
 async fn concurrent_reassignment_even_if_identical_aborts_the_whole_page() {
     let lib = Library::new().await;
     for list in ["[]", LIST, &LIST.replace("private-value", "other")] {

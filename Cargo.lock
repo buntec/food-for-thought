@@ -748,6 +748,7 @@ dependencies = [
  "rqrr",
  "rusqlite",
  "rust-embed",
+ "rustix",
  "scraper",
  "serde",
  "serde_json",

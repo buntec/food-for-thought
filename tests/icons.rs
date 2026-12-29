@@ -145,10 +145,19 @@ async fn icons_arrive_in_the_background_and_are_served_inert() {
     assert!(policy.contains("script-src 'self'"));
 }
 
-/// Both plugins name the same site. Only the first may reach it, and neither
-/// may reach `localhost`, where its icons lead.
 #[tokio::test]
 async fn plugin_feeds_only_reach_declared_hosts() {
+    plugin_icons(false).await;
+}
+
+#[tokio::test]
+async fn icon_links_and_redirects_require_approved_hosts() {
+    plugin_icons(true).await;
+}
+
+/// Both plugins name the same site. Only the second may reach it. Neither
+/// may reach localhost, even if a fresh declaration now lists it.
+async fn plugin_icons(managed: bool) {
     const SMALL: &[u8] = include_bytes!("../frontend/public/icon-192.png");
     let requests = Arc::new(Mutex::new(Vec::new()));
     let log = requests.clone();
@@ -181,7 +190,28 @@ async fn plugin_feeds_only_reach_declared_hosts() {
             "return {{api_version=1, name='{name}', hosts={{{hosts}}}, fetch=function(ctx)
                 return {{title='{name}', site_url=ctx.config.url, entries={{}}}} end}}"
         );
-        std::fs::write(dir.path().join(format!("plugins/{name}.lua")), code).unwrap();
+        if managed && name == "declared" {
+            let upload = dir.path().join("upload");
+            std::fs::write(
+                &upload,
+                code.replace("'127.0.0.1'", "'127.0.0.1','localhost'"),
+            )
+            .unwrap();
+            let result = fft(&dir)
+                .args(["plugin", "install", "--yes"])
+                .arg(upload)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{result:?}");
+            // Model a prior declaration with a smaller host set, keeping
+            // the exact content hash. No randomness in the server test.
+            let path = dir.path().join("plugin-installs/declared.json");
+            let mut record: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            record["hosts"] = json!(["127.0.0.1"]);
+            std::fs::write(path, record.to_string()).unwrap();
+        } else {
+            std::fs::write(dir.path().join(format!("plugins/{name}.lua")), code).unwrap();
+        }
         let url = format!("http://{address}/{name}/");
         let added = fft(&dir).args(["add", &url, "--plugin", name]).output();
         assert!(added.unwrap().status.success());

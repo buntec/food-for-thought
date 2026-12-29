@@ -1,6 +1,11 @@
 //! File-backed Luau plugins. Evaluations can share a source snapshot, never a VM.
 mod api;
+mod files;
 mod host;
+mod install;
+pub(crate) use files::Approval;
+pub use files::{FileState, Origin};
+pub use install::{Confirmation, Impact, Inspection, InstallError, Loss};
 mod inventory;
 mod trial;
 pub use manifest::valid_name;
@@ -27,18 +32,23 @@ const SOURCE_LIMIT: u64 = 256 * 1024;
 /// Live Rust allocations in a worker, including its VM heap.
 pub const HOST_MEMORY: usize = 64 * 1024 * 1024;
 
-fn read_source(path: &Path) -> io::Result<String> {
+fn read_bytes(path: &Path) -> io::Result<Vec<u8>> {
     if !path.metadata()?.is_file() {
         return Err(io::Error::other("expected a regular plugin file"));
     }
-    let mut source = String::new();
+    let mut source = Vec::new();
     File::open(path)?
         .take(SOURCE_LIMIT + 1)
-        .read_to_string(&mut source)?;
+        .read_to_end(&mut source)?;
+    Ok(source)
+}
+
+fn read_source(path: &Path) -> io::Result<String> {
+    let source = read_bytes(path)?;
     if source.len() as u64 > SOURCE_LIMIT {
         return Err(io::Error::other("plugin source exceeds 256 KiB"));
     }
-    Ok(source)
+    String::from_utf8(source).map_err(|_| io::Error::other("expected UTF-8 Luau plugin source"))
 }
 
 fn files(directory: &Path) -> io::Result<Vec<PathBuf>> {
@@ -116,7 +126,13 @@ impl PluginError {
 
 #[derive(Debug, Clone)]
 pub struct Plugins {
+    data_dir: PathBuf,
     directory: PathBuf,
+    // A file trial can read from another directory. Retain the library path
+    // to identify installed files and keep the trial loader read-only.
+    trial_library: Option<PathBuf>,
+    #[cfg(test)]
+    interrupt: Option<files::Interrupt>,
     executable: PathBuf,
 }
 
@@ -127,10 +143,20 @@ struct Evaluation {
 }
 
 impl Plugins {
+    /// For colocated config and data. Use `for_library` for separate paths.
     /// Pass the path of the fft binary (std::env::current_exe in fft).
     pub fn new(config_dir: &Path, executable: PathBuf) -> Self {
+        Self::for_library(config_dir, config_dir, executable)
+    }
+
+    /// Keep permissions in the data directory shared by all users of this library.
+    pub fn for_library(config_dir: &Path, data_dir: &Path, executable: PathBuf) -> Self {
         Self {
+            data_dir: data_dir.to_owned(),
             directory: config_dir.join("plugins"),
+            trial_library: None,
+            #[cfg(test)]
+            interrupt: None,
             executable,
         }
     }
@@ -144,6 +170,8 @@ impl Plugins {
                 detail: Diagnostic::Other("1: use a .lua file".into()),
             });
         }
+        self.trial_library
+            .get_or_insert_with(|| self.directory.clone());
         self.directory = file.parent().unwrap().into();
         let manifest = self.evaluate(file.into(), None, None).await?.manifest;
         Ok((self, manifest))
@@ -165,6 +193,15 @@ impl Plugins {
         self.evaluate(self.path(name)?, None, None)
             .await
             .map(|x| x.manifest)
+    }
+
+    pub(crate) async fn icon_hosts(
+        &self,
+        name: &str,
+    ) -> Result<(Vec<String>, Approval), PluginError> {
+        let snapshot = self.snapshot(name).await?;
+        let manifest = snapshot.manifest().await?;
+        Ok((manifest.hosts, snapshot.approval))
     }
 
     /// Exercise a hook with empty inputs. Network and storage are unavailable.
@@ -286,14 +323,20 @@ impl Plugins {
             .filter(|s| manifest::valid_name(s))
             .ok_or_else(|| error("1: invalid plugin filename".into()))?;
         let file = path.clone();
-        let source = tokio::task::spawn_blocking(move || read_source(&file))
-            .await
-            .map_err(|e| error(format!("1: {e}")))?
-            .map_err(|e| error(format!("1: {e}")))?;
+        let plugins = self.clone();
+        let plugin = name.to_owned();
+        let (source, approval) = tokio::task::spawn_blocking(move || {
+            let _lock = plugins.shared_lock()?;
+            Ok::<_, io::Error>((read_source(&file)?, plugins.approval(&plugin)?))
+        })
+        .await
+        .map_err(|e| error(format!("1: {e}")))?
+        .map_err(|e| error(format!("1: {e}")))?;
         Ok(Snapshot {
             name: name.into(),
             path,
             source,
+            approval,
             executable: self.executable.clone(),
         })
     }
@@ -304,6 +347,7 @@ pub(crate) struct Snapshot {
     name: String,
     path: PathBuf,
     source: String,
+    approval: Approval,
     executable: PathBuf,
 }
 
@@ -360,6 +404,7 @@ impl Snapshot {
             self.source.as_bytes(),
             hook,
             input,
+            Some(&self.approval),
             &mut rate_limit,
         )
         .await

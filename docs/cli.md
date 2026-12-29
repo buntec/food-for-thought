@@ -21,7 +21,7 @@
 | `fft retention` | Delete old articles [automatically](#entry-retention) |
 | `fft transforms` | Choose plugins that [edit or drop](#transforms) articles |
 | `fft extract-fields` | [Preview or save fields](#extract-fields-from-stored-articles) from one feed's stored articles |
-| `fft plugin` | [Develop](#develop-a-plugin) and inspect plugins |
+| `fft plugin` | [Install, update or remove](#install-update-or-remove-a-plugin), [develop](#develop-a-plugin) and inspect plugins |
 | `fft config` | Check the [configuration](configuration.md) and show where it is |
 | `fft set-password` | Set the password for [remote access](remote-access.md#password) |
 
@@ -274,6 +274,60 @@ page, fft reports the proposed writes as failures and saves none. Retry the
 same page after a conflict or interruption. Repeating unchanged observations
 makes no writes.
 
+## Install, update or remove a plugin
+
+```sh
+fft plugin install examples/plugins/hackernews.lua
+fft plugin install https://github.com/buntec/food-for-thought/blob/main/examples/plugins/hackernews.lua
+fft plugin list
+fft plugin update hackernews --check
+fft plugin update hackernews
+fft plugin remove hackernews
+```
+
+Choose a file or a URL. A GitHub file page works as well as a raw URL. Use HTTPS.
+HTTP is allowed only where fft permits [local addresses](configuration.md#feeds-on-your-own-network).
+Redirects cannot add trusted hosts. The limit is 256 KiB of UTF-8 Luau. fft uses the name
+in the declaration and writes `plugins/NAME.lua` in the config directory.
+
+**Only install code you trust.** It can send article text to approved hosts or drop articles.
+Check the source, hosts, existing uses and any warnings before answering yes. fft installs those
+exact bytes without downloading again. A stale review fails, even with `--overwrite`.
+Installing adds no assignments. A restored source resumes on refresh and a restored transform
+runs on new or publisher-changed articles. Missing hooks or incompatible options need attention.
+Removing or changing the type of a field can delete its values on the next catalog update.
+
+A URL is stored for explicit updates only. Nothing polls it. A file install can be updated by
+installing a new file. Check new hosts even when content matches. An edit or a changing declaration
+cannot expand the approved list. Install again to approve new hosts. An empty approval blocks all
+requests. A file you place by hand without an install record keeps its declared access.
+
+Add `--overwrite` to replace a file you edited or installed by hand. fft leaves symbolic links
+alone. Manage those in the tool that created them. First installation needs a filesystem supporting
+atomic no-replace rename or hard links. Removal checks the current file version and refuses plugins
+still assigned globally, to a feed or as a subscription source, including OPML imports.
+
+If you deleted the file yourself or replaced it with a symbolic link, the approval record still
+limits that name. Use `fft plugin remove NAME --forget` to clear just the record of an unused
+plugin. This leaves any link and its target intact. **Only forget a record if you trust the linked
+file and future changes to it.** The plugin can then access every host it declares.
+A regular file always keeps its approval until you remove or reinstall it. An interrupted install
+or malformed record blocks network access. Restore the record from backup or review the source
+and install again with `--overwrite`.
+
+Use `--check` on install or update to review without writing the plugin. Each new invocation starts
+a fresh review unless you pass a saved JSON review to `fft plugin install --review FILE`.
+This accepts either an install or update review and makes no new download. A changed destination,
+declaration or impact requires a new review. Use `fft plugin remove NAME --hash VERSION` to require
+the version you saw in the inventory. For `--forget`, include the full `record:` prefix.
+
+Without a terminal or with `--json`, changes require `--yes`. This approves the current review,
+including hosts. With JSON, install and update return `saved` and
+`review`. Review includes `candidate` (source, name, hash, origin, update and token), `manifest`,
+`installed`, `changed`, `new_hosts`, `uses` and `losses`. Removal returns `removed`, `version` and
+`forgotten` (true for record-only removal).
+Keep output private as URLs, source and errors may contain secrets.
+
 ## Develop a plugin
 
 New to plugins? Follow the [tutorial](plugins.md). The [API reference](plugin-api.md) lists everything
@@ -323,7 +377,9 @@ a new path to record again.
 
 With `--json`, `new` prints `name`, `file` and `types`, the path
 of the definitions. `types` prints only the latter. `list` returns an array with
-`name`, `api_version`, `hooks`, `hosts`, `config`, `fields`, `feeds` and `problems`. `config` has the declared
+`name`, `description`, `api_version`, `hooks`, `hosts`, `config`, `fields`, `feeds` and `problems`.
+It includes `origin` (file, URL object or null), `state`, `version` (file SHA-256 or `record:…` for record-only removal),
+`installed_hash`, `approved_hosts`, `overwrite_required` and reasons for `install_blocked` and `remove_blocked` (null when eligible). `config` has the declared
 options and their types. `fields` maps qualified keys such as `scores.points` to
 [article field declarations](plugin-api.md#articlefield) with `type` and `label`. Global transforms
 have `global: true` and a null feed ID. Broken files and missing assignments
@@ -405,7 +461,7 @@ empty folders, and feeds made with CSS selectors or plugins.
 Those feeds have no address that other readers could use. They are in the file's head,
 where other readers ignore them, instead of among the outlines. The options of plugins are
 included, so **check the file for private keys before sharing it**. The plugin files are not.
-Copy them to the `plugins` folder yourself, before or after the import.
+Use `fft plugin install FILE` before or after the import.
 
 Articles, read and starred state, refresh intervals and transforms are not exported. To
 move a whole library, copy [the database](storage.md) instead.
