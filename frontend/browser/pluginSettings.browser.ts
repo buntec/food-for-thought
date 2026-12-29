@@ -37,7 +37,9 @@ test('plugin settings show broken, missing, source and read-only files, plain pr
   feeds[0].custom_title = 'My news'
   feeds[1].custom_title = 'Weather'
   const uses = replacement().installed.feeds
-  const missing = { ...unused().installed, name: 'gone', feeds: [...uses, uses[1]] }
+  const trace = 'gone.lua:1: one\ntwo\nstack traceback:\n\t[C]: in ?'
+  const missing = { ...unused().installed, name: 'gone', feeds: [...uses, uses[1]],
+    problems: ['gone.lua:1: missing plugin, reinstall to restore it', 'feed 1, last refresh: ' + trace] }
   await pluginLists(page, [
     missing,
     { ...unused().installed, state: 'unmanaged', name: 'bad', remove_blocked: null, version: 'hash',
@@ -57,7 +59,7 @@ test('plugin settings show broken, missing, source and read-only files, plain pr
   await expect(plugin(page, 'bad')).toContainText('Added outside the reader')
   await expect(manager(page).locator('img, script')).toHaveCount(0)
   await expect(plugin(page, 'linked')).toContainText('Home Manager')
-  await expect(plugin(page, 'locked')).toContainText('directory is read-only')
+  await expect(plugin(page, 'locked')).toContainText('Can’t update or remove · plugins directory is read-only')
   for (const key of ['linked', 'locked', 'score', 'gone']) {
     await expect(plugin(page, key).getByRole('button', { name: /Check for update|Remove/ })).toHaveCount(0)
   }
@@ -69,7 +71,8 @@ test('plugin settings show broken, missing, source and read-only files, plain pr
   for (const text of ['My news · Articles · invalid option', 'Weather · Source · missing fetch hook',
     'Every feed · missing option', 'Weather · Last refresh · <script>bad</script>']) await expect(plugin(page, 'score')).toContainText(text)
   const gone = plugin(page, 'gone')
-  await expect(gone).toContainText('missing plugin')
+  await expect(gone).toContainText('Install it again to restore it.')
+  await expect(gone.getByText(/stack traceback/)).toHaveCSS('white-space', 'pre-wrap')
   await expect(gone).toContainText('Source for Weather')
   await gone.getByRole('button', { name: 'Every feed' }).press('Enter')
   await expect(every(page)).toContainText('1. gone')
@@ -78,8 +81,35 @@ test('plugin settings show broken, missing, source and read-only files, plain pr
   const editor = page.getByRole('dialog', { name: 'Plugins', exact: true })
   await expect(editor).toContainText('My news')
   await expect(editor).toContainText('1. gone')
+  await expect(editor.getByText(/stack traceback/)).toHaveCSS('white-space', 'pre-wrap')
   await page.keyboard.press('Escape')
   await expect(gone.getByRole('button', { name: 'Articles in My news' })).toBeFocused()
+})
+
+test('plugin settings explain blocked operations once and avoid suggesting an impossible reinstall', async ({ page }) => {
+  await serve(page)
+  const reason = 'expected a regular plugin file'
+  await pluginLists(page, [
+    { ...unused().installed, name: 'gone', install_blocked: 'plugins directory is read-only',
+      problems: ['gone.lua:1: missing plugin, reinstall to restore it'], feeds: [replacement().installed.feeds[0]] },
+    { ...unused().installed, name: 'bad', state: 'unavailable', install_blocked: reason, remove_blocked: reason,
+      problems: ['/plugins/bad.lua:1: ' + reason, 'another problem'] },
+    { ...score, remove_blocked: 'cannot delete file' },
+  ], [], [{ name: 'gone' }])
+  await page.goto('/')
+  await openPluginSettings(page)
+  const bad = plugin(page, 'bad')
+  await expect(bad).toContainText('Can’t update or remove · ' + reason)
+  await expect(bad.getByText(reason)).toHaveCount(1)
+  await expect(bad).toContainText('another problem')
+  await expect(plugin(page, 'score')).toContainText('Can’t remove · cannot delete file')
+  const gone = plugin(page, 'gone')
+  await expect(gone).toContainText('Restore it where it’s managed')
+  await expect(gone).toContainText('Can’t update · plugins directory is read-only')
+  await expect(gone).not.toContainText(/reinstall|install it again/i)
+  await gone.getByRole('button', { name: 'Every feed' }).click()
+  await expect(every(page)).toContainText('Plugin missing.')
+  await expect(every(page)).not.toContainText(/reinstall|install it again/i)
 })
 
 test('plugin removal binds confirmation to the displayed file and requires another after a replacement', async ({ page }) => {
@@ -130,6 +160,7 @@ test('a new use blocks plugin removal and leads to its editor', async ({ page })
   await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click()
   await expect(manager(page)).toContainText('Plugin in use')
   await expect(button(page, 'Remove…')).toHaveCount(0)
+  await expect(plugin(page, 'score')).toContainText('To remove this plugin, first turn it off')
   await button(page, 'Articles in Feed 1').click()
   await expect(page.getByRole('dialog', { name: 'Plugins', exact: true })).toContainText('1. score')
 })
@@ -164,6 +195,25 @@ test('forgetting a plugin record warns about linked code and sends the record ve
   await openPluginSettings(page)
   await button(page, 'Forget install record…').click()
   const alert = page.getByRole('alertdialog')
+  await expect(alert).toHaveAccessibleName('Forget install record?')
+  await expect(alert).toContainText('Forget the install record for score?')
+  // On a phone the alert stays open during its exit animation. Sample inside
+  // the browser so even the first frame after Cancel is checked.
+  const messages = await alert.getByRole('button', { name: 'Cancel' }).evaluate(async cancel => {
+    if (!(cancel instanceof HTMLButtonElement)) throw new Error('Expected the Cancel button')
+    const dialog = cancel.closest('dialog')!
+    const seen = new Set([dialog.textContent])
+    cancel.click()
+    while (dialog.open) {
+      await new Promise(requestAnimationFrame)
+      if (dialog.open) seen.add(dialog.textContent)
+    }
+    return [...seen]
+  })
+  expect(messages).toHaveLength(1)
+  await expect(plugin(page, 'score')).toContainText('Can’t update · symbolic link')
+  await expect(plugin(page, 'score')).not.toContainText('or remove')
+  await button(page, 'Forget install record…').click()
   await expect(alert).toContainText('link and its target stay')
   await expect(alert).toContainText('contact all hosts it declares')
   await alert.getByRole('button', { name: 'Forget install record' }).click()

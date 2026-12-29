@@ -78,7 +78,7 @@ const screens: Record<string, { hash?: string, library?: Parameters<typeof serve
   } },
   'managing plugins': { async open(page) {
     await pluginLists(page, [{ ...replacement().installed, origin: { url: 'https://test.example/' + 'long'.repeat(80) },
-      description: longTitle, problems: ['feed 1, last refresh: ' + 'x'.repeat(500)] }])
+      description: longTitle, problems: ['feed 1, last refresh: score.lua:1: error\nstack traceback:\n\t' + 'x'.repeat(500)] }])
     await openPluginSettings(page)
     await expect(button(page, 'Check for update')).toBeVisible()
   } },

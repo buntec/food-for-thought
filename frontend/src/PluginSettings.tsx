@@ -38,7 +38,9 @@ function Inventory({ feeds, close }: { feeds: Feed[], close: () => void }) {
   const inventory = usePlugins()
   const [editing, setEditing] = useState<Feed | null>()
   const [review, setReview] = useState<{ update?: string }>()
+  // Astryx still shows the last question while the touch alert fades out.
   const [confirm, setConfirm] = useState<RemoveRequest>()
+  const [confirmOpen, setConfirmOpen] = useState(false)
   const content = useRef<HTMLElement>(null)
   const alert = useRef<HTMLDialogElement>(null)
   const remove = useMutation({
@@ -101,22 +103,23 @@ function Inventory({ feeds, close }: { feeds: Feed[], close: () => void }) {
           check={() => setReview({ update: plugin.name })} confirm={request => {
             remove.reset()
             setConfirm(request)
+            setConfirmOpen(true)
           }} />)}
         <HStack hAlign="end"><Button label="Done" onClick={close} /></HStack>
       </VStack>
       <PluginListDialog isOpen={editing !== undefined} feed={editing ?? null} feeds={feeds} onClose={returnToList} />
       {review && <InstallPluginDialog update={review.update} feeds={feeds} onClose={returnToList} />}
-      <AlertDialog ref={alert} isOpen={!!confirm} onOpenChange={open => { if (!open && !remove.isPending) setConfirm(undefined) }}
+      <AlertDialog ref={alert} isOpen={confirmOpen} onOpenChange={open => { if (!remove.isPending) setConfirmOpen(open) }}
         title={forget ? 'Forget install record?' : 'Remove plugin?'}
         description={confirm && forget
           ? 'Forget the install record for ' + visibleText(confirm.name) + '? Any symbolic link and its target stay in place. The linked plugin can then contact all hosts it declares, even after changes.'
           : 'Delete the plugin file for ' + visibleText(confirm?.name ?? '') + ' and its install record? You can’t undo this.'}
         actionLabel={forget ? 'Forget install record' : 'Remove'} isActionLoading={remove.isPending}
         onAction={() => {
-          if (confirm) remove.mutate(confirm, { onSettled: () => {
+          if (confirmOpen && confirm) remove.mutate(confirm, { onSettled: () => {
             // On touch screens the inventory stays inert through the fade out.
             alert.current?.addEventListener('close', showTop, { once: true })
-            setConfirm(undefined)
+            setConfirmOpen(false)
           } })
         }} />
     </LayoutContent>} />
@@ -137,6 +140,7 @@ function Uses({ uses, library }: { uses: PluginUsage[], library: Library }) {
       return feed ? <Link key={key} hasUnderline onClick={() => library.edit(feed)}>{label}</Link>
         : <Text key={key}>{label}</Text>
     })}
+    {uses.some(use => use.hook === 'transform') && <Text>To remove this plugin, first turn it off in each list above and save.</Text>}
     {uses.some(use => use.hook === 'fetch') && <Text>Source subscriptions stay in use until you unsubscribe. Removing a feed also deletes its articles.</Text>}
   </VStack>
 }
@@ -151,11 +155,14 @@ function Plugin({ plugin, library, check, confirm }: {
   const hosts = plugin.hosts.filter(host => !approved_hosts || approved_hosts.includes(host))
   const otherApprovals = approved_hosts?.filter(host => !plugin.hosts.includes(host)) ?? []
   const fields = Object.entries(plugin.fields)
-  const problems = pluginProblems(plugin.problems, id => {
+  // Uses already explain why removal is blocked. Other restrictions can
+  // differ, particularly when a linked file has a removable install record.
+  const removal = feeds.length ? null : remove_blocked
+  const problems = pluginProblems(plugin, id => {
     const feed = library.byId.get(id)
     return feed ? name(feed) : 'Feed ' + id
   })
-  const blocked = new Set([install_blocked, !feeds.length && remove_blocked].filter(Boolean))
+  const action = version?.startsWith('record:') ? 'forget the install record' : 'remove'
   const removable = !feeds.length && remove_blocked === null && version
   return <VStack as="section" aria-label={label} gap={3}>
     <Divider />
@@ -166,7 +173,8 @@ function Plugin({ plugin, library, check, confirm }: {
       {hooks.includes('transform') && <Text>Changes articles.</Text>}
       <Text color="secondary">Origin · {from}</Text>
       {state === 'edited' && <Text>The file has changed since installation.</Text>}
-      {state === 'missing' && <Text>Plugin file missing. Install it again to restore it.</Text>}
+      {state === 'missing' && <Text>Plugin file missing. {install_blocked === null
+        ? 'Install it again to restore it.' : 'Restore it where it’s managed or make the plugin directory writable.'}</Text>}
       {plugin.api_version !== null && <Text>Allowed hosts · {hosts.length ? hosts.map(visibleText).join(', ') : 'None'}</Text>}
       {otherApprovals.length > 0 && <Text>Approved if declared · {otherApprovals.map(visibleText).join(', ')}</Text>}
     </VStack>
@@ -177,11 +185,12 @@ function Plugin({ plugin, library, check, confirm }: {
     </VStack>}
     {problems.length > 0 && <VStack gap={1}>
       <Text weight="semibold">Problems</Text>
-      {problems.map(problem => <Text key={problem} wordBreak="break-word">{visibleText(problem)}</Text>)}
+      {problems.map(problem => <Text key={problem} wordBreak="break-word" style={{ whiteSpace: 'pre-wrap' }}>{visibleText(problem)}</Text>)}
     </VStack>}
     {feeds.length ? <Uses uses={feeds} library={library} /> : <Text color="secondary">No current uses.</Text>}
     {state === 'symlink' && <Text>Managed elsewhere, for example by Home Manager.</Text>}
-    {[...blocked].map(reason => reason && !problems.includes(reason) && <Text key={reason}>{visibleText(reason)}</Text>)}
+    {install_blocked && <Text style={{ whiteSpace: 'pre-wrap' }}>Can’t update{removal === install_blocked && ' or ' + action} · {visibleText(install_blocked)}</Text>}
+    {removal && removal !== install_blocked && <Text style={{ whiteSpace: 'pre-wrap' }}>Can’t {action} · {visibleText(removal)}</Text>}
     {(canCheckUpdate(plugin) || removable) && <HStack gap={2} wrap="wrap">
       {canCheckUpdate(plugin) && <Button label="Check for update" onClick={check} />}
       {removable && <Button label={version.startsWith('record:') ? 'Forget install record…' : 'Remove…'}

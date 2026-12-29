@@ -69,13 +69,22 @@ test('inventory problems are scoped to the open feed and include file and global
     'feed 1, last refresh: missing', '/plugins/news.lua:1: feed 1 source: bad source',
     '/plugins/news.lua:1: global transform: missing option',
   ]
-  expect(pluginProblems(problems, 1)).toEqual([
+  const plugin = { ...score, problems }
+  expect(pluginProblems(plugin, 1)).toEqual([
     'unapproved host', 'This feed · invalid', 'Last refresh · missing', 'Feed source · bad source', 'Every feed · missing option',
   ])
-  expect(pluginProblems(problems, null)).toEqual(['unapproved host', 'Every feed · missing option'])
-  expect(pluginProblems(problems, id => id === 1 ? 'News' : 'Feed ' + id)).toEqual([
+  expect(pluginProblems(plugin, null)).toEqual(['unapproved host', 'Every feed · missing option'])
+  expect(pluginProblems(plugin, id => id === 1 ? 'News' : 'Feed ' + id)).toEqual([
     'unapproved host', 'Feed 17 · Last refresh · other', 'Feed 17 · Articles · wrong',
     'News · Articles · invalid', 'News · Last refresh · missing', 'News · Source · bad source',
     'Every feed · missing option',
   ])
+})
+
+test('only the inventory folds file problems into blocked actions and keeps matching refresh errors', () => {
+  const reason = 'expected a regular plugin file'
+  const file = '/plugins/news.lua:1: ' + reason
+  const plugin = { ...score, install_blocked: reason, problems: [file, 'feed 1, last refresh: ' + file] }
+  expect(pluginProblems(plugin, () => 'News')).toEqual(['News · Last refresh · ' + file])
+  expect(pluginProblems(plugin, 1)).toEqual([file, 'Last refresh · ' + file])
 })

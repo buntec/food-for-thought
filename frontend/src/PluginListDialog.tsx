@@ -265,7 +265,7 @@ function Details({ plugin, problems }: { plugin?: PluginInfo, problems: string[]
     {fields.length > 0 && <Text color="secondary" wordBreak="break-word">Article fields · {fields.map(field => visibleText(field.label)).join(', ')}</Text>}
     {!plugin.hooks.includes('transform') && <Text>{plugin.state === 'missing' ? 'Plugin missing.'
       : plugin.api_version === null ? 'Plugin unavailable.' : 'This version can’t change articles.'}</Text>}
-    {problems.map((problem, i) => <Text key={i} color="secondary" wordBreak="break-word">{visibleText(problem)}</Text>)}
+    {problems.map((problem, i) => <Text key={i} color="secondary" wordBreak="break-word" style={{ whiteSpace: 'pre-wrap' }}>{visibleText(problem)}</Text>)}
   </>
 }
 
@@ -286,7 +286,7 @@ function PluginList({ rows, globals, plugins, feed, showTop, installed, disabled
   // Inventory describes a plugin as a whole, even when it runs several times.
   const described = new Set<string>()
   function details(plugin?: PluginInfo) {
-    const problems = plugin && !described.has(plugin.name) ? pluginProblems(plugin.problems, feed) : []
+    const problems = plugin && !described.has(plugin.name) ? pluginProblems(plugin, feed) : []
     if (plugin) described.add(plugin.name)
     return <Details plugin={plugin} problems={problems} />
   }
