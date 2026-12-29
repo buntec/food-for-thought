@@ -375,6 +375,7 @@ fn feed_error(id: Option<i64>, error: StorageError) -> CliError {
 
 fn transform_error(id: Option<i64>, error: TransformError) -> CliError {
     match error {
+        TransformError::Conflict => CliError::Message(error.to_string()),
         TransformError::Invalid(message) => CliError::Message(plain(&message)),
         TransformError::Storage(e) => feed_error(id, e),
     }

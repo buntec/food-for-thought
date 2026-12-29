@@ -29,6 +29,8 @@ pub enum TransformError {
     /// of the assignment at fault, if one is. Control characters are spaces.
     #[error("{0}")]
     Invalid(String),
+    #[error("plugin files or assignments changed, try again")]
+    Conflict,
     #[error(transparent)]
     Storage(#[from] StorageError),
 }
@@ -383,9 +385,7 @@ impl Storage {
             .replace_transforms(feed, steps, manifests, Some(revision))
             .await?
         {
-            return Err(invalid(
-                "plugin files or assignments changed, try again".into(),
-            ));
+            return Err(TransformError::Conflict);
         }
         Ok(count)
     }

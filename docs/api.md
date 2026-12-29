@@ -343,7 +343,8 @@ A PUT replaces the whole list. Send `[]` to clear it. Each Transform has the plu
 array of objects without repeated fields, and each plugin file must load, have a transform hook and declare the
 options given. `config.url` is supplied by fft. A rejected list returns `invalid_request` and leaves the stored
 list as it was. The message is the CLI's. It names `transform N` if the Nth assignment is at fault, and has
-spaces for control characters. A missing feed returns 404 before the plugins are checked. Changing the list
+spaces for control characters. If a plugin or assignment changes during validation, the save returns
+409 `conflict`. Reload the list before retrying. A missing feed returns 404 before the plugins are checked. Changing the list
 leaves subscriptions and existing articles alone. Options can hold secrets, such as tokens.
 
 To read a plugin's declaration, fft runs the top level of its file in the [plugin sandbox](architecture.md#plugins),
