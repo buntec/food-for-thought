@@ -156,7 +156,7 @@ function Rows({ entries, columns, sorting, names, selected, cursor, request, onF
   // shortcut navigation to rows both clear the sticky headings.
   return <LayoutContent ref={ref} padding={inset} isScrollable style={{ scrollPaddingBlockStart: wide ? '4rem' : undefined }}>
     <section ref={section} aria-label="Entries">
-      {wide && <ColumnHeadings columns={columns} sorting={sorting} />}
+      {wide && <ColumnHeadings columns={columns} sorting={sorting} inset={inset} />}
       <List style={{ height: rows.getTotalSize(), position: 'relative', overflow: 'visible', overflowAnchor: 'none' }}>
         {visible.map(row => {
           const entry = entries[row.index]

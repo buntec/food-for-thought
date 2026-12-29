@@ -27,7 +27,9 @@ export default defineConfig({
     { name: 'tablet', use: { ...devices['Galaxy Tab S9'], viewport: { width: 820, height: 1180 } }, testMatch: '**/accessibility.browser.ts' },
   ],
   webServer: {
-    command: 'npm run dev -- --port 4173 --strictPort',
+    // The build that users get. With the development server, Astryx shows no tooltip on the first hover,
+    // which is when it loads them.
+    command: 'npm run build && npx vite preview --port 4173 --strictPort',
     url: 'http://127.0.0.1:4173',
     // Nothing listens there. Requests without a mocked answer must not reach an installed fft on the default port.
     env: { FFT_BACKEND_PORT: '1' },

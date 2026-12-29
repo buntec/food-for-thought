@@ -20,7 +20,7 @@ Project-specific guidance for AI coding agents.
 - `.claude/CLAUDE.md` only imports this file. After `astryx init` or `astryx upgrade`, check that it still does.
 
 <!-- ASTRYX:START -->
-Astryx v0.7.28 · 179 components
+Astryx v0.7.36 · 180 components
 CLI: run every command as `npx astryx <cmd>` (shown below as `astryx ...`).
 
 SETUP (once, in app entry e.g. main.tsx) — without these, components render unstyled:
