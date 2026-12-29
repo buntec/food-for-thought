@@ -260,3 +260,35 @@ test('a repeated last page cannot count articles twice', async ({ page }) => {
   await expect(dialog(page)).toContainText('1 updated')
   await expect(dialog(page)).toContainText('The last page may also have been saved.')
 })
+
+test('a missed change before preview cannot label new values with an older declaration', async ({ page }) => {
+  const state = await pluginLists(page, [hn], [assignment])
+  await page.route('**/api/events', route => route.fulfill({ contentType: 'text/event-stream', body: 'retry: 600000\n\n' }))
+  await page.route(endpoint, route => route.fulfill({ json: valuePage(true, ['updated']) }))
+  await open(page)
+  await expect(button(page, 'Preview values…')).toBeEnabled()
+  state.plugins = [{ ...hn, version: 'new', fields: { ...hn.fields, 'hn.points': { type: 'timestamp', label: 'Posted' } } }]
+  // Manual edits do not advance the assignment revision.
+  await button(page, 'Preview values…').click()
+  await expect(dialog(page)).toContainText('This preview is out of date')
+  await expect(button(page, 'Fill in values')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await button(page, 'Preview values…').click()
+  await expect(dialog(page)).toContainText('Posted · ')
+  await expect(button(page, 'Fill in values')).toBeEnabled()
+})
+
+test('a missed reassignment before preview requires another preview even with the same fields', async ({ page }) => {
+  const globals: typeof assignment[] = []
+  const state = await pluginLists(page, [hn], [assignment], globals)
+  await page.route('**/api/events', route => route.fulfill({ contentType: 'text/event-stream', body: 'retry: 600000\n\n' }))
+  await page.route(endpoint, route => route.fulfill({ json: valuePage(true, ['updated']) }))
+  await open(page)
+  await expect(button(page, 'Preview values…')).toBeEnabled()
+  state.steps = []
+  globals.push(assignment)
+  state.revision++
+  await button(page, 'Preview values…').click()
+  await expect(dialog(page)).toContainText('assignment changed')
+  await expect(button(page, 'Fill in values')).toHaveCount(0)
+})

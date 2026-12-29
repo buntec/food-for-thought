@@ -10,8 +10,8 @@ import type { ExtractionPage, Feed, PluginInfo } from './api.generated'
 import { ColumnPicker, columnsFor, formatField, useColumns } from './Columns'
 import { assignmentProblem, count, emptyCounts, readPage, selectionChange, type Counts, type Selection } from './fillValues'
 import { name, plural } from './management'
-import { diagnostic, visibleText } from './pluginInstall'
-import { entryPage, RequestError, type TransformList } from './reading'
+import { diagnostic, readPlugins, visibleText } from './pluginInstall'
+import { entryPage, readTransforms, RequestError, type TransformList } from './reading'
 
 type Apply = { plugin: string, apply: true, token: string, before?: number }
 type Step =
@@ -64,6 +64,16 @@ export function StoredArticles({ feed, list, global, plugins, disabled, reload, 
       try {
         if (!request) {
           const page = await readPage(feed.id, { plugin: selection.plugin.name }, signal)
+          // The token covers changes after preview. Check for missed changes
+          // since opening the editor before labeling the snapshot or offering
+          // Apply. Both scopes share a revision. Manual file edits need inventory.
+          const [current, files] = await Promise.all([readTransforms(feed.id, signal), readPlugins(signal)])
+          signal.throwIfAborted()
+          if (selectionChange(selection, files, current, global)) {
+            show({ stage: 'stale' })
+            reload()
+            return
+          }
           show({ stage: 'preview', page, counts: count(page.entries) })
           return
         }
