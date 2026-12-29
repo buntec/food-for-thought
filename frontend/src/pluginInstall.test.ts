@@ -1,11 +1,31 @@
 import { afterEach, expect, test, vi } from 'vitest'
+import { QueryClient, QueryObserver } from '@tanstack/react-query'
 import { replacement, unused } from '../browser/pluginReviews'
-import { changes, diagnostic, inspect, install, visibleText } from './pluginInstall'
-import { RequestError } from './reading'
+import { changes, diagnostic, inspect, install, refreshPlugins, visibleText } from './pluginInstall'
+import { api, RequestError } from './reading'
 
 afterEach(() => vi.unstubAllGlobals())
 
 const signal = new AbortController().signal
+
+test.each(['invalidate', 'reload'] as const)('%s discards an inventory read started before the install', async mode => {
+  const client = new QueryClient()
+  const queryKey = ['plugins']
+  const fresh = [replacement().installed]
+  let finish!: (response: Response) => void
+  const old = new Promise<Response>(resolve => { finish = resolve })
+  const fetch = vi.fn().mockReturnValueOnce(old).mockResolvedValueOnce(Response.json(fresh))
+  vi.stubGlobal('fetch', fetch)
+  const observer = new QueryObserver(client, { queryKey, queryFn: () => api('plugins') })
+  const stop = observer.subscribe(() => {})
+  const refresh = refreshPlugins(client, mode)
+  finish(Response.json([]))
+  const result = await refresh
+  if (mode === 'reload') expect(result).toEqual(fresh)
+  expect(client.getQueryData(queryKey)).toEqual(fresh)
+  stop()
+  client.clear()
+})
 
 test.each([
   [new File(['bad'], 'bad.txt'), '.lua'],

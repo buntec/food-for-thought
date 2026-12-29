@@ -1,8 +1,22 @@
-import type { CheckUpdateRequest, Inspection, InspectRequest, InstallRequest, Origin } from './api.generated'
-import { RequestError, limited, send } from './reading'
+import type { QueryClient } from '@tanstack/react-query'
+import type { CheckUpdateRequest, Inspection, InspectRequest, InstallRequest, Origin, PluginInfo } from './api.generated'
+import { api, RequestError, limited, send } from './reading'
 import { plural, sentence } from './management'
 
 type Input = File | string | CheckUpdateRequest
+
+export async function refreshPlugins(client: QueryClient, mode: 'invalidate' | 'reload') {
+  const queryKey = ['plugins']
+  // A pending first load can otherwise satisfy both invalidation and fetchQuery
+  // with inventory from before the install or conflict.
+  await client.cancelQueries({ queryKey })
+  await client.invalidateQueries({ queryKey, refetchType: mode === 'reload' ? 'none' : 'active' })
+  if (mode === 'reload') {
+    return client.fetchQuery({
+      queryKey, queryFn: ({ signal }) => api<PluginInfo[]>('plugins', { signal }), retry: false,
+    })
+  }
+}
 
 export async function inspect(input: Input, signal: AbortSignal, expected?: string) {
   let review: Inspection

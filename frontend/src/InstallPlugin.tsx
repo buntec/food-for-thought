@@ -13,10 +13,10 @@ import { Link } from '@astryxdesign/core/Link'
 import { List, ListItem } from '@astryxdesign/core/List'
 import { Heading, Text } from '@astryxdesign/core/Text'
 import { TextInput } from '@astryxdesign/core/TextInput'
-import type { Feed, Inspection, PluginInfo } from './api.generated'
+import type { Feed, Inspection } from './api.generated'
 import { name, plural } from './management'
-import { changes, diagnostic, inspect, install, optionType, origin, visibleText } from './pluginInstall'
-import { api, RequestError } from './reading'
+import { changes, diagnostic, inspect, install, optionType, origin, refreshPlugins, visibleText } from './pluginInstall'
+import { RequestError } from './reading'
 
 const examples = 'https://github.com/buntec/food-for-thought/tree/main/examples/plugins'
 
@@ -51,13 +51,11 @@ export function InstallPluginDialog({ feeds, onClose, update }: Props) {
     // Blocked destinations and stale reviews both return 409. Only offer
     // another named update check if fresh inventory confirms it's possible.
     if (update) setCanCheckAgain(false)
-    void client.fetchQuery({
-      queryKey: ['plugins'], queryFn: ({ signal }) => api<PluginInfo[]>('plugins', { signal }), retry: false,
-    }).then(plugins => {
+    void refreshPlugins(client, 'reload').then(plugins => {
       if (!update) return
-      const current = plugins.find(plugin => plugin.name === update)
+      const current = plugins?.find(plugin => plugin.name === update)
       setCanCheckAgain(current?.install_blocked === null && !!current.origin && current.origin !== 'file')
-    }).catch(() => client.invalidateQueries({ queryKey: ['plugins'], refetchType: 'none' }))
+    }).catch(() => { /* Without fresh inventory, leave the update check disabled. */ })
   }
   const check = useMutation({
     gcTime: 0, retry: false,
@@ -68,7 +66,7 @@ export function InstallPluginDialog({ feeds, onClose, update }: Props) {
   const save = useMutation({
     gcTime: 0, retry: false,
     mutationFn: (review: Inspection) => install(review, overwrite),
-    onSuccess: () => { void client.invalidateQueries({ queryKey: ['plugins'] }) },
+    onSuccess: () => { void refreshPlugins(client, 'invalidate') },
     onError: () => {
       // Even a lost response can mean the file was published. Discard approval
       // and refresh local inventory, never the candidate or its remote URL.
