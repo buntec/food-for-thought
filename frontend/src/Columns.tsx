@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type RefObject, type SetStateAction } from 'react'
 import { Icon } from '@astryxdesign/core/Icon'
 import { Button } from '@astryxdesign/core/Button'
 import { CheckboxList, CheckboxListItem } from '@astryxdesign/core/CheckboxList'
@@ -40,8 +40,18 @@ function readKeys(feed: number): string[] {
   return []
 }
 
+type Choices = Map<number, string[]>
+const Preferences = createContext<[Choices, Dispatch<SetStateAction<Choices>>] | null>(null)
+
+// The feed being managed can differ from the open list. Both pickers share
+// the same choices for the session, even when browser storage is blocked.
+export function ColumnPreferences({ children }: { children: ReactNode }) {
+  const state = useState<Choices>(() => new Map())
+  return <Preferences value={state}>{children}</Preferences>
+}
+
 export function useColumns(feed: number | undefined, definitions: EntryPage['field_definitions']) {
-  const [choices, setChoices] = useState(() => new Map<number, string[]>())
+  const [choices, setChoices] = useContext(Preferences)!
   const keys = useMemo(() => feed === undefined ? [] : choices.get(feed) ?? readKeys(feed), [feed, choices])
   const available = useMemo(() => columnsFor(feed === undefined ? undefined : definitions), [feed, definitions])
   const visible = available.filter(column => keys.includes(column.key))

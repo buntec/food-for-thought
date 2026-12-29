@@ -4,6 +4,7 @@ import { serve } from './fixture'
 import { openPluginSettings } from './layout'
 import { pluginLists, score } from './pluginLists'
 import { replacement, unused } from './pluginReviews'
+import { endpoint, hn, valuePage } from './values'
 
 const manager = (page: Page) => page.getByRole('dialog', { name: 'Manage plugins' })
 const plugin = (page: Page, name: string) => manager(page).getByRole('region', { name, exact: true })
@@ -114,16 +115,21 @@ test('plugin settings distinguish uses and matching errors on feeds with identic
   const { feeds } = await serve(page)
   feeds[0].custom_title = feeds[1].custom_title = 'News'
   const use = replacement().installed.feeds[1]
-  await pluginLists(page, [{ ...score, feeds: [use, { ...use, id: 2, url: feeds[1].url }],
-    problems: ['feed 1, last refresh: failed', 'feed 2, last refresh: failed'] }], [{ name: 'score' }])
+  await pluginLists(page, [{ ...hn, feeds: [use, { ...use, id: 2, url: feeds[1].url }],
+    problems: ['feed 1, last refresh: failed', 'feed 2, last refresh: failed'] }], [{ name: 'hn' }])
+  await page.route(endpoint, route => route.fulfill({ json: valuePage(true, ['updated']) }))
   await page.goto('/')
   await openPluginSettings(page)
-  const row = plugin(page, 'score')
+  const row = plugin(page, 'hn')
   await expect(row.getByText(/Last refresh · failed/)).toHaveCount(2)
   await expect(row).toContainText('News (feed 2) · Last refresh · failed')
   await expect(row.getByRole('button', { name: 'Articles in News (feed 2)' })).toBeVisible()
   await row.getByRole('button', { name: 'Articles in News (feed 1)' }).click()
   await expect(page.getByRole('dialog', { name: 'Plugins', exact: true })).toContainText('News (feed 1)')
+  await button(page, 'Preview values…').click()
+  const preview = page.getByRole('dialog', { name: 'Fill in values' })
+  await expect(preview).toContainText('Points · 42')
+  await expect(preview).toContainText('News (feed 1)')
 })
 
 test('plugin settings explain blocked operations once and avoid suggesting an impossible reinstall', async ({ page }) => {

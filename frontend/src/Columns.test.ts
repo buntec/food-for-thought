@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
-import { columnsFor, formatField, useColumns } from './Columns'
+import { ColumnPreferences, columnsFor, formatField, useColumns } from './Columns'
 
 afterEach(() => {
   cleanup()
@@ -33,7 +33,7 @@ test('use only current keys in catalog order, even with duplicate labels or stal
   })
   localStorage.setItem('columns:1', JSON.stringify(['two.score', 'retired.key', 42, 'one.score', 'one.score']))
   localStorage.setItem('columns:2', '{')
-  const { result, rerender } = renderHook((feed: number | undefined) => useColumns(feed, definitions), { initialProps: 1 })
+  const { result, rerender } = renderHook((feed: number | undefined) => useColumns(feed, definitions), { initialProps: 1, wrapper: ColumnPreferences })
   expect(result.current.visible.map(column => column.label)).toEqual(['Score (one.score)', 'Score (two.score)'])
   act(() => result.current.change(['two.score']))
   expect(localStorage.getItem('columns:1')).toBe('["two.score"]')
@@ -46,12 +46,15 @@ test('use only current keys in catalog order, even with duplicate labels or stal
 
 test('choices survive feed switches within the tab when storage is blocked', () => {
   vi.stubGlobal('localStorage', { getItem() { throw new Error() }, setItem() { throw new Error() } })
-  const { result, rerender } = renderHook((feed: number) => useColumns(feed, definitions), { initialProps: 1 })
-  act(() => result.current.change(['one.score']))
+  const { result, rerender } = renderHook((feed: number) => ({
+    list: useColumns(feed, definitions), picker: useColumns(1, definitions),
+  }), { initialProps: 1, wrapper: ColumnPreferences })
+  act(() => result.current.picker.change(['one.score']))
+  expect(result.current.list.visible.map(column => column.key)).toEqual(['one.score'])
   rerender(2)
-  expect(result.current.visible).toEqual([])
+  expect(result.current.list.visible).toEqual([])
   rerender(1)
-  expect(result.current.visible.map(column => column.key)).toEqual(['one.score'])
+  expect(result.current.list.visible.map(column => column.key)).toEqual(['one.score'])
 })
 
 test('format scalars without conflating missing, false, zero, or the Unix epoch', () => {
