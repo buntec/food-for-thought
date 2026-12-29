@@ -168,7 +168,8 @@ impl Plugins {
                 &mut None,
             )
             .await
-            .map(|(manifest, _)| manifest),
+            .map(|(manifest, _)| manifest)
+            .map_err(|error| error.text().to_owned()),
             Err(detail) => Err(detail),
         };
         let mut row = PluginInfo {

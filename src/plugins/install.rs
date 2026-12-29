@@ -266,7 +266,7 @@ impl Plugins {
         worker::evaluate(&self.executable, "", bytes, None, None, None, &mut None)
             .await
             .map(|(manifest, _)| manifest)
-            .map_err(|e| InstallError::Invalid(format!("invalid plugin at line {e}")))
+            .map_err(|e| InstallError::Invalid(format!("invalid plugin at line {}", e.text())))
     }
 
     /// For uploads. No client-supplied path is used for the destination.

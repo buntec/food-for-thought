@@ -365,6 +365,54 @@ machine running fft for that.
 Changes to either list send a `transforms` [live update](#live-updates), from the CLI too. Assignments and
 problems also change with `feeds` and `refresh` events. Managed installs, updates and removals also send `transforms`. Manual file edits can occur without an event.
 
+### Fill in fields from stored articles
+
+POST /feeds/{id}/extract-fields accepts an `ExtractionRequest` JSON object and returns an `ExtractionPage`.
+Only a named `"apply": true` can save changes. Positional arrays are rejected.
+It runs one assigned transform on the articles already in the library, with the
+[same rules as the CLI](ingestion.md#stored-article-extraction-t523). No fetching, network,
+plugin storage, edits to article text or tags, or article removal. Omitted values leave existing fields alone.
+
+1. Preview with `{"plugin":"scores","limit":5}`. Omitting `apply` or sending `false` saves nothing.
+   Show the examples and keep the opaque `token`. Previewing more pages is optional.
+2. To save, start again at the first page with `{"plugin":"scores","limit":5,"apply":true,"token":"…"}`.
+   Each request evaluates current articles. A token covers the plugin and assignment across pages,
+   without freezing the articles or the example values.
+3. Send the token on every apply, continuation and retry. For the next page add `before` equal to
+   the last response's `next_before` (exclusive arrival ID, newest first). Stop on null.
+   If `retryable` is true, **retry the original request**, including its original `before` or absence.
+   Discard the failed attempt's counts. Earlier pages remain saved.
+
+The limit defaults to 5 and must be 1 to 10. The CLI's 8 MiB input budget can end a page sooner.
+The manifest and each article run sequentially with up to two seconds each. Allow 30 seconds
+per request (pass `limited()` to the reader's `send`). A 25-second deadline covers the queue and
+evaluation. If the deadline expires, the server starts shutting down during this work, or a
+worker fails to load the declaration after the token matches, fft returns `busy` (409) without
+saving. Retry the same page when the server is available. A restart invalidates the token.
+
+Disconnecting or shutting down cancels queued and running evaluations. A write already
+dispatched can still commit the whole page. After a lost response repeat the same request
+to check the current values.
+
+The report keeps `feed_id`, `plugin`, `preview`, `updated`, `skipped`, `failed`, `entries` and
+`next_before` from the CLI. Each article counts once. In preview, updated means it would change.
+Each entry has `id`, the stored `title` (or “Untitled”), `status` and a stable `code`.
+
+| Status | Code | Details |
+| --- | --- | --- |
+| updated | `updated` | `fields` maps changed qualified keys to values |
+| skipped | `unchanged`, `no_values`, `drop_ignored` | `reason` explains why |
+| failed | `plugin_error` | `error` explains field validation failures and worker limits. Plugin-raised errors show only a generic message and the line when available. Undeclared keys are hidden to protect option values. Other articles can succeed |
+| failed | `page_conflict` | An article changed during apply. Nothing on this page was saved. Proposed updates become failures with an `error` and the page has `retryable: true` |
+
+A missing feed returns `not_found`. A missing required token or invalid limit or cursor returns
+`invalid_request`. An initial preview also returns `invalid_request` if the plugin isn't assigned
+exactly once across the two lists or its fields are missing or differ from the catalog.
+A mismatched token, changed plugin file, transform list change anywhere in the library or server
+restart requires a **fresh preview** (`conflict`, 409). Managed plugin installs, updates and
+removals also invalidate previews, even when the source bytes stay the same. This takes precedence over revalidating
+a changed assignment. Only saved changes send an [entries event](#live-updates), with zero arrivals.
+
 ## Tailscale
 
 GET /tailscale returns TailscaleStatus, which says whether the reader is available

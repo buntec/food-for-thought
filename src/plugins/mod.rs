@@ -1,4 +1,4 @@
-//! File-backed Luau plugins. Each evaluation reads a fresh source snapshot.
+//! File-backed Luau plugins. Evaluations can share a source snapshot, never a VM.
 mod api;
 mod files;
 mod host;
@@ -91,19 +91,36 @@ impl Hook {
     }
 }
 
+// Preserve the origin across the worker pipe. A plugin can make its own
+// message look like a host error, including the line and any prefix.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) enum Diagnostic {
+    Worker(String),
+    Validation(String),
+    Other(String),
+}
+
+impl Diagnostic {
+    fn text(&self) -> &str {
+        match self {
+            Self::Worker(text) | Self::Validation(text) | Self::Other(text) => text,
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
-#[error("{}:{detail}",path.display())]
+#[error("{}:{}",path.display(), detail.text())]
 pub struct PluginError {
     pub path: PathBuf,
     /// Longest publisher delay observed during a failed hook, including caught errors.
     pub rate_limit: Option<crate::http::RateLimit>,
-    pub(crate) detail: String,
+    pub(crate) detail: Diagnostic,
 }
 
 impl PluginError {
     /// Where it happened. Unlike the rest of the message, this is never the plugin's own text.
     pub(crate) fn line(&self) -> Option<u64> {
-        self.detail.split_once(':')?.0.parse().ok()
+        self.detail.text().split_once(':')?.0.parse().ok()
     }
 }
 
@@ -120,7 +137,6 @@ pub struct Plugins {
 }
 
 struct Evaluation {
-    approval: Approval,
     manifest: Manifest,
     value: serde_json::Value,
     rate_limit: Option<crate::http::RateLimit>,
@@ -151,7 +167,7 @@ impl Plugins {
             return Err(PluginError {
                 path: file.into(),
                 rate_limit: None,
-                detail: "1: use a .lua file".into(),
+                detail: Diagnostic::Other("1: use a .lua file".into()),
             });
         }
         self.trial_library
@@ -183,8 +199,9 @@ impl Plugins {
         &self,
         name: &str,
     ) -> Result<(Vec<String>, Approval), PluginError> {
-        let result = self.evaluate(self.path(name)?, None, None).await?;
-        Ok((result.manifest.hosts, result.approval))
+        let snapshot = self.snapshot(name).await?;
+        let manifest = snapshot.manifest().await?;
+        Ok((manifest.hosts, snapshot.approval))
     }
 
     /// Exercise a hook with empty inputs. Network and storage are unavailable.
@@ -228,7 +245,7 @@ impl Plugins {
         let invalid = |detail: &str| PluginError {
             path: path.clone(),
             rate_limit: None,
-            detail: format!("1: {detail}"),
+            detail: Diagnostic::Other(format!("1: {detail}")),
         };
         let fields = options
             .as_object_mut()
@@ -252,7 +269,7 @@ impl Plugins {
         validate(output.value, output.manifest).map_err(|message| PluginError {
             path,
             rate_limit: output.rate_limit,
-            detail: format!("{line}: {message}"),
+            detail: Diagnostic::Other(format!("{line}: {message}")),
         })
     }
 
@@ -264,24 +281,14 @@ impl Plugins {
         entry: &serde_json::Value,
         validate: impl FnOnce(serde_json::Value, Manifest) -> Result<T, String>,
     ) -> Result<T, PluginError> {
-        let path = self.path(name)?;
-        let output = self
-            .evaluate(
-                path.clone(),
-                Some(Hook::AssignedTransform),
-                Some(worker::Input {
-                    host,
-                    config,
-                    entry,
-                }),
-            )
-            .await?;
-        let line = output.manifest.transform_line;
-        validate(output.value, output.manifest).map_err(|message| PluginError {
-            path,
-            rate_limit: output.rate_limit,
-            detail: format!("{line}: transform: {message}"),
-        })
+        self.snapshot(name)
+            .await?
+            .transform(host, config, entry, validate)
+            .await
+    }
+
+    pub(crate) async fn snapshot(&self, name: &str) -> Result<Snapshot, PluginError> {
+        self.snapshot_path(self.path(name)?).await
     }
 
     fn path(&self, name: &str) -> Result<PathBuf, PluginError> {
@@ -289,7 +296,7 @@ impl Plugins {
             return Err(PluginError {
                 path: self.directory.clone(),
                 rate_limit: None,
-                detail: "1: invalid plugin name".into(),
+                detail: Diagnostic::Other("1: invalid plugin name".into()),
             });
         }
         Ok(self.directory.join(format!("{name}.lua")))
@@ -301,10 +308,14 @@ impl Plugins {
         hook: Option<Hook>,
         input: Option<worker::Input<'_>>,
     ) -> Result<Evaluation, PluginError> {
+        self.snapshot_path(path).await?.evaluate(hook, input).await
+    }
+
+    async fn snapshot_path(&self, path: PathBuf) -> Result<Snapshot, PluginError> {
         let error = |detail| PluginError {
             path: path.clone(),
             rate_limit: None,
-            detail,
+            detail: Diagnostic::Other(detail),
         };
         let name = path
             .file_stem()
@@ -321,26 +332,91 @@ impl Plugins {
         .await
         .map_err(|e| error(format!("1: {e}")))?
         .map_err(|e| error(format!("1: {e}")))?;
+        Ok(Snapshot {
+            name: name.into(),
+            path,
+            source,
+            approval,
+            executable: self.executable.clone(),
+        })
+    }
+}
+
+/// Use the very same file for the manifest and each fresh transform sandbox.
+pub(crate) struct Snapshot {
+    name: String,
+    path: PathBuf,
+    source: String,
+    approval: Approval,
+    executable: PathBuf,
+}
+
+impl Snapshot {
+    pub(crate) fn hash(&self) -> String {
+        crate::feeds::digest_hex(&self.source)
+    }
+
+    /// On the blocking database thread, immediately before committing.
+    pub(crate) fn is_current(&self) -> bool {
+        read_source(&self.path).is_ok_and(|source| source == self.source)
+    }
+
+    pub(crate) async fn manifest(&self) -> Result<Manifest, PluginError> {
+        self.evaluate(None, None)
+            .await
+            .map(|result| result.manifest)
+    }
+
+    pub(crate) async fn transform<T>(
+        &self,
+        host: Option<&Host>,
+        config: &serde_json::Value,
+        entry: &serde_json::Value,
+        validate: impl FnOnce(serde_json::Value, Manifest) -> Result<T, String>,
+    ) -> Result<T, PluginError> {
+        let output = self
+            .evaluate(
+                Some(Hook::AssignedTransform),
+                Some(worker::Input {
+                    host,
+                    config,
+                    entry,
+                }),
+            )
+            .await?;
+        let line = output.manifest.transform_line;
+        validate(output.value, output.manifest).map_err(|message| PluginError {
+            path: self.path.clone(),
+            rate_limit: output.rate_limit,
+            detail: Diagnostic::Validation(format!("{line}: transform: {message}")),
+        })
+    }
+
+    async fn evaluate(
+        &self,
+        hook: Option<Hook>,
+        input: Option<worker::Input<'_>>,
+    ) -> Result<Evaluation, PluginError> {
         let mut rate_limit = None;
         worker::evaluate(
             &self.executable,
-            name,
-            source.as_bytes(),
+            &self.name,
+            self.source.as_bytes(),
             hook,
             input,
-            Some(&approval),
+            Some(&self.approval),
             &mut rate_limit,
         )
         .await
         .map(|(manifest, data)| Evaluation {
             manifest,
             value: data.0,
-            approval,
             rate_limit,
         })
         .map_err(|detail| PluginError {
             rate_limit,
-            ..error(detail)
+            path: self.path.clone(),
+            detail,
         })
     }
 }

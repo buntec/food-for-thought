@@ -89,6 +89,7 @@ pub(super) fn routes() -> Router {
         .route("/feeds/{id}/url", put(change_url))
         .route("/feeds/{id}/config", put(change_config))
         .route("/feeds/{id}/refresh", post(refresh))
+        .route("/feeds/{id}/extract-fields", post(plugins::extract))
         .route(
             "/feeds/{id}/transforms",
             get(plugins::feed).put(plugins::replace_feed),

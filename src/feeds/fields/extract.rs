@@ -2,13 +2,13 @@
 use super::{Definitions, Values, definitions, owner, read_values};
 use crate::{
     feeds::{self, Entry, FeedConfig, FieldValue, TransformError, plugin, preview, transform},
-    plugins::{Plugins, valid_name},
-    storage::Storage,
+    plugins::{Diagnostic, Plugins, Snapshot, valid_name},
+    storage::{Storage, StorageError},
 };
 use rusqlite::{Connection, OptionalExtension, Result, params};
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::LazyLock};
 
 pub struct ExtractFields {
     pub feed_id: i64,
@@ -19,7 +19,8 @@ pub struct ExtractFields {
 }
 
 #[derive(Debug, Serialize)]
-pub struct ExtractionReport {
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ExtractionReport<T = Extraction> {
     pub feed_id: i64,
     pub plugin: String,
     pub preview: bool,
@@ -27,10 +28,11 @@ pub struct ExtractionReport {
     pub skipped: usize,
     pub failed: usize,
     pub next_before: Option<i64>,
-    pub entries: Vec<Extraction>,
+    pub entries: Vec<T>,
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "status", rename_all = "lowercase")]
 pub enum Extraction {
     Updated {
@@ -45,6 +47,65 @@ pub enum Extraction {
         id: i64,
         error: String,
     },
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ExtractionCode {
+    Updated,
+    Unchanged,
+    NoValues,
+    DropIgnored,
+    PluginError,
+    PageConflict,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct ExtractionEntry {
+    title: String,
+    code: ExtractionCode,
+    #[serde(flatten)]
+    result: Extraction,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct ExtractionPage {
+    token: String,
+    retryable: bool,
+    #[serde(flatten)]
+    report: ExtractionReport<ExtractionEntry>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ExtractionError {
+    #[error("{0}")]
+    Invalid(String),
+    #[error("The plugin or assignment changed. Preview again before continuing.")]
+    Changed,
+    #[error("Could not check the plugin declaration. Retry this page.")]
+    WorkerUnavailable,
+    #[error(transparent)]
+    Storage(#[from] StorageError),
+}
+
+#[derive(PartialEq, Debug)]
+enum Commit {
+    Saved,
+    Changed,
+    Retry,
+    Missing,
+}
+
+pub(crate) struct Pending {
+    reader: bool,
+    request: ExtractFields,
+    target: Target,
+    page: Page,
+    snapshot: Snapshot,
+    response: ExtractionPage,
 }
 
 #[derive(PartialEq)]
@@ -93,6 +154,32 @@ impl ExtractFields {
             options,
             catalog,
         })
+    }
+
+    fn binding(&self, target: &Target, snapshot: &Snapshot) -> Result<String, StorageError> {
+        // A token is valid only in this server process. The revision changes
+        // on every insert, update and delete in either scope, so even identical
+        // reassignments invalidate it without including any option values.
+        static NONCE: LazyLock<Result<[u8; 32], getrandom::Error>> = LazyLock::new(|| {
+            let mut bytes = [0; 32];
+            getrandom::fill(&mut bytes)?;
+            Ok(bytes)
+        });
+        let nonce = NONCE
+            .as_ref()
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        Ok(feeds::digest_hex(
+            serde_json::to_vec(&(
+                nonce,
+                self.feed_id,
+                &target.feed.url,
+                &self.plugin,
+                snapshot.hash(),
+                target.revision,
+                &target.catalog,
+            ))
+            .expect("extraction binding"),
+        ))
     }
 
     fn page(&self, db: &Connection, upper: i64) -> Result<(Page, Option<i64>)> {
@@ -145,15 +232,21 @@ impl ExtractFields {
         Ok((Page { articles, previous }, next))
     }
 
-    async fn extract(&self, plugins: &Plugins, target: &Target, page: &Page) -> Vec<Extraction> {
+    async fn extract(
+        &self,
+        snapshot: &Snapshot,
+        target: &Target,
+        page: &Page,
+        reader: bool,
+    ) -> Vec<ExtractionEntry> {
         let mut config = target.options[0].clone();
         config["url"] = target.feed.url.clone().into();
         let mut results = Vec::new();
         for article in &page.articles {
             let id = article.id;
             let input = transform::input(&article.entry);
-            let result = plugins
-                .transform(None, &self.plugin, &config, &input, |value, manifest| {
+            let result = snapshot
+                .transform(None, &config, &input, |value, manifest| {
                     if manifest.fields != target.catalog {
                         return Err("field declarations differ from the assigned catalog".into());
                     }
@@ -163,36 +256,70 @@ impl ExtractFields {
                     let Value::Object(mut returned) = value else {
                         return Err("expected an entry table or nil".into());
                     };
-                    plugin::article_fields(returned.remove("fields"), &manifest).map(Some)
+                    plugin::article_fields(returned.remove("fields"), &manifest, reader).map(Some)
                 })
                 .await;
-            results.push(match result {
+            let (code, result) = match result {
                 Err(error) => {
-                    let mut error = error.to_string();
+                    // Hook diagnostics can echo arbitrary config values.
+                    let mut error = if reader {
+                        match &error.detail {
+                            Diagnostic::Worker(text) | Diagnostic::Validation(text) => text.clone(),
+                            Diagnostic::Other(_) => match error.line() {
+                                Some(line) => format!("Plugin failed at line {line}"),
+                                None => "Plugin failed".into(),
+                            },
+                        }
+                    } else {
+                        error.to_string()
+                    };
                     error.truncate(error.floor_char_boundary(1024));
-                    Extraction::Failed { id, error }
+                    (
+                        ExtractionCode::PluginError,
+                        Extraction::Failed { id, error },
+                    )
                 }
-                Ok(None) => Extraction::Skipped {
-                    id,
-                    reason: "drop ignored",
-                },
-                Ok(Some(fields)) if fields.is_empty() => Extraction::Skipped {
-                    id,
-                    reason: "no values",
-                },
+                Ok(None) => (
+                    ExtractionCode::DropIgnored,
+                    Extraction::Skipped {
+                        id,
+                        reason: "drop ignored",
+                    },
+                ),
+                Ok(Some(fields)) if fields.is_empty() => (
+                    ExtractionCode::NoValues,
+                    Extraction::Skipped {
+                        id,
+                        reason: "no values",
+                    },
+                ),
                 Ok(Some(mut fields)) => {
                     fields.retain(|key, v| {
                         page.previous.get(&id).and_then(|old| old.get(key)) != Some(v)
                     });
                     if fields.is_empty() {
-                        Extraction::Skipped {
-                            id,
-                            reason: "unchanged",
-                        }
+                        (
+                            ExtractionCode::Unchanged,
+                            Extraction::Skipped {
+                                id,
+                                reason: "unchanged",
+                            },
+                        )
                     } else {
-                        Extraction::Updated { id, fields }
+                        (ExtractionCode::Updated, Extraction::Updated { id, fields })
                     }
                 }
+            };
+            results.push(ExtractionEntry {
+                title: article
+                    .entry
+                    .title
+                    .as_deref()
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or("Untitled")
+                    .into(),
+                code,
+                result,
             });
         }
         results
@@ -203,18 +330,29 @@ impl ExtractFields {
         db: &mut Connection,
         target: &Target,
         page: &Page,
-        results: &[Extraction],
-    ) -> Result<bool> {
+        results: &[ExtractionEntry],
+        snapshot: &Snapshot,
+    ) -> Result<Commit> {
         let tx = db.transaction()?;
+        let Some(current) = self.target(&tx).optional()? else {
+            return Ok(Commit::Missing);
+        };
+        if current != *target {
+            return Ok(Commit::Changed);
+        }
         // Anchor at the first ID so that later arrivals cannot shift the page.
         // Compare the actual input too: a stored edit can differ from the publisher.
-        if self.target(&tx).optional()?.as_ref() != Some(target)
-            || self.page(&tx, page.articles[0].id)?.0 != *page
+        if let Some(first) = page.articles.first()
+            && self.page(&tx, first.id)?.0 != *page
         {
-            return Ok(false);
+            return Ok(if snapshot.is_current() {
+                Commit::Retry
+            } else {
+                Commit::Changed
+            });
         }
-        for result in results {
-            let Extraction::Updated { id, fields } = result else {
+        for entry in results {
+            let Extraction::Updated { id, fields } = &entry.result else {
                 continue;
             };
             for (key, field) in fields {
@@ -226,8 +364,13 @@ impl ExtractFields {
                 .execute(params![id, self.feed_id, key, kind.as_str(), value])?;
             }
         }
+        // Check the file after staging all writes. A stale source rolls back
+        // the whole page, even if the file changed during the final hook.
+        if !snapshot.is_current() {
+            return Ok(Commit::Changed);
+        }
         tx.commit()?;
-        Ok(true)
+        Ok(Commit::Saved)
     }
 
     /// Preview or apply one page. Only explicit observations may replace old values.
@@ -236,7 +379,49 @@ impl ExtractFields {
         db: &Storage,
         plugins: &Plugins,
     ) -> Result<ExtractionReport, TransformError> {
-        let invalid = |s: &str| TransformError::Invalid(s.into());
+        let cli_error = |error: ExtractionError| match error {
+            ExtractionError::Storage(e) => TransformError::Storage(e),
+            _ => TransformError::Invalid(error.to_string()),
+        };
+        let pending = self
+            .prepare(db, plugins, None, false)
+            .await
+            .map_err(cli_error)?;
+        let report = pending.finish(db).await.map_err(cli_error)?.report;
+        Ok(ExtractionReport {
+            entries: report.entries.into_iter().map(|e| e.result).collect(),
+            feed_id: report.feed_id,
+            plugin: report.plugin,
+            preview: report.preview,
+            updated: report.updated,
+            failed: report.failed,
+            skipped: report.skipped,
+            next_before: report.next_before,
+        })
+    }
+
+    pub(crate) async fn review(
+        self,
+        db: &Storage,
+        plugins: &Plugins,
+        token: Option<&str>,
+    ) -> Result<Pending, ExtractionError> {
+        if (self.apply || self.before.is_some()) && token.is_none() {
+            return Err(ExtractionError::Invalid(
+                "Preview first and include the run token".into(),
+            ));
+        }
+        self.prepare(db, plugins, token, true).await
+    }
+
+    async fn prepare(
+        self,
+        db: &Storage,
+        plugins: &Plugins,
+        token: Option<&str>,
+        reader: bool,
+    ) -> Result<Pending, ExtractionError> {
+        let invalid = |s: &str| ExtractionError::Invalid(s.into());
         if !(1..=Self::MAX_LIMIT).contains(&self.limit) || self.before.is_some_and(|id| id <= 0) {
             return Err(invalid("expected a limit of 1–100 and a positive cursor"));
         }
@@ -251,33 +436,59 @@ impl ExtractFields {
                 Ok((self, target, page, next))
             })
             .await?;
+        // Validate the run before inspecting the new declaration or invoking any hook.
+        let stale_or_invalid = |message: String| {
+            if token.is_some() {
+                ExtractionError::Changed
+            } else {
+                ExtractionError::Invalid(message)
+            }
+        };
         let [options] = target.options.as_slice() else {
-            return Err(invalid(
-                "expected exactly one assignment of this transform across global and feed lists",
+            return Err(stale_or_invalid(
+                "expected exactly one assignment of this transform across global and feed lists"
+                    .into(),
             ));
         };
-        let manifest = plugins
-            .load(&request.plugin)
+        let snapshot = plugins
+            .snapshot(&request.plugin)
             .await
-            .map_err(|e| TransformError::Invalid(e.to_string()))?;
+            .map_err(|e| stale_or_invalid(e.to_string()))?;
+        let binding = if reader {
+            request.binding(&target, &snapshot)?
+        } else {
+            String::new()
+        };
+        if token.is_some_and(|token| token != binding) {
+            return Err(ExtractionError::Changed);
+        }
+        let manifest = snapshot.manifest().await.map_err(|e| {
+            // The reviewed bytes matched. A worker failure alone does not
+            // invalidate the preview or require restarting the run.
+            if token.is_some() {
+                ExtractionError::WorkerUnavailable
+            } else {
+                ExtractionError::Invalid(e.to_string())
+            }
+        })?;
         if !manifest.transform || manifest.fields.is_empty() || manifest.fields != target.catalog {
-            return Err(invalid(
-                "expected a transform with fields matching the feed catalog. Check the assignment and declarations",
+            return Err(stale_or_invalid(
+                "expected a transform with fields matching the feed catalog. Check the assignment and declarations".into(),
             ));
         }
         manifest
             .check_config(options)
-            .map_err(|e| TransformError::Invalid(e.to_string()))?;
-        let entries = request.extract(plugins, &target, &page).await;
+            .map_err(|e| stale_or_invalid(e.to_string()))?;
+        let entries = request.extract(&snapshot, &target, &page, reader).await;
         let updated = entries
             .iter()
-            .filter(|r| matches!(r, Extraction::Updated { .. }))
+            .filter(|r| matches!(r.result, Extraction::Updated { .. }))
             .count();
         let failed = entries
             .iter()
-            .filter(|r| matches!(r, Extraction::Failed { .. }))
+            .filter(|r| matches!(r.result, Extraction::Failed { .. }))
             .count();
-        let mut report = ExtractionReport {
+        let report = ExtractionReport {
             feed_id: request.feed_id,
             plugin: request.plugin.clone(),
             preview: !request.apply,
@@ -287,27 +498,74 @@ impl ExtractFields {
             next_before,
             entries,
         };
-        if request.apply && updated > 0 {
-            report = db
-                .write(move |db| {
-                    if !request.commit(db, &target, &page, &report.entries)? {
-                        for row in &mut report.entries {
-                            if let Extraction::Updated { id, .. } = row {
-                                *row = Extraction::Failed {
-                                    id: *id,
-                                    error: "feed, assignments or articles changed. Retry this page"
-                                        .into(),
-                                };
-                            }
-                        }
-                        report.failed += report.updated;
-                        report.updated = 0;
-                    }
-                    Ok(report)
-                })
-                .await?;
+        Ok(Pending {
+            reader,
+            request,
+            target,
+            page,
+            snapshot,
+            response: ExtractionPage {
+                token: binding,
+                retryable: false,
+                report,
+            },
+        })
+    }
+}
+
+impl Pending {
+    pub(crate) async fn finish(self, db: &Storage) -> Result<ExtractionPage, ExtractionError> {
+        if !self.request.apply {
+            if self.reader {
+                let valid = db
+                    .read(move |db| {
+                        let tx = db.unchecked_transaction()?;
+                        Ok(self.request.target(&tx)? == self.target && self.snapshot.is_current())
+                    })
+                    .await?;
+                if !valid {
+                    return Err(ExtractionError::Changed);
+                }
+            }
+            return Ok(self.response);
         }
-        Ok(report)
+        if !self.reader && self.response.report.updated == 0 {
+            return Ok(self.response);
+        }
+        let (status, mut response) = db
+            .write(move |db| {
+                let status = self.request.commit(
+                    db,
+                    &self.target,
+                    &self.page,
+                    &self.response.report.entries,
+                    &self.snapshot,
+                )?;
+                Ok((status, self.response))
+            })
+            .await?;
+        match status {
+            Commit::Saved => return Ok(response),
+            Commit::Missing if self.reader => {
+                return Err(StorageError::Sql(rusqlite::Error::QueryReturnedNoRows).into());
+            }
+            Commit::Changed if self.reader => return Err(ExtractionError::Changed),
+            _ => (),
+        }
+        response.retryable = true;
+        let report = &mut response.report;
+        for row in &mut report.entries {
+            if let Extraction::Updated { id, .. } = row.result {
+                row.code = ExtractionCode::PageConflict;
+                row.result = Extraction::Failed {
+                    id,
+                    error: "feed, assignments or articles changed. Retry this page".into(),
+                };
+            }
+        }
+        report.failed += report.updated;
+        report.updated = 0;
+        Ok(response)
     }
 }
 
@@ -319,10 +577,16 @@ mod tests {
     async fn commit_rechecks_the_snapshot_and_leaves_concurrent_user_edits_alone() {
         let dir = tempfile::tempdir().unwrap();
         let db = Storage::open(dir.path()).await.unwrap();
-        db.write(check_changes).await.unwrap();
+        let plugins = Plugins::new(dir.path(), Default::default());
+        std::fs::create_dir(plugins.directory()).unwrap();
+        std::fs::write(plugins.directory().join("p.lua"), "").unwrap();
+        let snapshot = plugins.snapshot("p").await.unwrap();
+        db.write(move |db| check_changes(db, snapshot))
+            .await
+            .unwrap();
     }
 
-    fn check_changes(db: &mut Connection) -> Result<()> {
+    fn check_changes(db: &mut Connection, snapshot: Snapshot) -> Result<()> {
         db.execute_batch("
                 INSERT INTO feeds(id,url,source,config) VALUES(1,'https://example.org/','feed','null');
                 INSERT INTO transforms VALUES(1,0,'p','{}');
@@ -337,9 +601,13 @@ mod tests {
             before: None,
             apply: true,
         };
-        let updates = [Extraction::Updated {
-            id: 1,
-            fields: BTreeMap::from([("p.x".into(), FieldValue::Number(1.0))]),
+        let updates = [ExtractionEntry {
+            title: "old".into(),
+            code: ExtractionCode::Updated,
+            result: Extraction::Updated {
+                id: 1,
+                fields: BTreeMap::from([("p.x".into(), FieldValue::Number(1.0))]),
+            },
         }];
         for change in [
             "UPDATE feeds SET url='https://example.net/'",
@@ -354,7 +622,11 @@ mod tests {
             let target = request.target(db)?;
             let page = request.page(db, i64::MAX)?.0;
             db.execute_batch(change)?;
-            assert!(!request.commit(db, &target, &page, &updates)?, "{change}");
+            assert_ne!(
+                request.commit(db, &target, &page, &updates, &snapshot)?,
+                Commit::Saved,
+                "{change}"
+            );
         }
         db.execute_batch(
             "
@@ -371,7 +643,10 @@ mod tests {
                 INSERT INTO entry_identities(id,feed_id) VALUES(2,1);
                 INSERT INTO entries(id,feed_id,title) VALUES(2,1,'new arrival');",
         )?;
-        assert!(request.commit(db, &target, &page, &updates)?);
+        assert_eq!(
+            request.commit(db, &target, &page, &updates, &snapshot)?,
+            Commit::Saved
+        );
         assert!(
             db.prepare(
                 "SELECT 1 FROM entry_state JOIN entry_tags USING(entry_id)
@@ -381,7 +656,10 @@ mod tests {
             .exists([])?
         );
         db.execute("DELETE FROM feeds", [])?;
-        assert!(!request.commit(db, &target, &page, &updates)?);
+        assert_eq!(
+            request.commit(db, &target, &page, &updates, &snapshot)?,
+            Commit::Missing
+        );
         Ok(())
     }
 }
