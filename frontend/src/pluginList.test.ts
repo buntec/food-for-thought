@@ -73,4 +73,9 @@ test('inventory problems are scoped to the open feed and include file and global
     'unapproved host', 'This feed · invalid', 'Last refresh · missing', 'Feed source · bad source', 'Every feed · missing option',
   ])
   expect(pluginProblems(problems, null)).toEqual(['unapproved host', 'Every feed · missing option'])
+  expect(pluginProblems(problems, id => id === 1 ? 'News' : 'Feed ' + id)).toEqual([
+    'unapproved host', 'Feed 17 · Last refresh · other', 'Feed 17 · Articles · wrong',
+    'News · Articles · invalid', 'News · Last refresh · missing', 'News · Source · bad source',
+    'Every feed · missing option',
+  ])
 })

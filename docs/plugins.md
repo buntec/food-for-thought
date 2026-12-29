@@ -5,7 +5,9 @@ that you run yourself, so every step gives the results shown here. You need fft 
 repository, Python 3 to serve the site, and a text editor.
 
 - [Install or update a plugin](#install-or-update-a-plugin)
+- [Manage installed plugins](#manage-installed-plugins)
 - [Turn plugins on or off for a feed](#turn-plugins-on-or-off-for-a-feed)
+- [Run plugins on every feed](#run-plugins-on-every-feed)
 - [Set up](#set-up)
 - [When selectors are enough](#when-selectors-are-enough)
 - [Write a plugin](#write-a-plugin)
@@ -34,7 +36,9 @@ If the plugin only provides feeds, [subscribe from the command line](#4-subscrib
 `fft add URL --plugin NAME`. A plugin that changes articles can be [turned on for an existing feed](#turn-plugins-on-or-off-for-a-feed).
 
 fft saves exactly what you reviewed. It never checks the address for updates on its own.
-To update, repeat these steps with a new file or the address. An update must keep the plugin name.
+To check a saved address, open **Settings** → **Manage plugins…** and choose **Check for update**.
+Confirm the check to download the current version for review. You can also repeat the installation
+steps with a new file or address. An update must keep the plugin name.
 Check the new hosts and any incompatible uses. When fft next updates the field definitions, removing a
 field or changing its type deletes its stored values. The review lists the affected feeds and counts.
 
@@ -46,6 +50,31 @@ details before confirming. For an address this downloads a fresh copy.
 On the command line, use `fft plugin install FILE` or `fft plugin install URL`. Follow the
 [CLI guide](cli.md#install-update-or-remove-a-plugin) to check for updates or remove a plugin.
 For everything a plugin can use, see the [API reference](plugin-api.md).
+
+## Manage installed plugins
+
+Open **Settings** → **Manage plugins…** to see where each plugin came from, which hosts it may contact,
+which article fields it provides and where it runs. For a plugin installed by fft, only hosts in both
+the current declaration and the approved list are allowed. **Approved if declared** shows other hosts
+you already approved that the plugin could declare on a later run.
+
+Choose a feed name to open its **Plugins** dialog, or **Every feed** to edit the shared list.
+A missing file can still have uses, including imported feeds.
+
+Check **Problems** for broken files, missing functions, invalid options and errors from the last refresh.
+Fix article options in the list that uses the plugin. For a source subscription,
+[change options from the command line](cli.md#change-selectors-or-options).
+Edit code in a text editor and install the corrected file. If you changed a file on the server,
+reopen **Manage plugins…** to read it again.
+
+For an unused file, choose **Remove…** and confirm. If the file or its uses changed, check the refreshed
+list before trying again. To free a plugin that's still in use, remove it from each list and save.
+If it provides a feed, it stays in use until you unsubscribe. **Removing a feed deletes its articles,
+including starred ones.** Manage linked files in their original location, such as Home Manager.
+
+An unused install record can remain if the file went missing or became a symbolic link.
+**Forget install record…** leaves the link and its target alone. This also removes the limits set
+by your review. Linked code can then contact any host it declares, even after future changes.
 
 ## Turn plugins on or off for a feed
 
@@ -72,6 +101,16 @@ Removing the last use of a plugin on a feed immediately deletes its stored field
 articles. A plugin that still runs for every feed or provides this feed remains in use. Changing a field's
 type or removing it from a plugin also deletes its values when fft updates the fields. A missing plugin
 can retain values. Reinstall it to resume processing, or remove its use and confirm the loss.
+
+## Run plugins on every feed
+
+Choose **Settings** → **Manage plugins…** → **Plugins for every feed…**. Use the same controls as for
+[one feed](#turn-plugins-on-or-off-for-a-feed) to set options, change the order and save. This list runs
+first on all feeds, including future subscriptions. A plugin can permanently drop articles from any of them.
+
+Saving checks field definitions across the library. Removing the last use on a feed deletes its stored
+values there. Even plugins you keep can lose values if a field disappeared or changed type. The shared
+editor gives a general warning without listing individual feeds or fields.
 
 ## Set up
 

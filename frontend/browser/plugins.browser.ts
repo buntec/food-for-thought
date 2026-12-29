@@ -1,7 +1,8 @@
 import { expect, test, type Page } from '@playwright/test'
 import { button } from './fields'
 import { longTitle, serve } from './fixture'
-import { openInstaller } from './layout'
+import { openInstaller, openPluginSettings } from './layout'
+import { pluginLists, score } from './pluginLists'
 import { replacement, unused } from './pluginReviews'
 
 const url = 'https://plugins.test/score.lua'
@@ -241,36 +242,39 @@ test('a source-only first install lists hosts plainly and preserves directional 
 })
 
 async function openUpdate(page: Page) {
-  await page.route('**/src/main.tsx*', route => route.fulfill({
-    contentType: 'text/javascript', body: "import '/browser/pluginUpdate.tsx'",
-  }))
+  await serve(page)
+  await pluginLists(page, [{ ...score, origin: { url } }])
   await page.goto('/')
+  await openPluginSettings(page)
+  await button(page, 'Check for update').click()
   const dialog = page.getByRole('dialog', { name: 'Check for update' })
   await expect(dialog).toContainText('Check the recorded address for an update to score.')
   return dialog
 }
 
 test('explicit plugin update checks only on request and distinguishes an empty catalog field from lost values', async ({ page }) => {
+  const calls: string[] = []
+  page.on('request', request => {
+    if (request.url().endsWith('/api/plugins/check-update')) calls.push('check')
+    if (request.url().endsWith('/api/plugins/install')) calls.push('install')
+  })
+  const check = await openUpdate(page)
   const review = replacement()
   review.candidate.update = true
   review.installed.origin = review.candidate.origin
   review.installed.state = 'managed'
   review.installed.overwrite_required = false
   review.losses[0].values = 0
-  const calls: string[] = []
   await page.route('**/api/plugins/check-update', route => {
     expect(route.request().postDataJSON()).toEqual({ name: 'score' })
-    calls.push('check')
     return route.fulfill({ json: review })
   })
   await page.route('**/api/plugins/install', route => {
     expect(route.request().postDataJSON()).toEqual({ candidate: review.candidate, overwrite: false })
-    calls.push('install')
     return route.fulfill({ status: 204 })
   })
-  await openUpdate(page)
   expect(calls).toEqual([])
-  await button(page, 'Check for update').click()
+  await check.getByRole('button', { name: 'Check for update' }).click()
   for (const step of ['Review update', 'Plugin installed']) {
     const dialog = page.getByRole('dialog', { name: step })
     await expect(dialog).toContainText('Field changes without stored values')
@@ -278,41 +282,41 @@ test('explicit plugin update checks only on request and distinguishes an empty c
     await expect(dialog).not.toContainText('Stored field values at risk')
     if (step === 'Review update') await button(page, 'Update').click()
   }
-  await button(page, 'Done').click()
-  await expect(page.locator('#root')).toHaveText('score')
+  await page.getByRole('dialog', { name: 'Plugin installed' }).getByRole('button', { name: 'Done' }).click()
+  await expect(button(page, 'Check for update')).toBeFocused()
   expect(calls).toEqual(['check', 'install'])
 })
 
 test('a changed name and a blocked plugin update explain why no review is available', async ({ page }) => {
+  const dialog = await openUpdate(page)
   const { installed } = replacement()
   installed.origin = { url }
   installed.install_blocked = 'plugins directory is read-only or unavailable'
-  await page.route('**/api/plugins', route => route.fulfill({ json: [installed] }))
   await page.route('**/api/plugins/check-update', route => route.fulfill({
     status: 409, json: { code: 'conflict', message: installed.install_blocked },
   }))
   await page.route('**/api/plugins/check-update', route => route.fulfill({
     status: 400, json: { code: 'invalid_request', message: 'update changed plugin name from score to different' },
   }), { times: 1 })
-  const dialog = await openUpdate(page)
-  await button(page, 'Check for update').click()
+  await page.route('**/api/plugins', route => route.fulfill({ json: [installed] }))
+  await dialog.getByRole('button', { name: 'Check for update' }).click()
   await expect(dialog).toContainText('must keep the same plugin name')
   await expect(dialog).toContainText('from score to different')
-  await button(page, 'Check for update').click()
+  await dialog.getByRole('button', { name: 'Check for update' }).click()
   await expect(dialog).toContainText('Couldn’t check for an update')
   await expect(dialog).toContainText('directory is read-only or unavailable')
   await expect(dialog).not.toContainText('out of date')
   await expect(button(page, 'Check for update')).toHaveCount(0)
   await expect(button(page, 'Update')).toHaveCount(0)
-  await button(page, 'Done').click()
-  await expect(page.locator('#root')).toHaveText('Cancelled')
+  await dialog.getByRole('button', { name: 'Done' }).click()
+  await expect(page.getByRole('dialog', { name: 'Manage plugins' })).toContainText('directory is read-only')
 })
 
 test('a stale plugin update can be checked again when inventory still allows it', async ({ page }) => {
+  const dialog = await openUpdate(page)
   const review = replacement()
   review.candidate.update = true
   review.installed.origin = review.candidate.origin
-  await page.route('**/api/plugins', route => route.fulfill({ json: [review.installed] }))
   let checks = 0
   await page.route('**/api/plugins/check-update', route => {
     checks++
@@ -321,8 +325,7 @@ test('a stale plugin update can be checked again when inventory still allows it'
   await page.route('**/api/plugins/install', route => route.fulfill({
     status: 409, json: { code: 'conflict', message: 'affected uses changed' },
   }))
-  const dialog = await openUpdate(page)
-  await button(page, 'Check for update').click()
+  await dialog.getByRole('button', { name: 'Check for update' }).click()
   await confirm(page).check()
   await button(page, 'Update').click()
   await expect(dialog).toContainText('out of date')

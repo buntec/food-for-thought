@@ -70,6 +70,10 @@ Plugins run in order on new articles and articles the publisher changes. A plugi
 To turn one off, choose **Remove** and **Save**. This can delete its stored field values.
 See [plugins for a feed](plugins.md#turn-plugins-on-or-off-for-a-feed) for ordering, repeated uses and saving changes.
 
+Open **Settings** → **Manage plugins…** to [check for updates, find problems or remove unused plugins](plugins.md#manage-installed-plugins).
+Choose **Plugins for every feed…** there to run plugins before each feed's own list. This includes future
+subscriptions. A plugin on this list can permanently drop articles from any feed.
+
 ## Read
 
 - Opening an article marks it as read. Star what you want to keep. **Unread**, **All** and **Starred** filter every list.

@@ -17,7 +17,7 @@ import type { Feed, PluginInfo, Transform } from './api.generated'
 import { InstallPluginDialog } from './InstallPlugin'
 import { syncLibrary } from './live'
 import { name } from './management'
-import { diagnostic, readPlugins, refreshPlugins, visibleText } from './pluginInstall'
+import { diagnostic, readPlugins, refreshPlugins, usePlugins, visibleText } from './pluginInstall'
 import {
   assignment, changedFields, changeOption, initialValue, move, newRow, optionKind, pluginProblems, rejectedRow, removedPlugins,
   rowsFor, validNumber, type Draft, type Row,
@@ -71,10 +71,7 @@ function Editor({ feed, feeds, onClose, ref }: Props & { ref: Ref<() => void> })
   const client = useQueryClient()
   const list = useTransforms(feed?.id ?? null)
   const global = useTransforms(null)
-  const inventory = useQuery({
-    queryKey: ['plugins'], queryFn: ({ signal }) => readPlugins(signal),
-    gcTime: 0, structuralSharing: false,
-  })
+  const inventory = usePlugins()
   const [draft, setDraft] = useState<Draft>()
   const [compared, setCompared] = useState<TransformList>()
   const [conflict, setConflict] = useState(false)
@@ -332,6 +329,7 @@ function PluginList({ rows, globals, plugins, feed, showTop, installed, disabled
       <Divider />
     </>}
     <Heading level={3}>{comparing ? 'Your draft' : allFeeds ? 'Every feed' : 'This feed'}</Heading>
+    {allFeeds && <Text>These plugins run first on every feed, including future subscriptions. A plugin can permanently drop articles from any of them.</Text>}
     {!rows.length && <Text>{empty && !globals.length ? 'No plugins installed that can change articles.'
       : allFeeds ? 'No plugins run on every feed.' : 'No plugins just for this feed.'}</Text>}
     {rows.map((row, index) => {

@@ -15,7 +15,7 @@ import { Heading, Text } from '@astryxdesign/core/Text'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import type { Feed, Inspection } from './api.generated'
 import { name, plural } from './management'
-import { changes, diagnostic, inspect, install, optionType, origin, refreshPlugins, visibleText } from './pluginInstall'
+import { canCheckUpdate, changes, diagnostic, inspect, install, optionType, origin, refreshPlugins, visibleText } from './pluginInstall'
 import { RequestError } from './reading'
 
 const examples = 'https://github.com/buntec/food-for-thought/tree/main/examples/plugins'
@@ -54,7 +54,7 @@ export function InstallPluginDialog({ feeds, onClose, update }: Props) {
     void refreshPlugins(client, 'reload').then(plugins => {
       if (!update) return
       const current = plugins?.find(plugin => plugin.name === update)
-      setCanCheckAgain(current?.install_blocked === null && !!current.origin && current.origin !== 'file')
+      setCanCheckAgain(!!current && canCheckUpdate(current))
     }).catch(() => { /* Without fresh inventory, leave the update check disabled. */ })
   }
   const check = useMutation({

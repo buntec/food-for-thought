@@ -88,14 +88,20 @@ export function rejectedRow(message: string, rows: Row[]) {
 
 /** Inventory diagnostics are plain text. Recognize the scope prefixes from
  * plugins/inventory.rs and leave file and install diagnostics intact. */
-export function pluginProblems(problems: string[], feed: number | null) {
+export function pluginProblems(problems: string[], feed: number | null | ((id: number) => string)) {
   const result = new Set<string>()
   for (const problem of problems) {
     const refresh = /^feed (\d+), last refresh: /.exec(problem)
     const assignment = /^(?:.*?\.lua:1: )?feed (\d+) (source|transform): /.exec(problem)
     const scoped = refresh ?? assignment
     if (scoped) {
-      if (Number(scoped[1]) !== feed) continue
+      const id = Number(scoped[1])
+      if (typeof feed === 'function') {
+        const scope = refresh ? 'Last refresh' : scoped[2] === 'source' ? 'Source' : 'Articles'
+        result.add(feed(id) + ' · ' + scope + ' · ' + problem.slice(scoped[0].length))
+        continue
+      }
+      if (id !== feed) continue
       const label = refresh ? 'Last refresh' : scoped[2] === 'source' ? 'Feed source' : 'This feed'
       result.add(label + ' · ' + problem.slice(scoped[0].length))
     } else {
