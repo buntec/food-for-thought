@@ -180,7 +180,9 @@ function Editor({ feed, feeds, onClose, ref }: Props & { ref: Ref<() => void> })
   }, [compared, installed])
 
   const invalid = rows.some(row => Object.values(row.numbers).some(text => !validNumber(text)))
-  const ready = original && global.data && inventory.data
+  // Settings keeps its inventory mounted behind this dialog. A manual file
+  // edit can make that cached declaration stale without changing the revision.
+  const ready = original && global.data && inventory.isFetchedAfterMount && inventory.data && (draft || !inventory.error)
   return <Layout header={<DialogHeader title={title} subtitle={feed ? name(feed) : undefined}
       onOpenChange={save.isPending ? undefined : close} />}
       content={<LayoutContent>

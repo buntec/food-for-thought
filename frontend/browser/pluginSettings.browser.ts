@@ -32,6 +32,30 @@ test('empty plugin settings open the installer and reload silent changes on each
   await expect(button(page, 'Manage plugins…')).toBeFocused()
 })
 
+test('the global editor waits for current declarations after a silent file change', async ({ page }) => {
+  await serve(page)
+  const state = await pluginLists(page, [score])
+  await page.goto('/')
+  await openPluginSettings(page)
+  await expect(plugin(page, 'score')).toBeVisible()
+  state.plugins = []
+  let finish!: () => void
+  const wait = new Promise<void>(resolve => { finish = resolve })
+  await page.route('**/api/plugins', async route => {
+    await wait
+    await route.fallback()
+  })
+  const loaded = page.waitForResponse('**/api/transforms')
+  await button(page, 'Plugins for every feed…').click()
+  await loaded
+  const editor = every(page)
+  await expect(editor).toBeVisible()
+  await expect(editor.getByText('Loading plugins…')).toBeVisible()
+  await expect(editor.getByRole('button', { name: 'Turn on' })).toHaveCount(0)
+  finish()
+  await expect(editor).toContainText('No plugins installed that can change articles.')
+})
+
 test('plugin settings show broken, missing, source and read-only files, plain problems and all uses', async ({ page }) => {
   const { feeds } = await serve(page)
   feeds[0].custom_title = 'My news'
