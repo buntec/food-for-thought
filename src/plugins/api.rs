@@ -260,7 +260,7 @@ pub fn context(
     codec.set("null", Value::NULL)?;
     codec.set(
         "decode",
-        function(lua, |lua, s: mlua::String| {
+        function(lua, |lua, s: mlua::LuaString| {
             json::decode(
                 lua,
                 serde_json::from_slice::<json::Data>(&s.as_bytes())

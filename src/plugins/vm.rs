@@ -4,7 +4,7 @@ use std::sync::{
 };
 use std::time::Duration;
 
-use mlua::{ChunkMode, Lua, LuaOptions, StdLib, Value, VmState};
+use mlua::{Lua, LuaOptions, StdLib, Value, VmState, chunk::ChunkMode};
 
 use super::{Diagnostic, Hook, Manifest, json::Data};
 

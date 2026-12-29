@@ -261,13 +261,15 @@ async fn limits() {
     .await;
     for (code, expected) in [
         // The 160 KiB source fits beside seven retained 8 MiB pages. Its
-        // 40,000 DOM nodes push the worker over the remaining 8 MiB.
+        // 40,000 DOM nodes push the worker over the remaining 8 MiB. Luau frees
+        // the pages early unless they are used afterwards.
         (
             r#"
 local pages={}
 for i=1,7 do pages[i]=ctx.http.get(ctx.config.url..'/full') end
 local page=ctx.http.get(ctx.config.url..'/nodes')
 page:html()
+return #pages
 "#,
             "host memory limit",
         ),
