@@ -52,6 +52,10 @@ fn bindings() -> String {
         fields::FieldPredicate,
         fields::FieldComparison,
         crate::feeds::Transform,
+        plugins::ExtractionRequest,
+        crate::feeds::fields::extract::ExtractionCode,
+        crate::feeds::fields::extract::ExtractionEntry,
+        crate::feeds::fields::extract::ExtractionPage,
         crate::plugins::PluginHook,
         crate::plugins::PluginUsage,
         crate::feeds::FieldType,
@@ -749,7 +753,7 @@ fn publisher_retry_delays_are_bounded_for_clients() {
     }
     let plugin = ApiError::from(FetchError::Plugin(crate::plugins::PluginError {
         path: "news.lua".into(),
-        detail: "3: too many requests".into(),
+        detail: crate::plugins::Diagnostic::Other("3: too many requests".into()),
         rate_limit: Some(crate::http::RateLimit {
             status: Status::TOO_MANY_REQUESTS,
             retry_after: None,
@@ -1301,3 +1305,4 @@ fn config_conflicts_say_which_one() {
 }
 
 mod article_fields;
+mod extraction;

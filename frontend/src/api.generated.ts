@@ -74,6 +74,10 @@ export type Transform = { name: string,
  * The options for this assignment, checked against the plugin's declaration.
  */
 config?: Record<string, unknown>, };
+export type ExtractionRequest = { plugin: string, limit?: number, before?: number, apply?: boolean, token?: string, };
+export type ExtractionCode = "updated" | "unchanged" | "no_values" | "drop_ignored" | "plugin_error" | "page_conflict";
+export type ExtractionEntry = { title: string, code: ExtractionCode, } & ({ "status": "updated", id: number, fields: { [key in string]: FieldValue }, } | { "status": "skipped", id: number, reason: string, } | { "status": "failed", id: number, error: string, });
+export type ExtractionPage = { token: string, retryable: boolean, feed_id: number, plugin: string, preview: boolean, updated: number, skipped: number, failed: number, next_before: number | null, entries: Array<ExtractionEntry>, };
 export type PluginHook = "fetch" | "transform";
 export type PluginUsage = {
 /**

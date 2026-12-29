@@ -335,6 +335,132 @@ mod serve {
         .unwrap()
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn disconnect_during_extraction_frees_the_slot_and_only_apply_sends_entries() {
+        use fft_core::storage::Storage;
+        use serde_json::{Value, json};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Storage::open(tmp.path().join("data")).await.unwrap();
+        db.write(|db| db.execute_batch("
+            INSERT INTO feeds(id,url,source,config,next_fetch_at) VALUES(1,'https://example.org/','feed','null',NULL);
+            INSERT INTO transforms VALUES(1,0,'score','{}');
+            INSERT INTO feed_fields VALUES(1,'score.x','number','X');
+            WITH RECURSIVE ids(id) AS (VALUES(1) UNION ALL SELECT id+1 FROM ids WHERE id<10)
+            INSERT INTO entry_identities(id,feed_id) SELECT id,1 FROM ids;
+            INSERT INTO entries(id,feed_id,title) SELECT id,1,iif(id=10,'fast','slow') FROM entry_identities;
+            INSERT INTO entry_state(entry_id,feed_id) SELECT id,1 FROM entries;
+        ")).await.unwrap();
+        let (mut child, _logs, addr) = start(tmp.path()).await;
+        let dir = tmp.path().join("config/plugins");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("score.lua"),
+            r#"
+            return {api_version=1,name="score",hosts={},fields={x={type="number",label="X"}},
+                transform=function(_,e)
+                    if e.title=="slow" then while true do end end
+                    return {fields={x=42}}
+                end}
+        "#,
+        )
+        .unwrap();
+        let origin = format!("http://{addr}");
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(LIMIT)
+            .build()
+            .unwrap();
+        let mut stream = client
+            .get(format!("{origin}/api/events"))
+            .header("accept", "text/event-stream")
+            .send()
+            .await
+            .unwrap();
+        let mut buffer = String::new();
+        let mut next = async || next_event(&mut stream, &mut buffer).await;
+        assert_eq!(next().await["type"], "reload");
+        let path = "/api/feeds/1/extract-fields";
+        let post = async |body: Value| {
+            let response = client
+                .post(format!("{origin}{path}"))
+                .header("origin", &origin)
+                .header("content-type", "application/json")
+                .body(body.to_string())
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+            serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap()
+        };
+        let preview = post(json!({"plugin":"score","limit":2})).await;
+        assert_eq!(preview["updated"], 1);
+        assert!(
+            preview["entries"][1]["error"]
+                .as_str()
+                .unwrap()
+                .contains("time limit")
+        );
+        let mut apply = json!({"plugin":"score","limit":10,"apply":true,"token":preview["token"]});
+        let body = apply.to_string();
+        let mut connection = TcpStream::connect(addr).await.unwrap();
+        connection.write_all(format!(
+            "POST {path} HTTP/1.1\r\nHost: {addr}\r\nOrigin: {origin}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()
+        ).as_bytes()).await.unwrap();
+
+        // Observe a running hook across two samples. A sleep alone could
+        // disconnect before the server even started processing the request.
+        let parent = child.id().unwrap().to_string();
+        timeout(LIMIT, async {
+            let mut previous = Vec::new();
+            loop {
+                let worker = Command::new("pgrep")
+                    .args([
+                        "-P",
+                        &parent,
+                        "-f",
+                        "plugin-worker score assigned-transform",
+                    ])
+                    .output()
+                    .await
+                    .unwrap();
+                if worker.status.success() && worker.stdout == previous {
+                    break;
+                }
+                previous = worker.stdout;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+        drop(connection);
+
+        // Finishing the abandoned page would take nine 500 ms timeouts.
+        let check = post(json!({"plugin":"score","limit":1}));
+        assert_eq!(
+            timeout(Duration::from_secs(2), check).await.unwrap()["updated"],
+            1
+        );
+        assert!(
+            db.entry_fields((1..=10).collect())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        // A state change marks a monitor tick after both previews. Any
+        // entries event for them would precede it on this same stream.
+        db.write(|db| db.execute("UPDATE entry_state SET read_at=1 WHERE entry_id=10", []))
+            .await
+            .unwrap();
+        assert_eq!(next().await["type"], "state");
+        apply["limit"] = json!(1);
+        assert_eq!(post(apply).await["updated"], 1);
+        assert_eq!(next().await, json!({"type":"entries","added":0}));
+        child.kill().await.unwrap();
+    }
+
     #[tokio::test]
     async fn live_updates_from_import_scheduler_and_state_changes() {
         let tmp = tempfile::tempdir().unwrap();

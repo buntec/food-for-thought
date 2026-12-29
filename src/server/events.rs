@@ -58,7 +58,7 @@ impl Counters {
         .await
     }
 
-    fn publish(&self, previous: &Self, events: &Events) {
+    pub(super) fn publish(&self, previous: &Self, events: &Events) {
         use LibraryEvent::*;
         if self.feeds != previous.feeds {
             let _ = events.send(Feeds);

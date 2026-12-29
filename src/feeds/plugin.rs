@@ -152,6 +152,7 @@ pub(crate) const TEXT_LIMIT: usize = 1024;
 pub(super) fn article_fields(
     value: Option<Value>,
     manifest: &Manifest,
+    hide_unknown_keys: bool,
 ) -> Result<BTreeMap<String, FieldValue>, String> {
     let mut output = BTreeMap::new();
     let values = match value {
@@ -162,6 +163,12 @@ pub(super) fn article_fields(
     for (key, value) in values {
         let qualified = format!("{}.{key}", manifest.name);
         let Some(declaration) = manifest.fields.get(&qualified) else {
+            // Unlike a declared name, an arbitrary key can contain an option value.
+            if hide_unknown_keys {
+                return Err(
+                    "undeclared field (use a key from this plugin's fields declaration)".into(),
+                );
+            }
             return Err(format!(
                 "undeclared fields.{} (use a key from this plugin's fields declaration)",
                 key[..key.floor_char_boundary(80)].escape_debug()
@@ -244,7 +251,7 @@ pub(crate) fn entry(
     let blank = Entry::default();
     let old = previous.unwrap_or(&blank);
     let item = Entry {
-        fields: article_fields(fields.remove("fields"), manifest)?,
+        fields: article_fields(fields.remove("fields"), manifest, false)?,
         source_id: text_field(&mut fields, "id", old.source_id.as_ref(), string)?,
         url: text_field(&mut fields, "url", old.url.as_ref(), link)?,
         title: text_field(&mut fields, "title", old.title.as_ref(), display_text)?,

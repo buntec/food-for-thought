@@ -1,5 +1,5 @@
 //! Article fields contributed by plugin hooks. Keys in the host include the plugin name.
-pub(super) mod extract;
+pub(crate) mod extract;
 use crate::storage::{Storage, StorageError};
 use rusqlite::{Connection, Result, ToSql, Transaction, params, params_from_iter};
 use serde::{Deserialize, Serialize};
