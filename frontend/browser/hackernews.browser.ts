@@ -14,7 +14,7 @@ import { openFeedPlugins, settle } from './layout'
 
 const run = promisify(execFile)
 
-type Library = { origin: string, refresh: () => Promise<void>, removeTransform: () => Promise<void> }
+type Library = { origin: string, refresh: () => Promise<void>, removeTransform: () => Promise<void>, replaceCode: () => Promise<void> }
 
 // Ask Cargo for the executable so this also works with a custom target directory.
 async function buildFft(): Promise<string> {
@@ -71,6 +71,11 @@ const test = base.extend<{ library: Library }>({
       })
       await provide({
         origin,
+        replaceCode: async () => {
+          const file = join(env.FFT_CONFIG_DIR, 'plugins', 'hackernews.lua')
+          const code = await readFile(file, 'utf8')
+          await writeFile(file, code.replace('fields.points = points', 'fields.points = points + 100'))
+        },
         refresh: () => refresh('later-with-arrival.xml', 1),
         removeTransform: async () => { await cli('transforms', '1', '--set', '[]') },
       })
@@ -243,4 +248,77 @@ test('installing topics over an unsaved feed list requires comparison and keeps 
   expect(await stored.json()).toMatchObject([
     { name: 'hackernews' }, { name: 'hackernews' }, { name: 'topics', config: { tag: 'travel', words: 'ferry, train' } },
   ])
+})
+
+test('replacing code with the same field declarations stops after the first saved page', async ({ page, library, request }) => {
+  await library.removeTransform()
+  // A manual edit sends no event. The apply token must catch it on its own.
+  await page.route('**/api/events', route => route.fulfill({ contentType: 'text/event-stream', body: 'retry: 600000\n\n' }))
+  const requests: { apply?: boolean, before?: number, token?: string }[] = []
+  await page.route('**/api/feeds/1/extract-fields', async route => {
+    requests.push(route.request().postDataJSON())
+    if (requests.length === 3) await library.replaceCode()
+    await route.continue()
+  })
+  await page.goto(library.origin + '/#feed-1/all')
+  await openFeedPlugins(page, 'Hacker News (sample front page)')
+  await button(page, 'Turn on').click()
+  await button(page, 'Save').click()
+  await button(page, 'Preview values…').click()
+  const dialog = page.getByRole('dialog', { name: 'Fill in values' })
+  await expect(dialog).toContainText('Points · 99')
+  await button(page, 'Fill in values').click()
+  await expect(dialog).toContainText('The plugin file or its fields changed.')
+  await expect(dialog).toContainText('5 updated')
+  await expect(button(page, 'Retry page')).toHaveCount(0)
+  await expect(button(page, 'Fill in values')).toHaveCount(0)
+  expect(requests).toHaveLength(3)
+  expect(requests[1].token).toBeTruthy()
+  expect(requests[2].token).toBe(requests[1].token)
+  const stored: EntryPage = await (await request.get(library.origin + '/api/entries?feed_id=1&limit=100')).json()
+  expect(stored.entries.filter(entry => entry.fields)).toHaveLength(5)
+  expect(stored.entries[0].fields?.['hackernews.points']).toBe(99)
+  await page.keyboard.press('Escape')
+  await button(page, 'Preview values…').click()
+  await expect(dialog).toContainText('Points · 199')
+  expect(requests).toHaveLength(4)
+  expect(requests[3]).toEqual({ plugin: 'hackernews' })
+})
+
+test('filling stored articles updates a scrolled ranking in place through live events', async ({ page, library, context }) => {
+  await library.removeTransform()
+  const url = library.origin + '/#feed-1/all'
+  await page.goto(url)
+  await openFeedPlugins(page, 'Hacker News (sample front page)')
+  await button(page, 'Turn on').click()
+  await button(page, 'Save').click()
+  await button(page, 'Preview values…').click()
+  await expect(button(page, 'Fill in values')).toBeEnabled()
+
+  const other = await context.newPage()
+  await other.setViewportSize({ width: 1680, height: 900 })
+  await other.goto(url)
+  await button(other, 'Columns').click()
+  await other.getByRole('checkbox', { name: 'Points' }).check()
+  await other.keyboard.press('Escape')
+  await button(other, 'Points. Sort descending').click()
+  await expect(button(other, 'Points, sorted descending. Sort ascending')).toBeVisible()
+  await list(other).evaluate(el => el.parentElement!.scrollTop = 1100)
+  await settle(other)
+  const article = row(other, 16)
+  await expect(article).toHaveAccessibleName(/Points Missing/)
+  const href = await article.getAttribute('href')
+  const top = () => article.evaluate(el => el.getBoundingClientRect().top)
+  const before = await top()
+  await button(page, 'Fill in values').click()
+  const dialog = page.getByRole('dialog', { name: 'Fill in values' })
+  await expect(dialog).toContainText('58 updated · 0 unchanged · 0 failed', { timeout: 20000 })
+  await expect(dialog).toContainText('No values found for 2 articles')
+  await expect(article).toHaveAccessibleName(/Points [0-9]/)
+  await expect(article).toHaveAttribute('href', href!)
+  expect(await top()).toBe(before)
+  await page.keyboard.press('Escape')
+  await button(page, 'Preview values…').click()
+  await button(page, 'Fill in values').click()
+  await expect(dialog).toContainText('0 updated · 58 unchanged · 0 failed', { timeout: 20000 })
 })

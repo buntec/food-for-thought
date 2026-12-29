@@ -15,6 +15,7 @@ import { TextArea } from '@astryxdesign/core/TextArea'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import type { Feed, PluginInfo, Transform } from './api.generated'
 import { InstallPluginDialog } from './InstallPlugin'
+import { StoredArticles } from './StoredArticles'
 import { syncLibrary } from './live'
 import { name } from './management'
 import { diagnostic, readPlugins, refreshPlugins, visibleText } from './pluginInstall'
@@ -198,6 +199,10 @@ function Editor({ feed, feeds, onClose, ref }: Props & { ref: Ref<() => void> })
           </>}
           {!ready && !error && <Text role="status">Loading plugins…</Text>}
           {saved && <Banner role="status" status="success" title="Plugins saved" />}
+          {feed && !draft && list.data && global.data && inventory.data &&
+            <StoredArticles key={feed.id} feed={feed} list={list.data} global={global.data} plugins={inventory.data}
+              disabled={busy || !!error || list.isFetching || global.isFetching || inventory.isFetching}
+              reload={() => refresh.mutate(false)} showTop={showTop} />}
           {stale && !save.isPending ? <>
             <Banner role="alert" status="warning" title="The plugin list changed"
               description="Someone saved a list or changed an installed plugin. Your edits are still here. Compare them with the saved list before replacing it." />

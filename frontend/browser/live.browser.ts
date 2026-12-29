@@ -4,6 +4,7 @@ import { expect, test, type BrowserContext, type Page } from '@playwright/test'
 import type { Entry, EntryPage } from '../src/api.generated'
 import { openFeedPlugins } from './layout'
 import { pluginLists, score } from './pluginLists'
+import { endpoint, hn, valuePage } from './values'
 
 // A small library behind a real event stream, shared by every page of the context.
 class Library {
@@ -162,6 +163,36 @@ test('a transforms event alone refreshes a feed’s field catalog', async ({ pag
   library.definitions = {}
   library.send({ type: 'transforms' })
   await expect(columns).toHaveCount(0)
+})
+
+test('live removal cancels a preview and reassignment cannot revive it', async ({ page }) => {
+  const state = await pluginLists(page, [hn], [{ name: 'hn' }])
+  const bodies: unknown[] = []
+  await page.route(endpoint, route => {
+    bodies.push(route.request().postDataJSON())
+    return route.fulfill({ json: valuePage(true, ['updated']) })
+  })
+  await openFeedPlugins(page, 'Journal')
+  const preview = page.getByRole('button', { name: 'Preview values…' })
+  await preview.click()
+  const apply = page.getByRole('button', { name: 'Fill in values' })
+  await expect(apply).toBeVisible()
+  state.steps = []
+  state.revision++
+  library.send({ type: 'transforms' })
+  const dialog = page.getByRole('dialog', { name: 'Fill in values' })
+  await expect(dialog).toContainText('turned off for this feed')
+  await expect(dialog).not.toContainText('1 updated')
+  await expect(apply).toHaveCount(0)
+  state.steps = [{ name: 'hn' }]
+  state.revision++
+  library.send({ type: 'transforms' })
+  await expect(dialog).toContainText('assignment changed')
+  await expect(apply).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await preview.click()
+  await expect(apply).toBeVisible()
+  expect(bodies).toEqual([{ plugin: 'hn' }, { plugin: 'hn' }])
 })
 
 test('feed plugins warn about fields added by a refresh during editing', async ({ page }) => {
