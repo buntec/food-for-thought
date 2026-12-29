@@ -324,8 +324,8 @@ impl Plugins {
         name: &str,
     ) -> Result<Inspection> {
         let dest = self.current(name).await?;
-        if let Some(reason) = dest.blocked {
-            return Err(InstallError::Blocked(reason));
+        if let Some(reason) = dest.install_blocked() {
+            return Err(InstallError::Blocked(reason.into()));
         }
         if let Some(Err(problem)) = dest.record.as_ref().map(|r| &r.parsed) {
             return Err(InstallError::Invalid(problem.clone()));
@@ -477,8 +477,8 @@ impl Plugins {
             {
                 return Err(InstallError::Stale);
             }
-            if let Some(reason) = &dest.blocked {
-                return Err(InstallError::Blocked(reason.clone()));
+            if let Some(reason) = dest.install_blocked() {
+                return Err(InstallError::Blocked(reason.into()));
             }
             if dest.overwrite() && !overwrite {
                 return Err(InstallError::Overwrite);
@@ -511,10 +511,8 @@ impl Plugins {
                     .join(", ");
                 return Err(InstallError::Blocked(format!("{name} is in use by {list}")));
             }
-            if dest.forget_version.is_none()
-                && let Some(reason) = &dest.blocked
-            {
-                return Err(InstallError::Blocked(reason.clone()));
+            if let Some(reason) = dest.remove_blocked() {
+                return Err(InstallError::Blocked(reason.into()));
             }
             if dest.removal_version() != Some(&version) {
                 return Err(InstallError::Stale);

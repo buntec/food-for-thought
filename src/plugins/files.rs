@@ -47,12 +47,27 @@ pub(super) struct Destination {
     pub record: Option<StoredRecord>,
     pub forget_version: Option<String>,
     pub blocked: Option<String>,
+    record_blocked: Option<String>,
 }
 
 impl Destination {
     pub fn overwrite(&self) -> bool {
         matches!(self.state, FileState::Edited | FileState::Unmanaged)
             || self.record.as_ref().is_some_and(|r| r.parsed.is_err())
+    }
+
+    pub fn install_blocked(&self) -> Option<&str> {
+        self.blocked.as_deref().or(self.record_blocked.as_deref())
+    }
+
+    pub fn remove_blocked(&self) -> Option<&str> {
+        if self.forget_version.is_some() {
+            self.record_blocked.as_deref()
+        } else if self.record.is_some() {
+            self.install_blocked()
+        } else {
+            self.blocked.as_deref()
+        }
     }
 
     pub fn removal_version(&self) -> Option<&String> {
@@ -238,26 +253,28 @@ fn save(dir: &File, name: &str, record: Option<&[u8]>) -> io::Result<()> {
     dir.sync_all()
 }
 
-fn writable(directory: &Path) -> io::Result<()> {
+fn writable(directory: &Path, label: &str) -> io::Result<()> {
     let mut dir = directory;
     loop {
         if let Some(meta) = optional(dir.symlink_metadata())? {
             if dir == directory && meta.is_symlink() {
-                return Err(io::Error::other("plugins directory is a symbolic link"));
+                return Err(io::Error::other(format!(
+                    "{label} directory is a symbolic link"
+                )));
             }
             let meta = dir.metadata()?;
             if !meta.is_dir()
                 || meta.permissions().readonly()
                 || dir.canonicalize()?.starts_with(crate::NIX_STORE)
             {
-                return Err(io::Error::other(
-                    "plugins directory is read-only or unavailable",
-                ));
+                return Err(io::Error::other(format!(
+                    "{label} directory is read-only or unavailable"
+                )));
             }
             if at::access(dir, Access::WRITE_OK | Access::EXEC_OK).is_err() {
-                return Err(io::Error::other(
-                    "plugins directory is read-only or inaccessible",
-                ));
+                return Err(io::Error::other(format!(
+                    "{label} directory is read-only or inaccessible"
+                )));
             }
             return Ok(());
         }
@@ -380,7 +397,12 @@ impl Plugins {
         }
         let mut dest = Destination {
             record,
-            blocked: writable(&self.directory).err().map(|e| e.to_string()),
+            blocked: writable(&self.directory, "plugins")
+                .err()
+                .map(|e| e.to_string()),
+            record_blocked: writable(&self.records(), "plugin-installs")
+                .err()
+                .map(|e| e.to_string()),
             ..Default::default()
         };
         let meta = optional(path.symlink_metadata())?;
@@ -426,7 +448,7 @@ impl Plugins {
         expected: &Destination,
     ) -> io::Result<()> {
         create_private_dir(&self.directory)?;
-        writable(&self.directory)?;
+        writable(&self.directory, "plugins")?;
         let dir = directory(&self.directory)?;
         let staged = Staged::new(&dir, source)?;
         create_private_dir(&self.records())?;

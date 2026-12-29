@@ -681,3 +681,36 @@ async fn forgetting_a_missing_plugin_rechecks_the_record_file_and_assignments() 
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn read_only_records_block_managed_removal_before_unlinking_code() {
+    use std::os::unix::fs::PermissionsExt;
+    let lib = Library::new().await;
+    let (p, db) = (&lib.plugins, &lib.db);
+    p.install(db, lib.inspect(DEMO).await.candidate, false)
+        .await
+        .unwrap();
+    let records = lib.root.path().join("plugin-installs");
+    let permissions = fs::metadata(&records).unwrap().permissions();
+    let previous = lib.inspect(DEMO).await.installed.version.unwrap();
+    fs::set_permissions(&records, fs::Permissions::from_mode(0o555)).unwrap();
+    let review = lib.inspect(DEMO).await;
+    let blocked = &review.installed.remove_blocked;
+    assert!(blocked.as_ref().unwrap().contains("plugin-installs"));
+    assert_eq!(blocked, &review.installed.install_blocked);
+    assert!(matches!(
+        p.remove(db, "demo", &previous).await,
+        Err(InstallError::Blocked(_))
+    ));
+    assert_eq!(fs::read_to_string(&lib.path).unwrap(), DEMO);
+    assert!(records.join("demo.json").is_file());
+    assert_eq!(lib.revision().await, 1);
+
+    let other = DEMO.replace("demo", "other");
+    fs::write(p.directory().join("other.lua"), &other).unwrap();
+    let row = lib.inspect(&other).await.installed;
+    assert!(row.install_blocked.is_some() && row.remove_blocked.is_none());
+    p.remove(db, "other", &row.version.unwrap()).await.unwrap();
+    fs::set_permissions(&records, permissions).unwrap();
+    p.remove(db, "demo", &previous).await.unwrap();
+}

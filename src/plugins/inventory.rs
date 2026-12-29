@@ -255,7 +255,7 @@ impl PluginInfo {
     pub(super) fn describe(&mut self, dest: &Destination) {
         self.state = dest.state;
         self.version = dest.removal_version().cloned();
-        self.install_blocked = dest.blocked.clone();
+        self.install_blocked = dest.install_blocked().map(str::to_owned);
         self.overwrite_required = dest.overwrite();
         self.remove_blocked = if !self.feeds.is_empty() {
             Some(format!(
@@ -266,12 +266,10 @@ impl PluginInfo {
                     .collect::<Vec<_>>()
                     .join(", ")
             ))
-        } else if dest.forget_version.is_some() {
-            None
-        } else if dest.state == FileState::Missing {
+        } else if dest.state == FileState::Missing && dest.record.is_none() {
             Some("file is missing".into())
         } else {
-            dest.blocked.clone()
+            dest.remove_blocked().map(str::to_owned)
         };
         if let Some(stored) = &dest.record {
             let record = match &stored.parsed {
