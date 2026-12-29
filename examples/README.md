@@ -28,68 +28,36 @@ The `.jsonl` files are saved responses, so this also works without the site:
 fft plugin test examples/plugins/stories.lua --url http://localhost:8000/stories/ --replay examples/plugins/stories.jsonl
 ```
 
-To use an example as a start for your own plugin, copy it to the `plugins` folder under your
-[config directory](../docs/configuration.md#config-file-and-directories). Change its `name` along with the filename.
+To [install an example](../docs/getting-started.md#install-a-plugin), choose **Settings** → **Install plugin**
+in the reader. Choose a file or paste its GitHub address. Review the source and network access before installing.
+If you adapt an example, give your version a new filename and matching `name` and test it before installation.
 
 ## Hacker News
 
-Keep your existing https://hnrss.org/frontpage subscription. The optional transform reads the
-`Points:` and `# Comments:` paragraphs in the RSS description HTML (`entry.content`).
-The RSS `<comments>` element holds a discussion URL. The transform makes no requests and
-needs no access to the XML. It keeps the article even when a count is missing or malformed.
-Zero is a value.
+[Rank Hacker News stories in the reader](../docs/hackernews.md) using your existing
+<https://hnrss.org/frontpage> subscription. In the feed's **Plugins…** dialog, choose **Install a plugin…**
+and review <https://github.com/buntec/food-for-thought/blob/main/examples/plugins/hackernews.lua>.
+After installation, choose **Turn on** and **Save**. Under **Existing articles**, preview and
+fill in the values, then choose the **Points** and **Comments** columns.
 
-From the repository root, find the feed ID with `fft list` and try the plugin on stored articles.
-Replace `12` below with that ID. The test shows `hackernews.points` and `hackernews.comments`
-under `fields` where available and saves nothing.
+The transform reads the `Points:` and `# Comments:` paragraphs in the RSS description HTML
+(`entry.content`). The RSS `<comments>` element holds a discussion URL. The transform makes no
+requests. It keeps the article even when a count is missing or malformed. Zero is a value.
+
+To test the file without installing or saving anything, use the feed ID from `fft list` in place of
+`12`. Look for `hackernews.points` and `hackernews.comments` under `fields`.
 
 ```sh
-fft list
 fft plugin test examples/plugins/hackernews.lua --feed 12 --json
 ```
 
-To opt in, [review and install](../docs/cli.md#install-update-or-remove-a-plugin) the file and check
-the feed's current transforms.
-
-```sh
-fft plugin install examples/plugins/hackernews.lua
-fft transforms 12 --json
-```
-
-`--set` replaces the **whole per-feed list**. The command below assumes it was empty.
-If you already use transforms, include them too, placing `hackernews` before any that rewrite the description.
-
-```sh
-fft transforms 12 --set '[{"name":"hackernews"}]'
-fft refresh 12
-```
-
-On manual and scheduled refreshes, fft runs the transform for new stories and for existing
-ones **only when the publisher changes them**. Assignment alone leaves existing values missing.
-Once a story leaves the feed, its counts stay at the last values fft saw.
-
-Open the feed in the reader, choose **Columns** beside search and check **Points** and **Comments**.
-On smaller screens the counts appear under each headline. A dash means no count is available.
-Use [Sort and filter](../docs/getting-started.md#sort-and-filter-a-feed) to combine **Points at least 100**
-with **Comments at least 20**, then sort by Comments to put the busiest discussions first.
-
-To populate or recompute the existing stories without fetching, preview one page.
-Check the proposed values before saving. Repeat the preview to see unchanged stories skipped.
-
-```sh
-fft extract-fields 12 hackernews --limit 100
-fft extract-fields 12 hackernews --limit 100 --apply
-fft extract-fields 12 hackernews --limit 100 --json
-```
-
-Use [the continuation](../docs/cli.md#extract-fields-from-stored-articles) for older stories.
-Stored HTML may differ from the original description, especially if a transform edited it.
-A missing count leaves its previous value alone. This cannot recover fresher counts.
+See the [command-line alternative](../docs/hackernews.md#command-line-alternative) for installation,
+assignment and filling in stored values.
 
 ### Offline RSS example
 
-Follow the [reader walkthrough](../docs/hackernews.md) to try the filters, change the ranking
-and mark matching stories read in a temporary library, or run `just test-browser hackernews.browser.ts`.
+[Try 60 sample stories](../docs/hackernews.md#try-the-offline-sample) in a temporary library.
+Run `just test-browser hackernews.browser.ts` for both reader installation methods and the CLI setup.
 
 With the Rust dependencies cached, run `just test-rust --offline --lib hackernews` from the
 repository root. It reads [60 synthetic stories](hackernews/frontpage.xml) and a

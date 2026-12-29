@@ -124,8 +124,16 @@ The `fft` command and the service always use the same directories. `--config-dir
 
 `config.toml` and the plugins of `programs.fft.plugins` are links to read-only files in the Nix store. Change them in your
 Home Manager configuration. fft refuses to replace, update or remove symbolic links, even with `--overwrite`.
-The directory itself stays writable. Use [`fft plugin install`](cli.md#install-update-or-remove-a-plugin)
-for other names. `fft plugin new`,
+**Settings** → **Manage plugins…** shows which files are managed elsewhere.
+
+You can turn a linked plugin that changes articles on or off in a feed's **Plugins…** dialog.
+If it adds fields and runs exactly once on that feed, you can also
+[fill in values for existing articles](getting-started.md#fill-in-values-for-existing-articles).
+For a plugin that provides a feed, [subscribe from the command line](plugins.md#4-subscribe).
+
+The directory itself stays writable. For other names, [install a file or URL in the reader](getting-started.md#install-a-plugin)
+or use [`fft plugin install`](cli.md#install-update-or-remove-a-plugin). You can
+[rank Hacker News stories](hackernews.md) without rebuilding. `fft plugin new`,
 `fft plugin types` and your editor work as usual. To move a plugin to Home Manager, save its source
 in your configuration first. Remove any assignments and run `fft plugin remove NAME` before activating
 the configuration. Home Manager needs the destination to be free.
