@@ -438,6 +438,8 @@ per plugin per feed, 1 KiB per text value and no history.
 ### Stored article extraction (T523)
 
 `feeds::ExtractFields::run` backs [`fft extract-fields`](cli.md#extract-fields-from-stored-articles).
+The [reader API](api.md#fill-in-fields-from-stored-articles) shares its page evaluation and commit,
+with a smaller page and a required preview token for apply and continuation.
 The default CLI action previews proposed values. Apply is a separate invocation.
 Require one transform assignment by name across both scopes, so there is one
 unambiguous set of options. A source alone cannot extract fields from a stored
@@ -452,7 +454,7 @@ that crossed the threshold. A worker size failure still advances the cursor.
 Use the latest remembered publisher ID as in plugin tests. Stored HTML may
 already include edits and omissions.
 
-Release the reader before loading or running the plugin. Use the assigned
+Release the reader before loading or running the plugin. Read its source once per page. Use the assigned
 transform sandbox with no host services. Check the executing manifest on
 every call and validate `fields` with the ingestion validator. Keep only explicit
 changes by qualified key. Omission preserves a value, as the stored data may
@@ -464,7 +466,7 @@ ID to allow newer arrivals. A change to any transform list in the library
 invalidates the page, even removal followed by identical reassignment.
 So do a changed subscription config, declaration, input, fingerprint or selected
 observation, or a missing feed or article. Read state, stars and tags are
-independent. Upsert only changed observations in one transaction, with the
+independent. Check the source bytes again just before commit. Upsert only changed observations in one transaction, with the
 usual edited events. A crash cannot commit half a page. No scheduling,
 identity, payload or catalog writes.
 

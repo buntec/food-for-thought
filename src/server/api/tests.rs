@@ -52,6 +52,10 @@ fn bindings() -> String {
         fields::FieldPredicate,
         fields::FieldComparison,
         crate::feeds::Transform,
+        plugins::ExtractionRequest,
+        crate::feeds::fields::extract::ExtractionCode,
+        crate::feeds::fields::extract::ExtractionEntry,
+        crate::feeds::fields::extract::ExtractionPage,
         crate::plugins::PluginHook,
         crate::plugins::PluginUsage,
         crate::feeds::FieldType,
@@ -1301,3 +1305,4 @@ fn config_conflicts_say_which_one() {
 }
 
 mod article_fields;
+mod extraction;

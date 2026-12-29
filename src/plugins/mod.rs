@@ -1,4 +1,4 @@
-//! File-backed Luau plugins. Each evaluation reads a fresh source snapshot.
+//! File-backed Luau plugins. Evaluations can share a source snapshot, never a VM.
 mod api;
 mod host;
 mod inventory;
@@ -227,24 +227,14 @@ impl Plugins {
         entry: &serde_json::Value,
         validate: impl FnOnce(serde_json::Value, Manifest) -> Result<T, String>,
     ) -> Result<T, PluginError> {
-        let path = self.path(name)?;
-        let output = self
-            .evaluate(
-                path.clone(),
-                Some(Hook::AssignedTransform),
-                Some(worker::Input {
-                    host,
-                    config,
-                    entry,
-                }),
-            )
-            .await?;
-        let line = output.manifest.transform_line;
-        validate(output.value, output.manifest).map_err(|message| PluginError {
-            path,
-            rate_limit: output.rate_limit,
-            detail: format!("{line}: transform: {message}"),
-        })
+        self.snapshot(name)
+            .await?
+            .transform(host, config, entry, validate)
+            .await
+    }
+
+    pub(crate) async fn snapshot(&self, name: &str) -> Result<Snapshot, PluginError> {
+        self.snapshot_path(self.path(name)?).await
     }
 
     fn path(&self, name: &str) -> Result<PathBuf, PluginError> {
@@ -264,6 +254,10 @@ impl Plugins {
         hook: Option<Hook>,
         input: Option<worker::Input<'_>>,
     ) -> Result<Evaluation, PluginError> {
+        self.snapshot_path(path).await?.evaluate(hook, input).await
+    }
+
+    async fn snapshot_path(&self, path: PathBuf) -> Result<Snapshot, PluginError> {
         let error = |detail| PluginError {
             path: path.clone(),
             rate_limit: None,
@@ -279,11 +273,74 @@ impl Plugins {
             .await
             .map_err(|e| error(format!("1: {e}")))?
             .map_err(|e| error(format!("1: {e}")))?;
+        Ok(Snapshot {
+            name: name.into(),
+            path,
+            source,
+            executable: self.executable.clone(),
+        })
+    }
+}
+
+/// Use the very same file for the manifest and each fresh transform sandbox.
+pub(crate) struct Snapshot {
+    name: String,
+    path: PathBuf,
+    source: String,
+    executable: PathBuf,
+}
+
+impl Snapshot {
+    pub(crate) fn hash(&self) -> String {
+        crate::feeds::digest_hex(&self.source)
+    }
+
+    /// On the blocking database thread, immediately before committing.
+    pub(crate) fn is_current(&self) -> bool {
+        read_source(&self.path).is_ok_and(|source| source == self.source)
+    }
+
+    pub(crate) async fn manifest(&self) -> Result<Manifest, PluginError> {
+        self.evaluate(None, None)
+            .await
+            .map(|result| result.manifest)
+    }
+
+    pub(crate) async fn transform<T>(
+        &self,
+        host: Option<&Host>,
+        config: &serde_json::Value,
+        entry: &serde_json::Value,
+        validate: impl FnOnce(serde_json::Value, Manifest) -> Result<T, String>,
+    ) -> Result<T, PluginError> {
+        let output = self
+            .evaluate(
+                Some(Hook::AssignedTransform),
+                Some(worker::Input {
+                    host,
+                    config,
+                    entry,
+                }),
+            )
+            .await?;
+        let line = output.manifest.transform_line;
+        validate(output.value, output.manifest).map_err(|message| PluginError {
+            path: self.path.clone(),
+            rate_limit: output.rate_limit,
+            detail: format!("{line}: transform: {message}"),
+        })
+    }
+
+    async fn evaluate(
+        &self,
+        hook: Option<Hook>,
+        input: Option<worker::Input<'_>>,
+    ) -> Result<Evaluation, PluginError> {
         let mut rate_limit = None;
         worker::evaluate(
             &self.executable,
-            name,
-            source.as_bytes(),
+            &self.name,
+            self.source.as_bytes(),
             hook,
             input,
             &mut rate_limit,
@@ -296,7 +353,8 @@ impl Plugins {
         })
         .map_err(|detail| PluginError {
             rate_limit,
-            ..error(detail)
+            path: self.path.clone(),
+            detail,
         })
     }
 }
