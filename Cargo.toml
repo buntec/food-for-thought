@@ -18,7 +18,7 @@ dirs = "7"
 ego-tree = "0.11"
 encoding_rs = "0.8"
 fastrand = "2"
-feed-rs = "2"
+feed-rs = "3"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.4"
 html5ever = "0.40"
