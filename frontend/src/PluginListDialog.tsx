@@ -1,5 +1,5 @@
 // Dialog adapted from Astryx's DialogFormDialog, copyright Meta Platforms, Inc. and affiliates.
-import { useCallback, useEffect, useId, useImperativeHandle, useRef, useState, type Ref } from 'react'
+import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertDialog } from '@astryxdesign/core/AlertDialog'
 import { Banner } from '@astryxdesign/core/Banner'
@@ -162,6 +162,19 @@ function Editor({ feed, feeds, onClose, ref }: Props & { ref: Ref<() => void> })
     content.current?.focus({ preventScroll: true })
     content.current?.scrollIntoView({ block: 'start' })
   }
+  // Until the first edit a live reorder can reuse the focused input for a
+  // different assignment. Make the reader choose again before typing into it.
+  const previous = useRef(original)
+  useLayoutEffect(() => {
+    const before = previous.current
+    previous.current = original
+    if (!before || !original || before.revision === original.revision) return
+    const row = content.current?.querySelector<HTMLElement>('[data-assignment]:focus-within')
+    if (row) {
+      const index = Number(row.dataset.assignment)
+      if (JSON.stringify(before.steps[index]) !== JSON.stringify(original.steps[index])) row.focus()
+    } else if (document.activeElement === document.body) showTop()
+  }, [original])
   useEffect(() => {
     if (saved || (save.error && !rejected)) showTop()
   }, [saved, save.error, rejected])
@@ -325,7 +338,7 @@ function PluginList({ rows, globals, plugins, feed, showTop, installed, disabled
       const plugin = byName.get(row.step.name)
       const label = visibleText(row.step.name)
       const canRun = plugin && plugin.hooks.includes('transform')
-      return <VStack as="section" key={row.id} gap={3} hAlign="stretch"
+      return <VStack as="section" key={row.id} data-assignment={index} gap={3} hAlign="stretch"
         aria-label={`${index + 1}. ${label}`} tabIndex={-1}
         id={prefix + row.id}>
         {index > 0 && <Divider />}

@@ -178,6 +178,27 @@ test('feed plugins warn about fields added by a refresh during editing', async (
   expect(state.writes).toHaveLength(0)
 })
 
+test('feed plugins do not redirect keyboard input to another assignment after a live reorder', async ({ page }) => {
+  const steps = ['first', 'second'].map(tag => ({ name: 'score', config: { tag } }))
+  const state = await pluginLists(page, [score], steps)
+  await openFeedPlugins(page, 'Journal')
+  const tag = page.getByRole('textbox', { name: 'tag', exact: true }).first()
+  await tag.focus()
+  state.steps = steps.slice().reverse()
+  state.revision++
+  library.send({ type: 'transforms' })
+  await expect(tag).toHaveValue('second')
+  await expect(page.getByRole('region', { name: '1. score' })).toBeFocused()
+
+  await tag.fill('my edit')
+  state.steps = steps
+  state.revision++
+  library.send({ type: 'transforms' })
+  await expect(page.getByText('The plugin list changed')).toBeVisible()
+  await expect(tag).toHaveValue('my edit')
+  await expect(tag).toBeFocused()
+})
+
 test('field edits refresh the catalog and retained read rows without an arrival', async ({ page }) => {
   library.definitions = { 'hn.points': { label: 'Points', type: 'number' } }
   library.entries[0].fields = { 'hn.points': 99 }
