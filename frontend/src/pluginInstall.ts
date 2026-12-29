@@ -1,0 +1,94 @@
+import type { CheckUpdateRequest, Inspection, InspectRequest, InstallRequest, Origin } from './api.generated'
+import { RequestError, limited, send } from './reading'
+import { plural } from './management'
+
+type Input = File | string | CheckUpdateRequest
+
+export async function inspect(input: Input, signal: AbortSignal, expected?: string) {
+  let review: Inspection
+  if (typeof input === 'string') {
+    review = await send<Inspection>('POST', 'plugins/inspect', { url: input.trim() } satisfies InspectRequest, signal)
+  } else if (!(input instanceof File)) {
+    review = await send<Inspection>('POST', 'plugins/check-update', input, signal)
+    expected = input.name
+  } else {
+    if (!/\.lua$/i.test(input.name)) throw new Error('Choose a .lua file.')
+    if (input.size > 256 * 1024) throw new Error('Choose a file no larger than 256 KiB.')
+    const bytes = await input.arrayBuffer()
+    let source: string
+    try {
+      source = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+    } catch {
+      throw new Error('Save the plugin as UTF-8 text and choose it again.')
+    }
+    signal.throwIfAborted()
+    review = await send<Inspection>('POST', 'plugins/inspect', { source } satisfies InspectRequest, limited(signal))
+  }
+  // A fresh review of the same input may have downloaded different code.
+  if (expected && review.manifest.name !== expected) {
+    throw new Error(`The plugin name changed from ${expected} to ${review.manifest.name}. An update must keep the same name.`)
+  }
+  return review
+}
+
+export async function install({ installed, candidate }: Inspection, overwrite: boolean) {
+  if (installed.install_blocked !== null || (installed.overwrite_required && !overwrite)) {
+    throw new Error('This replacement hasn’t been approved.')
+  }
+  return send('POST', 'plugins/install', { candidate, overwrite: installed.overwrite_required && overwrite } satisfies InstallRequest, limited())
+}
+
+export function diagnostic(error: Error) {
+  if (!(error instanceof RequestError)) {
+    return error instanceof TypeError ? 'Check the connection to fft.' : error.message
+  }
+  const detail = error.detail
+  if (!detail) return error.message
+  const help = detail.problem === 'unreachable' ? 'fft couldn’t reach this address.'
+    : detail.code === 'invalid_url' ? 'Enter a full address, including https://.'
+    : detail.code === 'fetch_failed' ? 'fft couldn’t download the plugin.'
+    : detail.code === 'invalid_request' && detail.message.startsWith('update changed plugin name')
+      ? 'An update must keep the same plugin name.' : ''
+  const after = detail.retry_after_seconds
+  return [help, detail.message, after && `Wait at least ${plural(after, 'second')} before trying again.`].filter(Boolean).join(' ')
+}
+
+export function origin(from: Origin | null) {
+  return !from ? 'No recorded origin' : from === 'file' ? 'Local file' : from.url
+}
+
+export function changes({ installed, candidate, manifest, changed, uses }: Inspection) {
+  const result: string[] = []
+  if (installed.state === 'missing') {
+    if (installed.origin || uses.length) result.push('The plugin file is missing.')
+  } else {
+    result.push(changed ? 'The source code changes.' : 'The source code is unchanged.')
+  }
+  if (installed.origin && origin(installed.origin) !== origin(candidate.origin)) {
+    result.push('Previous origin · ' + origin(installed.origin))
+  }
+  const removed = (installed.approved_hosts ?? installed.hosts).filter(host => !manifest.hosts.includes(host))
+  if (removed.length) result.push('Hosts removed · ' + removed.join(', '))
+  if (installed.api_version === null) {
+    if (installed.state !== 'missing') result.push('fft couldn’t read the current plugin to compare its options and fields.')
+    return result
+  }
+  if (installed.description !== manifest.description) result.push('Previous description · ' + (installed.description ?? 'None'))
+  if (installed.hooks.includes('fetch') !== manifest.fetch) result.push(manifest.fetch ? 'Can now provide feeds.' : 'Can no longer provide feeds.')
+  if (installed.hooks.includes('transform') !== manifest.transform) result.push(manifest.transform ? 'Can now change articles.' : 'Can no longer change articles.')
+
+  function compare<T>(label: string, before: Record<string, T>, after: Record<string, T>, describe: (value: T) => string) {
+    for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+      const previous = Object.hasOwn(before, key) ? describe(before[key]) : null
+      const next = Object.hasOwn(after, key) ? describe(after[key]) : null
+      if (previous !== next) result.push(`${label} ${key} · ${previous ?? 'added'} → ${next ?? 'removed'}`)
+    }
+  }
+  compare('Option', installed.config, manifest.config, optionType)
+  compare('Field', installed.fields, manifest.fields, field => `${field.label} (${field.type})`)
+  return result
+}
+
+export function optionType(type: string) {
+  return type.endsWith('?') ? type.slice(0, -1) + ', optional' : type + ', required'
+}

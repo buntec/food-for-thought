@@ -38,3 +38,9 @@ export async function closeFeeds(page: Page) {
 export async function showList(page: Page) {
   if (isPhone(page)) await page.getByRole('button', { name: 'Back to list' }).click()
 }
+
+export async function openInstaller(page: Page) {
+  await openFeeds(page)
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByRole('button', { name: 'Install plugin' }).click()
+}

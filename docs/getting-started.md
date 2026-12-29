@@ -53,6 +53,17 @@ fft add https://example.org/
 
 If a site has no feed, [follow the page itself](plugins.md) with CSS selectors or a plugin.
 
+## Install a plugin
+
+Open **Settings** in the sidebar and choose **Install plugin**. Choose a `.lua` file on your phone or computer,
+or paste the address of a plugin, then choose **Review**. The [example plugins](../examples/plugins/) include
+one that adds points and comment counts to Hacker News articles.
+
+Only install plugins you trust. A plugin can read articles and send data to the hosts listed in the review.
+Check where it's already in use before choosing **Install** or **Update**. A new plugin still needs to be
+[turned on](plugins.md#6-change-entries-with-a-transform). Restoring a missing one can restart processing on the
+next refresh, even for a feed imported through OPML. See [installing and updating plugins](plugins.md#install-or-update-a-plugin).
+
 ## Read
 
 - Opening an article marks it as read. Star what you want to keep. **Unread**, **All** and **Starred** filter every list.

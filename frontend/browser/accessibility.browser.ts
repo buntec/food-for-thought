@@ -1,7 +1,8 @@
 import { AxeBuilder } from '@axe-core/playwright'
 import { expect, test, type Page } from '@playwright/test'
 import { longTitle, serve, tailscale } from './fixture'
-import { closeFeeds, isPhone, openFeeds, settle, title } from './layout'
+import { replacement } from './pluginReviews'
+import { closeFeeds, isPhone, openFeeds, openInstaller, settle, title } from './layout'
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
 
@@ -66,6 +67,28 @@ const screens: Record<string, { hash?: string, library?: Parameters<typeof serve
     for (const box of await page.getByRole('checkbox').all()) await box.check()
     await page.keyboard.press('Escape')
     await expect(page.getByRole('link', { name: /Verified No/ })).toBeVisible()
+  } },
+  'choosing a plugin': { open: openInstaller },
+  'reviewing a plugin update': { async open(page) {
+    const review = replacement()
+    review.candidate.source += '-- ' + 'x'.repeat(500)
+    review.candidate.origin = { url: 'https://example.org/' + 'long'.repeat(40) }
+    await page.route('**/api/plugins/inspect', route => route.fulfill({ json: review }))
+    await openInstaller(page)
+    await page.getByLabel('Plugin address').fill('https://example.org/file')
+    await button(page, 'Review').click()
+    await button(page, 'Source code').click()
+  } },
+  'installed plugin': { async open(page) {
+    const review = replacement()
+    await page.route('**/api/plugins/inspect', route => route.fulfill({ json: review }))
+    await page.route('**/api/plugins/install', route => route.fulfill({ status: 204 }))
+    await openInstaller(page)
+    await page.getByLabel('Plugin address').fill('https://example.org/file')
+    await button(page, 'Review').click()
+    await page.getByRole('checkbox', { name: /Replace the existing/ }).check()
+    await button(page, 'Update').click()
+    await expect(button(page, 'Done')).toBeVisible()
   } },
   'entry retention': { async open(page) {
     await page.route('**/api/retention', route => route.fulfill({ json: {
