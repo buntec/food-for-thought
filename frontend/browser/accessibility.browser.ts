@@ -4,7 +4,7 @@ import { longTitle, serve, tailscale } from './fixture'
 import { pluginLists, score } from './pluginLists'
 import { replacement } from './pluginReviews'
 import { endpoint, hn, valuePage } from './values'
-import { closeFeeds, isPhone, openFeedPlugins, openFeeds, openInstaller, settle, title } from './layout'
+import { closeFeeds, isPhone, openFeedPlugins, openFeeds, openInstaller, openPluginSettings, settle, title } from './layout'
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
 
@@ -74,6 +74,25 @@ const screens: Record<string, { hash?: string, library?: Parameters<typeof serve
     await pluginLists(page, [score, { ...score, name: 'tags', description: 'Long'.repeat(80) }],
       [{ name: 'score', config: { tag: 'news', scale: 0, enabled: false } }, { name: 'broken' }], [{ name: 'first' }])
     await openFeedPlugins(page)
+    await page.getByLabel('tag', { exact: true }).fill('local')
+    await expect(button(page, 'Save')).toBeVisible()
+  } },
+  'managing plugins': { async open(page) {
+    await pluginLists(page, [{ ...replacement().installed, origin: { url: 'https://test.example/' + 'long'.repeat(80) },
+      description: longTitle, problems: ['feed 1, last refresh: score.lua:1: error\nstack traceback:\n\t' + 'x'.repeat(500)] }])
+    await openPluginSettings(page)
+    await expect(button(page, 'Check for update')).toBeVisible()
+  } },
+  'removing a plugin': { async open(page) {
+    await pluginLists(page, [{ ...score, name: 'x'.repeat(64) }])
+    await openPluginSettings(page)
+    await button(page, 'Remove…').click()
+    await expect(page.getByRole('alertdialog')).toBeVisible()
+  } },
+  'plugins for every feed': { async open(page) {
+    await pluginLists(page, [score], [], [{ name: 'score', config: { tag: 'news' } }])
+    await openPluginSettings(page)
+    await button(page, 'Plugins for every feed…').click()
     await page.getByLabel('tag', { exact: true }).fill('local')
     await expect(button(page, 'Save')).toBeVisible()
   } },

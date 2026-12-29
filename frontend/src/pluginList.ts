@@ -86,19 +86,31 @@ export function rejectedRow(message: string, rows: Row[]) {
   return match ? rows[Number(match[1]) - 1] : undefined
 }
 
-/** Inventory diagnostics are plain text. Recognize the scope prefixes from
- * plugins/inventory.rs and leave file and install diagnostics intact. */
-export function pluginProblems(problems: string[], feed: number | null) {
+/** Recognize the scope prefixes from plugins/inventory.rs. A feed name
+ * lookup selects the whole inventory, which also explains blocked actions. */
+export function pluginProblems(plugin: PluginInfo, feed: number | null | ((id: number) => string)) {
   const result = new Set<string>()
-  for (const problem of problems) {
+  for (const problem of plugin.problems) {
     const refresh = /^feed (\d+), last refresh: /.exec(problem)
     const assignment = /^(?:.*?\.lua:1: )?feed (\d+) (source|transform): /.exec(problem)
     const scoped = refresh ?? assignment
     if (scoped) {
-      if (Number(scoped[1]) !== feed) continue
+      const id = Number(scoped[1])
+      if (typeof feed === 'function') {
+        const scope = refresh ? 'Last refresh' : scoped[2] === 'source' ? 'Source' : 'Articles'
+        result.add(feed(id) + ' · ' + scope + ' · ' + problem.slice(scoped[0].length))
+        continue
+      }
+      if (id !== feed) continue
       const label = refresh ? 'Last refresh' : scoped[2] === 'source' ? 'Feed source' : 'This feed'
       result.add(label + ' · ' + problem.slice(scoped[0].length))
     } else {
+      // Match only file diagnostics. A refresh error with the same text
+      // still belongs to its feed and must remain visible.
+      const reason = problem.replace(/^.*?\.lua:1: /, '')
+      if (typeof feed === 'function' && (reason === plugin.install_blocked || reason === plugin.remove_blocked)) continue
+      if (plugin.state === 'missing' && reason === 'missing plugin, reinstall to restore it'
+        && (typeof feed === 'function' || plugin.install_blocked !== null)) continue
       result.add(problem.replace(/^(?:.*?\.lua:1: )?global transform: /, 'Every feed · '))
     }
   }

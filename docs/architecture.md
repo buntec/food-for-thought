@@ -22,7 +22,7 @@ Every food-for-thought epic holds a copy of this file. Epic E26 commits it to th
 - The [single-feed reader](getting-started.md#sort-and-filter-a-feed) remembers a typed field sort per feed. Its hash pins the order and predicates for article links and Back. Search keeps its own routes. Field lists use the API order and opaque cursor. Live updates refresh loaded rows by ID and check the matching prefix at the original cutoff before continuing. Only a reader action replaces the open ranking. The server evaluates filtered bulk writes against current values.
 - Keyboard shortcuts are defined once in `frontend/src/shortcuts.ts`, which also generates the `?` overlay. They use plain keys without Ctrl, Alt or Cmd, and users can turn them off. Every action is also available without them.
 - Icons come from [Lucide](https://lucide.dev), as the theme's own do, through `frontend/src/icons.tsx`, so that only those in use are in the bundle. Names built into Astryx come first. A button with only an icon has an accessible name and a tooltip that names its shortcut.
-- Settings for the whole library are in one Settings dialog, opened from the sidebar.
+- Open library settings from the sidebar. Settings opens plugin management in a separate dialog so long inventories leave retention and Tailscale easy to reach. Reload the inventory on open because manual file changes need not send an event. Use the same list editor for one feed and for every feed.
 - fft makes the QR code of the Tailscale address itself, in `src/qr.rs`, for both the browser and the terminal. Both always draw it dark on light.
 - The app's own files, fonts and icons included, never load from other servers. Only feed content may, such as images in articles. Site icons come from fft's own copies.
 

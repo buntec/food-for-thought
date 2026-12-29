@@ -20,7 +20,7 @@ import { TextInput } from '@astryxdesign/core/TextInput'
 import type { AddFeed, Choice, Feed, FeedSettings, FeedUrl, Folder, FolderId, FolderName, Subscription } from './api.generated'
 import { FollowPage } from './FollowPage'
 import { PluginListDialog } from './PluginListDialog'
-import { InstallPlugin } from './InstallPlugin'
+import { PluginSettings } from './PluginSettings'
 import { FolderForm, Transfer } from './ManageLibrary'
 import { Address, Edit, FolderPlus, Plugins, Refresh as RefreshIcon, Remove, Retention } from './icons'
 import { advice, every, explain, name, reload, trouble, type useRefresh } from './management'
@@ -324,10 +324,7 @@ export function ManageDialogs({ managing, manage, feeds, refresh, folders, onClo
             : form.action === 'settings' ? <VStack gap={6} hAlign="stretch">
               <TailscaleSettings openPhone={() => manage({ action: 'phone' })} />
               <Divider />
-              <VStack gap={4} hAlign="start">
-                <Heading level={3}>Plugins</Heading>
-                <InstallPlugin feeds={feeds} />
-              </VStack>
+              <PluginSettings feeds={feeds} />
               <Divider />
               <VStack gap={4} hAlign="stretch">
                 <Heading level={3}>Entry retention</Heading>

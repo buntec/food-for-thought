@@ -70,10 +70,15 @@ Plugins run in order on new articles and articles the publisher changes. A plugi
 To turn one off, choose **Remove** and **Save**. This can delete its stored field values.
 See [plugins for a feed](plugins.md#turn-plugins-on-or-off-for-a-feed) for ordering, repeated uses and saving changes.
 
+Open **Settings** → **Manage plugins…** to [check for updates, find problems or remove unused plugins](plugins.md#manage-installed-plugins).
+Choose **Plugins for every feed…** there to run plugins before each feed's own list. This includes future
+subscriptions. A plugin on this list can permanently drop articles from any feed.
+
 ### Fill in values for existing articles
 
 Turning on a plugin leaves existing articles alone. If it adds fields, you can fill them in right after
-**Save** or come back to the feed's **Plugins…** dialog later.
+**Save** or come back to the feed's **Plugins…** dialog later. For a plugin that runs on every feed,
+open each feed's **Plugins…** dialog to fill in its articles separately.
 
 1. Under **Existing articles**, choose **Preview values…** for the plugin. It must appear just once
    across **Every feed** and **This feed**. The preview checks up to five of the newest articles and

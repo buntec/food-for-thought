@@ -1,9 +1,20 @@
-import type { QueryClient } from '@tanstack/react-query'
-import type { CheckUpdateRequest, Inspection, InspectRequest, InstallRequest, Origin, PluginInfo } from './api.generated'
+import { useQuery, type QueryClient } from '@tanstack/react-query'
+import type { CheckUpdateRequest, Inspection, InspectRequest, InstallRequest, Origin, PluginInfo, PluginUsage, RemoveRequest } from './api.generated'
 import { api, RequestError, limited, send } from './reading'
 import { plural, sentence } from './management'
 
 type Input = File | string | CheckUpdateRequest
+
+export function validUses(uses: unknown): uses is PluginUsage[] {
+  return Array.isArray(uses) && uses.every(use =>
+    (use?.hook === 'fetch' || use?.hook === 'transform')
+    && (use.global === true ? use.id === null : use.global === false && Number.isInteger(use.id))
+    && (use.url === null || typeof use.url === 'string'))
+}
+
+function strings(value: unknown) {
+  return Array.isArray(value) && value.every(text => typeof text === 'string')
+}
 
 export async function readPlugins(signal: AbortSignal) {
   const plugins = await api<PluginInfo[]>('plugins', { signal })
@@ -11,7 +22,10 @@ export async function readPlugins(signal: AbortSignal) {
   // they replace the last good inventory and break an open editor.
   if (!Array.isArray(plugins) || !plugins.every(p =>
     typeof p?.name === 'string' && (p.description === null || typeof p.description === 'string')
-    && Array.isArray(p.hooks) && Array.isArray(p.problems) && p.problems.every(text => typeof text === 'string')
+    && strings(p.hooks) && strings(p.problems) && validUses(p.feeds)
+    && strings(p.hosts) && (p.approved_hosts === null || strings(p.approved_hosts))
+    && (p.origin === null || p.origin === 'file' || typeof p.origin?.url === 'string')
+    && [p.install_blocked, p.remove_blocked, p.version].every(value => value === null || typeof value === 'string')
     && p.config && typeof p.config === 'object' && !Array.isArray(p.config)
     && Object.values(p.config).every(type => typeof type === 'string')
     && p.fields && typeof p.fields === 'object' && !Array.isArray(p.fields)
@@ -19,6 +33,22 @@ export async function readPlugins(signal: AbortSignal) {
     throw new Error('fft didn’t return a valid plugin inventory.')
   }
   return plugins
+}
+
+export function usePlugins() {
+  return useQuery({
+    queryKey: ['plugins'], queryFn: ({ signal }) => readPlugins(signal),
+    gcTime: 0, structuralSharing: false, refetchOnMount: 'always',
+  })
+}
+
+export function canCheckUpdate(plugin: PluginInfo) {
+  return plugin.install_blocked === null && !!plugin.origin && plugin.origin !== 'file'
+}
+
+export async function removePlugin(request: RemoveRequest) {
+  const result = await send<unknown>('POST', 'plugins/remove', request, limited())
+  if (result !== undefined) throw new Error('fft didn’t return the expected removal confirmation.')
 }
 
 export async function refreshPlugins(client: QueryClient, mode: 'invalidate' | 'reload') {

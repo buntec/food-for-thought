@@ -14,8 +14,8 @@ import { List, ListItem } from '@astryxdesign/core/List'
 import { Heading, Text } from '@astryxdesign/core/Text'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import type { Feed, Inspection } from './api.generated'
-import { name, plural } from './management'
-import { changes, diagnostic, inspect, install, optionType, origin, refreshPlugins, visibleText } from './pluginInstall'
+import { namedFeeds, plural } from './management'
+import { canCheckUpdate, changes, diagnostic, inspect, install, optionType, origin, refreshPlugins, visibleText } from './pluginInstall'
 import { RequestError } from './reading'
 
 const examples = 'https://github.com/buntec/food-for-thought/tree/main/examples/plugins'
@@ -54,7 +54,7 @@ export function InstallPluginDialog({ feeds, onClose, update }: Props) {
     void refreshPlugins(client, 'reload').then(plugins => {
       if (!update) return
       const current = plugins?.find(plugin => plugin.name === update)
-      setCanCheckAgain(current?.install_blocked === null && !!current.origin && current.origin !== 'file')
+      setCanCheckAgain(!!current && canCheckUpdate(current))
     }).catch(() => { /* Without fresh inventory, leave the update check disabled. */ })
   }
   const check = useMutation({
@@ -175,12 +175,12 @@ export function InstallPluginDialog({ feeds, onClose, update }: Props) {
 function Uses({ review, feeds }: { review: Inspection, feeds: Feed[] }) {
   const { uses, losses, manifest } = review
   const blocked = review.installed.install_blocked !== null
-  const names = new Map(feeds.map(feed => [feed.id, name(feed)]))
+  const names = namedFeeds(feeds)
   const sources = uses.some(({ usage }) => usage.hook === 'fetch')
   const atRisk = losses.filter(loss => loss.values > 0)
   const empty = losses.filter(loss => loss.values === 0)
   function fieldChange(loss: Inspection['losses'][number]) {
-    const feed = names.get(loss.feed) ?? `Feed ${loss.feed}`
+    const feed = names.get(loss.feed)?.label ?? `Feed ${loss.feed}`
     return visibleText(`${feed} · ${loss.key} (${loss.previous} → ${loss.replacement ?? 'removed'})`)
   }
   return <>
@@ -188,7 +188,7 @@ function Uses({ review, feeds }: { review: Inspection, feeds: Feed[] }) {
       <Heading level={3}>Already in use</Heading>
       <List edge="flush" density="compact">
         {uses.map(({ usage, problem }, index) => {
-          const feed = usage.id === null ? null : names.get(usage.id) ?? usage.url ?? `Feed ${usage.id}`
+          const feed = usage.id === null ? null : names.get(usage.id)?.label ?? usage.url ?? `Feed ${usage.id}`
           const source = usage.hook === 'fetch'
           const label = usage.global ? 'All feeds' : (source ? 'Source for ' : 'Feed · ') + feed
           const effect = source && !manifest.fetch ? 'This version can’t provide a feed.'

@@ -1,7 +1,7 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { QueryClient, QueryObserver } from '@tanstack/react-query'
 import { replacement, unused } from '../browser/pluginReviews'
-import { changes, diagnostic, inspect, install, refreshPlugins, visibleText } from './pluginInstall'
+import { canCheckUpdate, changes, diagnostic, inspect, install, refreshPlugins, removePlugin, visibleText } from './pluginInstall'
 import { api, RequestError } from './reading'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -59,6 +59,21 @@ test('an explicit update uses the recorded address and rejects a changed name', 
   vi.stubGlobal('fetch', fetch)
   await expect(inspect({ name: 'other' }, signal)).rejects.toThrow('changed from other to score')
   expect(fetch).toHaveBeenCalledWith('/api/plugins/check-update', expect.objectContaining({ body: '{"name":"other"}', signal }))
+})
+
+test('only a recorded address and an eligible destination allow an update check', () => {
+  const { installed, candidate } = replacement()
+  expect(canCheckUpdate(installed)).toBe(false)
+  expect(canCheckUpdate({ ...installed, origin: null })).toBe(false)
+  expect(canCheckUpdate({ ...installed, origin: candidate.origin })).toBe(true)
+  expect(canCheckUpdate({ ...installed, origin: candidate.origin, install_blocked: 'read-only' })).toBe(false)
+})
+
+test('a proxy response cannot confirm removal or trigger another attempt', async () => {
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json({ error: 'Sign in' }))
+  vi.stubGlobal('fetch', fetch)
+  await expect(removePlugin({ name: 'score', version: 'old' })).rejects.toThrow('removal confirmation')
+  expect(fetch).toHaveBeenCalledTimes(1)
 })
 
 test('a stale update does not cause a download or an install retry', async () => {

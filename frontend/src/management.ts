@@ -9,6 +9,21 @@ export function name(feed: Feed) {
   return feed.custom_title || feed.title || feed.url
 }
 
+/** Keep uses, diagnostics and field losses distinct for equally named feeds. */
+export function namedFeeds(feeds: Feed[]) {
+  const counts = new Map<string, number>()
+  const byId = new Map<number, { feed: Feed, label: string }>()
+  for (const feed of feeds) {
+    const label = name(feed)
+    counts.set(label, (counts.get(label) ?? 0) + 1)
+    byId.set(feed.id, { feed, label })
+  }
+  for (const [id, item] of byId) {
+    if (counts.get(item.label)! > 1) item.label += ` (feed ${id})`
+  }
+  return byId
+}
+
 export function plural(count: number, noun: string) {
   return `${count} ${noun}${count === 1 ? '' : 's'}`
 }

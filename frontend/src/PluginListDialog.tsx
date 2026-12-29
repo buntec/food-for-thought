@@ -1,5 +1,5 @@
 // Dialog adapted from Astryx's DialogFormDialog, copyright Meta Platforms, Inc. and affiliates.
-import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react'
+import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertDialog } from '@astryxdesign/core/AlertDialog'
 import { Banner } from '@astryxdesign/core/Banner'
@@ -17,8 +17,8 @@ import type { Feed, PluginInfo, Transform } from './api.generated'
 import { InstallPluginDialog } from './InstallPlugin'
 import { StoredArticles } from './StoredArticles'
 import { syncLibrary } from './live'
-import { name } from './management'
-import { diagnostic, readPlugins, refreshPlugins, visibleText } from './pluginInstall'
+import { namedFeeds, name } from './management'
+import { diagnostic, readPlugins, refreshPlugins, usePlugins, visibleText } from './pluginInstall'
 import {
   assignment, changedFields, changeOption, initialValue, move, newRow, optionKind, pluginProblems, rejectedRow, removedPlugins,
   rowsFor, validNumber, type Draft, type Row,
@@ -72,10 +72,7 @@ function Editor({ feed, feeds, onClose, ref }: Props & { ref: Ref<() => void> })
   const client = useQueryClient()
   const list = useTransforms(feed?.id ?? null)
   const global = useTransforms(null)
-  const inventory = useQuery({
-    queryKey: ['plugins'], queryFn: ({ signal }) => readPlugins(signal),
-    gcTime: 0, structuralSharing: false,
-  })
+  const inventory = usePlugins()
   const [draft, setDraft] = useState<Draft>()
   const [compared, setCompared] = useState<TransformList>()
   const [conflict, setConflict] = useState(false)
@@ -84,6 +81,7 @@ function Editor({ feed, feeds, onClose, ref }: Props & { ref: Ref<() => void> })
   const [confirm, setConfirm] = useState<'discard' | Warning>()
   const content = useRef<HTMLElement>(null)
   const title = feed ? 'Plugins' : 'Plugins for every feed'
+  const subtitle = useMemo(() => feed ? visibleText(namedFeeds(feeds).get(feed.id)?.label ?? name(feed)) : undefined, [feed, feeds])
 
   // Live updates can replace the queries at any time. Only the explicit comparison
   // can supply a different revision for a deliberate replacement.
@@ -184,8 +182,10 @@ function Editor({ feed, feeds, onClose, ref }: Props & { ref: Ref<() => void> })
   }, [compared, installed])
 
   const invalid = rows.some(row => Object.values(row.numbers).some(text => !validNumber(text)))
-  const ready = original && global.data && inventory.data
-  return <Layout header={<DialogHeader title={title} subtitle={feed ? name(feed) : undefined}
+  // Settings keeps its inventory mounted behind this dialog. A manual file
+  // edit can make that cached declaration stale without changing the revision.
+  const ready = original && global.data && inventory.isFetchedAfterMount && inventory.data && (draft || !inventory.error)
+  return <Layout header={<DialogHeader title={title} subtitle={subtitle}
       onOpenChange={save.isPending ? undefined : close} />}
       content={<LayoutContent>
         <VStack gap={4} hAlign="stretch" ref={content} as="section" aria-label={title} tabIndex={-1}
@@ -199,8 +199,8 @@ function Editor({ feed, feeds, onClose, ref }: Props & { ref: Ref<() => void> })
           </>}
           {!ready && !error && <Text role="status">Loading plugins…</Text>}
           {saved && <Banner role="status" status="success" title="Plugins saved" />}
-          {feed && !draft && list.data && global.data && inventory.data &&
-            <StoredArticles key={feed.id} feed={feed} list={list.data} global={global.data} plugins={inventory.data}
+          {feed && !draft && list.data && global.data && inventory.isFetchedAfterMount && inventory.data &&
+            <StoredArticles key={feed.id} feedId={feed.id} subtitle={subtitle} list={list.data} global={global.data} plugins={inventory.data}
               disabled={busy || !!error || list.isFetching || global.isFetching || inventory.isFetching}
               reload={() => refresh.mutate(false)} showTop={showTop} />}
           {stale && !save.isPending ? <>
@@ -273,7 +273,7 @@ function Details({ plugin, problems }: { plugin?: PluginInfo, problems: string[]
     {fields.length > 0 && <Text color="secondary" wordBreak="break-word">Article fields · {fields.map(field => visibleText(field.label)).join(', ')}</Text>}
     {!plugin.hooks.includes('transform') && <Text>{plugin.state === 'missing' ? 'Plugin missing.'
       : plugin.api_version === null ? 'Plugin unavailable.' : 'This version can’t change articles.'}</Text>}
-    {problems.map((problem, i) => <Text key={i} color="secondary" wordBreak="break-word">{visibleText(problem)}</Text>)}
+    {problems.map((problem, i) => <Text key={i} color="secondary" wordBreak="break-word" style={{ whiteSpace: 'pre-wrap' }}>{visibleText(problem)}</Text>)}
   </>
 }
 
@@ -294,7 +294,7 @@ function PluginList({ rows, globals, plugins, feed, showTop, installed, disabled
   // Inventory describes a plugin as a whole, even when it runs several times.
   const described = new Set<string>()
   function details(plugin?: PluginInfo) {
-    const problems = plugin && !described.has(plugin.name) ? pluginProblems(plugin.problems, feed) : []
+    const problems = plugin && !described.has(plugin.name) ? pluginProblems(plugin, feed) : []
     if (plugin) described.add(plugin.name)
     return <Details plugin={plugin} problems={problems} />
   }
@@ -337,6 +337,7 @@ function PluginList({ rows, globals, plugins, feed, showTop, installed, disabled
       <Divider />
     </>}
     <Heading level={3}>{comparing ? 'Your draft' : allFeeds ? 'Every feed' : 'This feed'}</Heading>
+    {allFeeds && <Text>These plugins run first on every feed, including future subscriptions. A plugin can permanently drop articles from any of them.</Text>}
     {!rows.length && <Text>{empty && !globals.length ? 'No plugins installed that can change articles.'
       : allFeeds ? 'No plugins run on every feed.' : 'No plugins just for this feed.'}</Text>}
     {rows.map((row, index) => {

@@ -2,7 +2,8 @@ import { createServer, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { expect, test, type BrowserContext, type Page } from '@playwright/test'
 import type { Entry, EntryPage } from '../src/api.generated'
-import { openFeedPlugins } from './layout'
+import { openFeedPlugins, openPluginSettings } from './layout'
+import { tailscale } from './fixture'
 import { pluginLists, score } from './pluginLists'
 import { endpoint, hn, valuePage } from './values'
 
@@ -58,6 +59,8 @@ class Library {
       case 'health': return {}
       case 'feeds': return [{ ...this.feed, unread: this.entries.filter(e => !e.read).length }]
       case 'tags': return []
+      case 'retention': return { current: 'forever', default_policy: 'forever', count: 0, examples: [], token: '', saved: false }
+      case 'tailscale': return tailscale.off
       case 'folders': return [{ id: 2, name: 'Science', unread: 0 }]
       case 'entries': {
         const snapshot = Number(params.get('snapshot') ?? this.entries[0].id)
@@ -163,6 +166,77 @@ test('a transforms event alone refreshes a feed’s field catalog', async ({ pag
   library.definitions = {}
   library.send({ type: 'transforms' })
   await expect(columns).toHaveCount(0)
+})
+
+test('a live file change keeps focus in plugin settings when a focused row disappears', async ({ page }) => {
+  const state = await pluginLists(page, [score])
+  await openPluginSettings(page)
+  await page.getByRole('button', { name: 'Remove…' }).focus()
+  state.plugins = []
+  library.send({ type: 'transforms' })
+  await expect(page.getByText('No plugins installed.')).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Manage plugins' })).toBeFocused()
+
+  state.plugins = [score]
+  library.send({ type: 'transforms' })
+  await page.getByRole('button', { name: 'Remove…' }).click()
+  state.plugins = []
+  library.send({ type: 'transforms' })
+  await expect(page.getByText('No plugins installed.')).toBeVisible()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click()
+  await expect(page.getByRole('alertdialog')).toHaveCount(0)
+  // Astryx may restore focus to a nearby action if the opener is gone.
+  await expect(page.getByRole('dialog', { name: 'Manage plugins' }).locator(':focus')).toHaveCount(1)
+})
+
+test('a live file change invalidates the open removal confirmation', async ({ page }) => {
+  const state = await pluginLists(page, [score])
+  await openPluginSettings(page)
+  await page.getByRole('button', { name: 'Remove…' }).click()
+  state.plugins = [{ ...score, version: 'different', description: 'New file' }]
+  library.send({ type: 'transforms' })
+  await expect(page.getByRole('region', { name: 'score' })).toContainText('New file')
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click()
+  await expect(page.getByText(/The plugin or its uses changed/)).toBeVisible()
+  await expect(page.getByRole('alertdialog')).toHaveCount(0)
+  expect(library.requests).not.toContain('/api/plugins/remove')
+})
+
+test('a live assignment change invalidates confirmation even if the plugin becomes unused again', async ({ page }) => {
+  const state = await pluginLists(page, [score])
+  await openPluginSettings(page)
+  const remove = page.getByRole('button', { name: 'Remove…' })
+  await remove.click()
+  state.plugins = [{ ...score, feeds: [{ global: true, id: null, hook: 'transform', url: null }] }]
+  library.send({ type: 'transforms' })
+  await expect(page.getByText('In use', { exact: true })).toBeVisible()
+  state.plugins = [score]
+  library.send({ type: 'transforms' })
+  await expect(remove).toBeVisible()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click()
+  await expect(page.getByRole('alertdialog')).toHaveCount(0)
+  expect(library.requests).not.toContain('/api/plugins/remove')
+  await expect(page.getByText(/The plugin or its uses changed/)).toBeVisible()
+})
+
+test('plugins for every feed retain the draft and its revision across a live edit', async ({ page }) => {
+  const state = await pluginLists(page, [score], [], [{ name: 'score', config: { tag: 'before' } }])
+  await openPluginSettings(page)
+  await page.getByRole('button', { name: 'Plugins for every feed…' }).click()
+  const tag = page.getByRole('textbox', { name: 'tag', exact: true })
+  await tag.fill('my edit')
+  state.globals = [{ name: 'score', config: { tag: 'theirs' } }]
+  state.revision++
+  library.send({ type: 'transforms' })
+  await expect(page.getByText('The plugin list changed')).toBeVisible()
+  await expect(tag).toHaveValue('my edit')
+  await expect(page.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Reload and compare' }).click()
+  await expect(page.getByText('tag = "theirs"')).toBeVisible()
+  await page.getByRole('button', { name: 'Replace saved list' }).click()
+  await expect(page.getByText('Plugins saved')).toBeVisible()
+  expect(state.writes).toEqual(['2'])
+  expect(state.globals).toEqual([{ name: 'score', config: { tag: 'my edit' } }])
 })
 
 test('live removal cancels a preview and reassignment cannot revive it', async ({ page }) => {

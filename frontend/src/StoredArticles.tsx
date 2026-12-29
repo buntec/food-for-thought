@@ -6,10 +6,10 @@ import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog'
 import { Divider } from '@astryxdesign/core/Divider'
 import { HStack, Layout, LayoutContent, VStack } from '@astryxdesign/core/Layout'
 import { Heading, Text } from '@astryxdesign/core/Text'
-import type { ExtractionPage, Feed, PluginInfo } from './api.generated'
+import type { ExtractionPage, PluginInfo } from './api.generated'
 import { ColumnPicker, columnsFor, formatField, useColumns } from './Columns'
 import { assignmentProblem, count, emptyCounts, readPage, selectionChange, type Counts, type Selection } from './fillValues'
-import { name, plural } from './management'
+import { plural } from './management'
 import { diagnostic, readPlugins, visibleText } from './pluginInstall'
 import { entryPage, readTransforms, RequestError, type TransformList } from './reading'
 
@@ -22,7 +22,8 @@ type Step =
 
 type Run = Selection & { counts?: Counts, step: Step }
 type Props = {
-  feed: Feed, list: TransformList, global: TransformList, plugins: PluginInfo[], disabled: boolean, reload: () => void, showTop: () => void,
+  feedId: number, subtitle: string | undefined, list: TransformList, global: TransformList, plugins: PluginInfo[],
+  disabled: boolean, reload: () => void, showTop: () => void,
 }
 
 const saved = 'Completed pages stay saved. It’s safe to run again.'
@@ -30,7 +31,7 @@ const uncertain = 'The last page may also have been saved.'
 
 // Keep the run outside the individual rows. A live event can remove the
 // assignment or the plugin itself while the reader is reviewing the results.
-export function StoredArticles({ feed, list, global, plugins, disabled, reload, showTop }: Props) {
+export function StoredArticles({ feedId, subtitle, list, global, plugins, disabled, reload, showTop }: Props) {
   const [run, setRun] = useState<Run>()
   const active = useRef<AbortController>(null)
   const content = useRef<HTMLElement>(null)
@@ -63,11 +64,11 @@ export function StoredArticles({ feed, list, global, plugins, disabled, reload, 
       }
       try {
         if (!request) {
-          const page = await readPage(feed.id, { plugin: selection.plugin.name }, signal)
+          const page = await readPage(feedId, { plugin: selection.plugin.name }, signal)
           // The token covers changes after preview. Check for missed changes
           // since opening the editor before labeling the snapshot or offering
           // Apply. Both scopes share a revision. Manual file edits need inventory.
-          const [current, files] = await Promise.all([readTransforms(feed.id, signal), readPlugins(signal)])
+          const [current, files] = await Promise.all([readTransforms(feedId, signal), readPlugins(signal)])
           signal.throwIfAborted()
           if (selectionChange(selection, files, current, global)) {
             show({ stage: 'stale' })
@@ -79,7 +80,7 @@ export function StoredArticles({ feed, list, global, plugins, disabled, reload, 
         }
         for (;;) {
           signal.throwIfAborted()
-          const page: ExtractionPage = await readPage(feed.id, request, signal)
+          const page: ExtractionPage = await readPage(feedId, request, signal)
           if (page.retryable) {
             show({ stage: 'paused', retry: request, message: 'An article changed. Nothing on this page was saved.' })
             return
@@ -165,7 +166,7 @@ export function StoredArticles({ feed, list, global, plugins, disabled, reload, 
       <Divider />
     </VStack>}
     <Dialog isOpen={!!run} purpose="form" width={500} onOpenChange={open => { if (!open) close() }}>
-      {run && <Layout header={<DialogHeader title="Fill in values" subtitle={name(feed)} onOpenChange={close} />}
+      {run && <Layout header={<DialogHeader title="Fill in values" subtitle={subtitle} onOpenChange={close} />}
         content={<LayoutContent>
           <VStack gap={3} as="section" ref={content} tabIndex={-1} aria-label="Article values"
             style={{ overflowWrap: 'anywhere', outlineOffset: 'var(--spacing-1)' }}>
@@ -179,7 +180,7 @@ export function StoredArticles({ feed, list, global, plugins, disabled, reload, 
               <Text role="status">{changed}</Text>}
             {step?.stage === 'paused' && <Banner role="alert" status="warning" title="Paused" description={step.message} />}
             {run.counts && <Results counts={run.counts} step={run.step} />}
-            {stage === 'finished' && <ChooseColumns feed={feed.id} />}
+            {stage === 'finished' && <ChooseColumns feed={feedId} />}
             <HStack gap={2} wrap="wrap" hAlign="end">
               {stage === 'running' ? <Button label="Stop" onClick={stop} /> :
                 <Button label={stage === 'preview' || stage === 'previewing' ? 'Cancel' : 'Done'} onClick={close} />}
