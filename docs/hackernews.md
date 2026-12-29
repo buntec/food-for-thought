@@ -59,10 +59,13 @@ entries** to include new arrivals. See [sorting and filtering](getting-started.m
 - Open **Settings** → **Manage plugins…**. For a URL install, choose **Check for update** and
   confirm the check. Review the changes before choosing **Update**. fft never polls the URL.
   For a file install, use **Install plugin** with the new file.
-- To turn it off, open **…** → **Plugins…** beside the feed, choose **Remove** next to
-  `hackernews`, then **Save**. Confirm **Turn off and save**. Removing the last use on this feed
-  deletes the columns and their values. Articles, stars and read states stay. Choose **Reset
-  sort and filters** if the list still refers to those fields.
+- To turn it off under **This feed**, open **…** → **Plugins…** beside the feed. If it runs
+  under **Every feed**, you can only turn that use off for the whole library, in **Settings**
+  → **Manage plugins…** → **Plugins for every feed…**.
+- In the appropriate list, choose **Remove** next to `hackernews`, then **Save**. Confirm
+  **Turn off and save** if prompted. Each feed that loses its last use of the plugin loses
+  both columns and their values. Articles, stars and read states stay. Choose **Reset sort
+  and filters** if the list still refers to those fields.
 - Once no feed uses it, choose **Remove…** in **Settings** → **Manage plugins…** to delete
   the file. Manage [Home Manager links](nix.md#files-you-cant-edit) in Nix.
 
