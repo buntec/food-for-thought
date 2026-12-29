@@ -174,14 +174,42 @@ test('feed plugins keep the draft across a missed live event and a second confli
   expect(state.steps).toEqual([{ name: 'score', config: { tag: 'mine' } }])
 })
 
+test('feed plugins keep the draft when the stored fields cannot be checked', async ({ page }) => {
+  await serve(page)
+  const state = await pluginLists(page, [score])
+  await page.goto('/')
+  await openFeedPlugins(page)
+  await button(page, 'Turn on').click()
+  await tag(page).fill('draft')
+  await page.route('**/api/entries?*feed_id=1*', route => route.fulfill({ json: {} }), { times: 1 })
+  await button(page, 'Save').click()
+  await expect(page.getByText('Couldn’t check stored fields.')).toBeVisible()
+  await expect(tag(page)).toHaveValue('draft')
+  expect(state.writes).toHaveLength(0)
+  await button(page, 'Save').click()
+  await saved(page)
+  expect(state.writes).toEqual(['1'])
+})
+
 test('feed plugins confirm deletion when a plugin that stays has changed its fields', async ({ page }) => {
   await serve(page, { fields: true })
-  const state = await pluginLists(page, [{ ...score, name: 'hn', fields: {} }], [{ name: 'hn', config: { tag: 'old' } }])
+  const hn = { ...score, name: 'hn', fields: {
+    'hn.points': { label: 'Points', type: 'number' as const },
+    'hn.comments': { label: 'Comments', type: 'number' as const },
+  } }
+  const state = await pluginLists(page, [hn], [{ name: 'hn', config: { tag: 'old' } }])
   await page.goto('/')
   await openFeedPlugins(page)
   await tag(page).fill('new')
+  // A manual edit to the installed file sends no event and keeps the same revision.
+  state.plugins = [{ ...hn, fields: { 'hn.comments': hn.fields['hn.comments'] } }]
   await button(page, 'Save').click()
-  await expect(page.getByRole('alertdialog')).toContainText('hn.points')
+  const warning = page.getByRole('alertdialog')
+  await expect(warning).toContainText('hn.points')
+  await expect(warning).not.toContainText('hn.comments')
+  state.plugins = [{ ...hn, fields: {} }]
+  await button(page, 'Delete values and save').click()
+  await expect(warning).toContainText('hn.comments')
   expect(state.writes).toHaveLength(0)
   await button(page, 'Delete values and save').click()
   await saved(page)

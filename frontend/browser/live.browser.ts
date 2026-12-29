@@ -2,6 +2,8 @@ import { createServer, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { expect, test, type BrowserContext, type Page } from '@playwright/test'
 import type { Entry, EntryPage } from '../src/api.generated'
+import { openFeedPlugins } from './layout'
+import { pluginLists, score } from './pluginLists'
 
 // A small library behind a real event stream, shared by every page of the context.
 class Library {
@@ -160,6 +162,20 @@ test('a transforms event alone refreshes a feed’s field catalog', async ({ pag
   library.definitions = {}
   library.send({ type: 'transforms' })
   await expect(columns).toHaveCount(0)
+})
+
+test('feed plugins warn about fields added by a refresh during editing', async ({ page }) => {
+  const state = await pluginLists(page, [score], [{ name: 'score', config: { tag: 'old' } }])
+  await openFeedPlugins(page, 'Journal')
+  await page.getByRole('button', { name: 'Remove', exact: true }).click()
+  library.definitions = { 'score.points': { label: 'Points', type: 'number' } }
+  library.entries[0].fields = { 'score.points': 42 }
+  library.requests = []
+  library.send({ type: 'entries', added: 0 })
+  await expect.poll(() => library.requests.some(path => path.startsWith('/api/entries?'))).toBe(true)
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(page.getByRole('alertdialog')).toContainText('Turning off score')
+  expect(state.writes).toHaveLength(0)
 })
 
 test('field edits refresh the catalog and retained read rows without an arrival', async ({ page }) => {

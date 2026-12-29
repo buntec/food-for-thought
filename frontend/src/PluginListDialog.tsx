@@ -31,6 +31,30 @@ function useTransforms(feed: number | null) {
   })
 }
 
+type Warning = { turnOff: boolean, description: string }
+
+// Ingestion can add stored fields and manual file changes can remove declarations
+// without changing the assignment revision. Check at Save, including on confirmation.
+async function lossWarning({ original, rows }: Draft, globals: Transform[], source?: string) {
+  const feed = original.feed
+  const page = feed === null ? null : await entryPage({ feed_id: feed, limit: 1 })
+  const catalog = page?.field_definitions ?? {}
+  if ((feed !== null && !Array.isArray(page?.entries)) || typeof catalog !== 'object' || Array.isArray(catalog)
+    || Object.values(catalog).some(field => typeof field?.type !== 'string')) {
+    throw new Error('Couldn’t check stored fields.')
+  }
+  const removed = removedPlugins(original, rows, globals, catalog, source)
+  const changed = rows.length && Object.keys(catalog).length
+    ? changedFields(catalog, await readPlugins(limited()), rows) : []
+  if (!removed.length && !changed.length) return
+  const description = [
+    removed.length && `Turning off ${removed.map(visibleText).join(', ')} deletes any stored field values ${feed !== null ? 'on this feed' : 'on feeds with no other use of the plugin'}.`,
+    changed.length && `The plugin changed. Saving deletes any stored values for ${changed.map(visibleText).join(', ')}.`,
+    'You can’t undo this.',
+  ].filter(Boolean).join(' ')
+  return { turnOff: removed.length > 0, description }
+}
+
 type Props = { feed: Feed | null, feeds: Feed[], onClose: () => void }
 
 /** Keep Dialog mounted so Astryx can restore focus. Only the open editor
@@ -47,10 +71,6 @@ function Editor({ feed, feeds, onClose, ref }: Props & { ref: Ref<() => void> })
   const client = useQueryClient()
   const list = useTransforms(feed?.id ?? null)
   const global = useTransforms(null)
-  const catalog = useQuery({
-    queryKey: ['transforms', feed?.id, 'catalog'], enabled: !!feed, gcTime: 0,
-    queryFn: async ({ signal }) => (await entryPage({ feed_id: feed?.id, limit: 1 }, signal)).field_definitions ?? {},
-  })
   const inventory = useQuery({
     queryKey: ['plugins'], queryFn: ({ signal }) => readPlugins(signal),
     gcTime: 0, structuralSharing: false,
@@ -60,7 +80,7 @@ function Editor({ feed, feeds, onClose, ref }: Props & { ref: Ref<() => void> })
   const [conflict, setConflict] = useState(false)
   const [installing, setInstalling] = useState(false)
   const [installed, setInstalled] = useState<string>()
-  const [confirm, setConfirm] = useState<'discard' | 'remove'>()
+  const [confirm, setConfirm] = useState<'discard' | Warning>()
   const content = useRef<HTMLElement>(null)
   const title = feed ? 'Plugins' : 'Plugins for every feed'
 
@@ -68,13 +88,16 @@ function Editor({ feed, feeds, onClose, ref }: Props & { ref: Ref<() => void> })
   // can supply a different revision for a deliberate replacement.
   const original = draft?.original ?? list.data
   const target = compared ?? original
+  const globals = feed ? global.data?.steps ?? [] : []
+  // Only rely on a global use to protect values if both reads agree on the revision.
+  const protectedBy = global.data?.revision === target?.revision ? globals : []
   const stale = conflict || (!!draft && target?.revision !== list.data?.revision)
-  const error = list.error ?? global.error ?? inventory.error ?? catalog.error
+  const error = list.error ?? global.error ?? inventory.error
   const refresh = useMutation({
     gcTime: 0,
     mutationFn: async (compare: boolean) => {
       const [current] = await Promise.all([
-        list.refetch(), feed && global.refetch(), inventory.refetch(), feed && catalog.refetch(),
+        list.refetch(), feed && global.refetch(), inventory.refetch(),
       ])
       if (compare && current.isSuccess) {
         setCompared(current.data)
@@ -84,8 +107,16 @@ function Editor({ feed, feeds, onClose, ref }: Props & { ref: Ref<() => void> })
   })
   const save = useMutation({
     gcTime: 0, retry: false,
-    mutationFn: (edit: Draft) => saveTransforms(edit.original, edit.rows.map(assignment), limited()),
-    onSuccess: async () => {
+    mutationFn: async (edit: Draft & { approved?: string }) => {
+      const warning = await lossWarning(edit, protectedBy, feed?.source)
+      if (warning && warning.description !== edit.approved) return warning
+      await saveTransforms(edit.original, edit.rows.map(assignment), limited())
+    },
+    onSuccess: async warning => {
+      if (warning) {
+        setConfirm(warning)
+        return
+      }
       setDraft(undefined)
       setCompared(undefined)
       setInstalled(undefined)
@@ -102,6 +133,7 @@ function Editor({ feed, feeds, onClose, ref }: Props & { ref: Ref<() => void> })
       }
     },
   })
+  const saved = save.isSuccess && !save.data
   const busy = save.isPending || refresh.isPending
   function close() {
     if (save.isPending) return
@@ -117,21 +149,13 @@ function Editor({ feed, feeds, onClose, ref }: Props & { ref: Ref<() => void> })
     }
   }
   const rows = draft?.rows ?? (original ? rowsFor(original) : [])
-  const globals = feed ? global.data?.steps ?? [] : []
-  // Only rely on a global use to protect values if both reads agree on the revision.
-  const protectedBy = global.data?.revision === target?.revision ? globals : []
-  const removed = target ? removedPlugins(target, rows, protectedBy, catalog.data ?? {}, feed?.source) : []
-  const changed = changedFields(catalog.data ?? {}, inventory.data ?? [], rows)
-  const losses = [
-    removed.length && `Turning off ${removed.map(visibleText).join(', ')} deletes any stored field values ${feed ? 'on this feed' : 'on feeds with no other use of the plugin'}.`,
-    changed.length && `The plugin changed. Saving deletes any stored values for ${changed.map(visibleText).join(', ')}.`,
-  ].filter(Boolean).join(' ')
+  const warning = confirm === 'discard' ? undefined : confirm
   const detail = save.error instanceof RequestError ? save.error.detail?.message : undefined
   const message = typeof detail === 'string' ? visibleText(detail) : save.error ? diagnostic(save.error) : ''
   const rejected = rejectedRow(message, rows)
   function submit() {
     setConfirm(undefined)
-    if (draft && target && !busy && !stale && !error) save.mutate({ original: target, rows })
+    if (draft && target && !busy && !stale && !error) save.mutate({ original: target, rows, approved: warning?.description })
   }
 
   function showTop() {
@@ -139,14 +163,14 @@ function Editor({ feed, feeds, onClose, ref }: Props & { ref: Ref<() => void> })
     content.current?.scrollIntoView({ block: 'start' })
   }
   useEffect(() => {
-    if (save.isSuccess || (save.error && !rejected)) showTop()
-  }, [save.isSuccess, save.error, rejected])
+    if (saved || (save.error && !rejected)) showTop()
+  }, [saved, save.error, rejected])
   useEffect(() => {
     if (compared || installed) showTop()
   }, [compared, installed])
 
   const invalid = rows.some(row => Object.values(row.numbers).some(text => !validNumber(text)))
-  const ready = original && global.data && inventory.data && (!feed || catalog.data)
+  const ready = original && global.data && inventory.data
   return <Layout header={<DialogHeader title={title} subtitle={feed ? name(feed) : undefined}
       onOpenChange={save.isPending ? undefined : close} />}
       content={<LayoutContent>
@@ -157,7 +181,7 @@ function Editor({ feed, feeds, onClose, ref }: Props & { ref: Ref<() => void> })
             <Button label="Try again" isLoading={refresh.isPending} onClick={() => refresh.mutate(false)} />
           </>}
           {!ready && !error && <Text role="status">Loading plugins…</Text>}
-          {save.isSuccess && <Banner role="status" status="success" title="Plugins saved" />}
+          {saved && <Banner role="status" status="success" title="Plugins saved" />}
           {stale && !save.isPending ? <>
             <Banner role="alert" status="warning" title="The plugin list changed"
               description="Someone saved a list or changed an installed plugin. Your edits are still here. Compare them with the saved list before replacing it." />
@@ -199,7 +223,7 @@ function Editor({ feed, feeds, onClose, ref }: Props & { ref: Ref<() => void> })
             {draft && stale && !save.isPending && <Button label="Review changes" onClick={showTop} />}
             {draft && !stale && <Button label={compared ? 'Replace saved list' : 'Save'} variant="primary"
               isLoading={save.isPending} isDisabled={busy || !!error || !ready || invalid}
-              onClick={() => losses ? setConfirm('remove') : submit()} />}
+              onClick={submit} />}
           </HStack>
         </VStack>
         {installing && <InstallPluginDialog feeds={feeds} onClose={plugin => {
@@ -213,10 +237,10 @@ function Editor({ feed, feeds, onClose, ref }: Props & { ref: Ref<() => void> })
         <AlertDialog isOpen={confirm === 'discard'} onOpenChange={open => { if (!open) setConfirm(undefined) }}
           title="Discard your edits?" description="Your changes to the list and options will be lost."
           actionLabel="Discard" onAction={onClose} />
-        <AlertDialog isOpen={confirm === 'remove'} onOpenChange={open => { if (!open) setConfirm(undefined) }}
-          title={removed.length ? 'Turn off plugins and save?' : 'Delete stored field values?'}
-          actionLabel={removed.length ? 'Turn off and save' : 'Delete values and save'} onAction={submit}
-          description={losses + ' You can’t undo this.'} />
+        <AlertDialog isOpen={!!warning} onOpenChange={open => { if (!open) setConfirm(undefined) }}
+          title={warning?.turnOff ? 'Turn off plugins and save?' : 'Delete stored field values?'}
+          actionLabel={warning?.turnOff ? 'Turn off and save' : 'Delete values and save'} onAction={submit}
+          description={warning?.description ?? ''} />
       </LayoutContent>} />
 }
 
