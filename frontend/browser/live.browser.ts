@@ -201,6 +201,23 @@ test('a live file change invalidates the open removal confirmation', async ({ pa
   expect(library.requests).not.toContain('/api/plugins/remove')
 })
 
+test('a live assignment change invalidates confirmation even if the plugin becomes unused again', async ({ page }) => {
+  const state = await pluginLists(page, [score])
+  await openPluginSettings(page)
+  const remove = page.getByRole('button', { name: 'Remove…' })
+  await remove.click()
+  state.plugins = [{ ...score, feeds: [{ global: true, id: null, hook: 'transform', url: null }] }]
+  library.send({ type: 'transforms' })
+  await expect(page.getByText('In use', { exact: true })).toBeVisible()
+  state.plugins = [score]
+  library.send({ type: 'transforms' })
+  await expect(remove).toBeVisible()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click()
+  await expect(page.getByRole('alertdialog')).toHaveCount(0)
+  expect(library.requests).not.toContain('/api/plugins/remove')
+  await expect(page.getByText(/The plugin or its uses changed/)).toBeVisible()
+})
+
 test('plugins for every feed retain the draft and its revision across a live edit', async ({ page }) => {
   const state = await pluginLists(page, [score], [], [{ name: 'score', config: { tag: 'before' } }])
   await openPluginSettings(page)

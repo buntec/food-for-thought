@@ -41,17 +41,22 @@ function Inventory({ feeds, close }: { feeds: Feed[], close: () => void }) {
   // Astryx still shows the last question while the touch alert fades out.
   const [confirm, setConfirm] = useState<RemoveRequest>()
   const [confirmOpen, setConfirmOpen] = useState(false)
+  const invalidated = useRef(false)
   const content = useRef<HTMLElement>(null)
   const alert = useRef<HTMLDialogElement>(null)
+  // Once a live change invalidates a question, even undoing that change
+  // requires fresh confirmation. fft checks silent changes at commit.
+  useLayoutEffect(() => {
+    if (!confirmOpen || !confirm) return
+    const current = inventory.data?.find(plugin => plugin.name === confirm.name)
+    if (inventory.error || current?.version !== confirm.version || current.feeds.length || current.remove_blocked !== null) {
+      invalidated.current = true
+    }
+  }, [confirmOpen, confirm, inventory.data, inventory.error])
   const remove = useMutation({
     gcTime: 0, retry: false,
     mutationFn: async (request: RemoveRequest) => {
-      // A live update can invalidate a confirmation while it is open. Never
-      // substitute the new file version. fft checks silent changes at commit.
-      const current = inventory.data?.find(plugin => plugin.name === request.name)
-      if (inventory.error || current?.version !== request.version || current.feeds.length || current.remove_blocked !== null) {
-        throw new Error('The plugin or its uses changed.')
-      }
+      if (invalidated.current) throw new Error('The plugin or its uses changed.')
       await removePlugin(request)
     },
     // A failed request can also mean the response was lost after deletion.
@@ -105,6 +110,7 @@ function Inventory({ feeds, close }: { feeds: Feed[], close: () => void }) {
         {plugins?.map(plugin => <Plugin key={plugin.name} plugin={plugin} library={library}
           check={() => setReview({ update: plugin.name })} confirm={request => {
             remove.reset()
+            invalidated.current = false
             setConfirm(request)
             setConfirmOpen(true)
           }} />)}
