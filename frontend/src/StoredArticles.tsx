@@ -17,7 +17,7 @@ type Apply = { plugin: string, apply: true, token: string, before?: number }
 type Step =
   | { stage: 'previewing' | 'running' | 'finished' | 'stopped' | 'stale' }
   | { stage: 'preview', page: ExtractionPage, counts: Counts }
-  | { stage: 'error', message: string }
+  | { stage: 'error', message: string, retryPreview?: boolean, mayHaveSaved?: boolean }
   | { stage: 'paused', message: string, retry: Apply }
 
 type Run = Selection & { counts?: Counts, step: Step }
@@ -37,8 +37,11 @@ export function StoredArticles({ feed, list, global, plugins, disabled, reload, 
   const step = run?.step
   const stage = step?.stage
   const changed = run && selectionChange(run, plugins, list, global)
-  // Latch a live change even if a later event restores the old file.
-  if (changed && run && stage !== 'stale') setRun({ ...run, step: { stage: 'stale' } })
+  // Only a run that can still write depends on the preview. An unrelated
+  // library revision must not replace the result or close the column picker.
+  if (changed && run && (stage === 'previewing' || stage === 'preview' || stage === 'running' || stage === 'paused')) {
+    setRun({ ...run, step: { stage: 'stale' } })
+  }
   useLayoutEffect(() => () => active.current?.abort(), [])
   useLayoutEffect(() => {
     if (stage === 'stale') active.current?.abort()
@@ -82,15 +85,23 @@ export function StoredArticles({ feed, list, global, plugins, disabled, reload, 
       } catch (error) {
         if (signal.aborted) return
         const code = error instanceof RequestError && error.detail?.code
+        // A proxy can lose fft's reply after a commit and send its own 5xx.
+        const lost = error instanceof RequestError ? error.status >= 500 && !error.detail
+          : error instanceof TypeError || error instanceof DOMException || error instanceof SyntaxError
         if (code === 'conflict') {
           show({ stage: 'stale' })
           reload()
-        } else if (request && code === 'busy') {
-          show({ stage: 'paused', retry: request, message: 'fft is busy. Nothing on this page was saved.' })
-        } else if (request && (error instanceof TypeError || error instanceof DOMException || error instanceof SyntaxError)) {
-          show({ stage: 'paused', retry: request, message: 'Lost the connection to fft. ' + uncertain })
+        } else if (code === 'busy' || lost) {
+          const reason = lost ? 'Lost the connection to fft.' : 'fft is busy.'
+          if (request) {
+            show({ stage: 'paused', retry: request, message: reason + ' ' + (lost ? uncertain : 'Nothing on this page was saved.') })
+          } else {
+            show({ stage: 'error', retryPreview: true, message: reason + ' Nothing was saved.' })
+          }
         } else {
-          show({ stage: 'error', message: code === 'not_found' ? 'You no longer follow this feed.' : diagnostic(error as Error) })
+          const message = code === 'not_found' ? 'You no longer follow this feed.' : diagnostic(error as Error)
+          const mayHaveSaved = !!request && (!(error instanceof RequestError) || error.status >= 500)
+          show({ stage: 'error', message, mayHaveSaved })
           if (code === 'invalid_request') reload()
         }
         throw error
@@ -121,6 +132,8 @@ export function StoredArticles({ feed, list, global, plugins, disabled, reload, 
 
   const assigned = new Set([...list.steps, ...global.steps].map(step => step.name))
   const options = plugins.filter(p => assigned.has(p.name) && p.hooks.includes('transform') && Object.keys(p.fields).length)
+  const current = options.find(plugin => plugin.name === run?.plugin.name)
+  const previewDisabled = disabled || list.revision !== global.revision
   if (!options.length && !run) return null
   return <>
     {!!options.length && <VStack gap={2} as="section" aria-label="Existing articles">
@@ -135,7 +148,7 @@ export function StoredArticles({ feed, list, global, plugins, disabled, reload, 
         return <VStack key={plugin.name} gap={1} as="section" aria-label={`Values from ${label}`}>
           <Text wordBreak="break-word">{label} · {Object.values(plugin.fields).map(field => visibleText(field.label)).join(', ')}</Text>
           {problem ? <Text>{problem}</Text> :
-            <Button label="Preview values…" aria-haspopup="dialog" isDisabled={disabled || list.revision !== global.revision}
+            <Button label="Preview values…" aria-haspopup="dialog" isDisabled={previewDisabled}
               onClick={() => start(plugin)} />}
         </VStack>
       })}
@@ -152,6 +165,8 @@ export function StoredArticles({ feed, list, global, plugins, disabled, reload, 
             {step?.stage === 'stale' && <Banner role="alert" status="warning" title="This preview is out of date"
               description={(changed ?? 'A plugin or its assignment may have changed, or fft restarted.') + ' Close this dialog and preview again before filling in values.'} />}
             {step?.stage === 'error' && <Banner role="alert" status="error" title="Couldn’t finish" description={step.message} />}
+            {changed && (stage === 'error' || (!current && (stage === 'finished' || stage === 'stopped'))) &&
+              <Text role="status">{changed}</Text>}
             {step?.stage === 'paused' && <Banner role="alert" status="warning" title="Paused" description={step.message} />}
             {run.counts && <Results counts={run.counts} step={run.step} />}
             {stage === 'finished' && <ChooseColumns feed={feed.id} />}
@@ -165,6 +180,8 @@ export function StoredArticles({ feed, list, global, plugins, disabled, reload, 
               {step?.stage === 'paused' && <Button label="Retry page" variant="primary" onClick={() => {
                 start(run.plugin, step.retry)
               }} />}
+              {step?.stage === 'error' && step.retryPreview && current && !assignmentProblem(current.name, list, global) &&
+                <Button label="Try again" variant="primary" isDisabled={previewDisabled} onClick={() => start(current)} />}
             </HStack>
           </VStack>
         </LayoutContent>} />}
@@ -219,7 +236,7 @@ function Results({ counts, step }: { counts: Counts, step: Step }) {
     {step.stage === 'stale' && <Text>These counts cover confirmed pages only. Turning off a plugin can delete previously saved values.</Text>}
     {step.stage === 'running' && <Text>Stopping or closing keeps completed pages. The current page may still finish.</Text>}
     {(step.stage === 'paused' || step.stage === 'error' || step.stage === 'stopped') &&
-      <Text>{saved} {step.stage === 'stopped' && uncertain}</Text>}
+      <Text>{saved} {(step.stage === 'stopped' || (step.stage === 'error' && step.mayHaveSaved)) && uncertain}</Text>}
   </>
 }
 

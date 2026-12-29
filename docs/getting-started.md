@@ -85,10 +85,12 @@ Turning on a plugin leaves existing articles alone. If it adds fields, you can f
 3. When it finishes, open **Choose columns…** and check the fields you want to see, such as **Points**
    and **Comments**. You can also do this later with **Columns** beside search.
 
-**Stop**, closing the dialog and losing the connection all leave completed pages saved. The last page
-may still finish. **Retry page** checks that page again. If the plugin or its assignment changes,
-close the dialog and start with a new preview. It's safe to run again. Values that already match
-count as unchanged, and a failure on one article leaves its values alone.
+If fft is busy or loses the connection during preview, **Try again** starts a fresh preview.
+While filling in values, you can **Stop** or close the dialog. Completed pages stay saved even if
+the connection drops. The last page may have been saved too. **Retry page** checks that page again.
+If the plugin or its assignment changes during the run, close the dialog and start with a new preview.
+It's safe to run again. Values that already match count as unchanged, and a failure on one article
+leaves its values alone.
 
 ## Read
 

@@ -86,6 +86,13 @@ const screens: Record<string, { hash?: string, library?: Parameters<typeof serve
     await button(page, 'Preview values…').click()
     await expect(button(page, 'Fill in values')).toBeVisible()
   } },
+  'retrying a preview of article values': { async open(page) {
+    await pluginLists(page, [hn], [{ name: 'hn' }])
+    await page.route(endpoint, route => route.fulfill({ status: 409, json: { code: 'busy' } }))
+    await openFeedPlugins(page)
+    await button(page, 'Preview values…').click()
+    await expect(button(page, 'Try again')).toBeEnabled()
+  } },
   'finished filling in values': { async open(page) {
     await pluginLists(page, [hn], [{ name: 'hn' }])
     await page.route(endpoint, route => route.fulfill({

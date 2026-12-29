@@ -195,6 +195,99 @@ test('live removal cancels a preview and reassignment cannot revive it', async (
   expect(bodies).toEqual([{ plugin: 'hn' }, { plugin: 'hn' }])
 })
 
+test('later plugin saves preserve the finished result with the column picker closed and open', async ({ page }) => {
+  const state = await pluginLists(page, [hn], [{ name: 'hn' }])
+  library.definitions = hn.fields
+  await page.route(endpoint, route => route.fulfill({
+    json: valuePage(!route.request().postDataJSON().apply, ['updated', 'updated']),
+  }))
+  await openFeedPlugins(page, 'Journal')
+  await page.getByRole('button', { name: 'Preview values…' }).click()
+  await page.getByRole('button', { name: 'Fill in values' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Fill in values' })
+  const result = 'Finished · 2 articles checked'
+  await expect(dialog).toContainText(result)
+  // Wait for the underlying editor to render the new revision before asserting.
+  async function addOtherPlugin(name: string) {
+    state.steps.push({ name })
+    state.revision++
+    library.send({ type: 'transforms' })
+    await expect(page.locator('[data-assignment]').last()).toContainText(name)
+  }
+  await addOtherPlugin('first')
+  await expect(dialog).toContainText(result)
+  await dialog.getByRole('button', { name: 'Choose columns…' }).click()
+  const points = page.getByRole('checkbox', { name: 'Points' })
+  await points.check()
+  await addOtherPlugin('second')
+  await expect(points).toBeChecked()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toContainText(result)
+  await expect(dialog).toContainText('2 updated')
+  await expect(dialog.getByRole('button', { name: 'Choose columns…' })).toBeFocused()
+})
+
+test('a later plugin save leaves a stopped run and its totals alone', async ({ page }) => {
+  const state = await pluginLists(page, [hn], [{ name: 'hn' }])
+  let resume!: () => void
+  const hold = new Promise<void>(resolve => { resume = resolve })
+  await page.route(endpoint, async route => {
+    const body = route.request().postDataJSON()
+    if (body.before) await hold
+    await route.fulfill({ json: valuePage(!body.apply, ['updated'], 20, !body.before) }).catch(() => {})
+  })
+  await openFeedPlugins(page, 'Journal')
+  await page.getByRole('button', { name: 'Preview values…' }).click()
+  await page.getByRole('button', { name: 'Fill in values' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Fill in values' })
+  await expect(dialog).toContainText('1 updated')
+  await dialog.getByRole('button', { name: 'Stop' }).click()
+  resume()
+  state.steps.push({ name: 'another' })
+  state.revision++
+  library.send({ type: 'transforms' })
+  await expect(page.locator('[data-assignment]').last()).toContainText('another')
+  await expect(dialog).toContainText('Stopped · 1 article checked')
+  await expect(dialog).toContainText('1 updated')
+  await expect(dialog).not.toContainText('out of date')
+})
+
+test('retrying a failed preview waits for refreshed lists and uses the current plugin', async ({ page }) => {
+  const state = await pluginLists(page, [hn], [{ name: 'hn' }])
+  let attempts = 0
+  await page.route(endpoint, route => {
+    if (++attempts === 2) return route.fulfill({ json: valuePage(true, ['updated']) })
+    return route.fulfill({ status: 409, json: { code: 'busy' } })
+  })
+  await openFeedPlugins(page, 'Journal')
+  const preview = page.getByRole('button', { name: 'Preview values…' })
+  await preview.click()
+  const retry = page.getByRole('button', { name: 'Try again' })
+  await expect(retry).toBeEnabled()
+  let resume!: () => void
+  const hold = new Promise<void>(resolve => { resume = resolve })
+  await page.route('**/api/feeds/1/transforms', async route => {
+    await hold
+    await route.fallback()
+  }, { times: 1 })
+  state.plugins = [{ ...hn, version: 'new', fields: { 'hn.points': { type: 'number', label: 'Rating' } } }]
+  state.revision++
+  library.send({ type: 'transforms' })
+  await expect(retry).toBeDisabled()
+  resume()
+  await retry.click()
+  await expect(page.getByRole('dialog', { name: 'Fill in values' })).toContainText('Rating · 42')
+  await page.keyboard.press('Escape')
+  await preview.click()
+  await expect(retry).toBeEnabled()
+  state.steps = []
+  state.revision++
+  library.send({ type: 'transforms' })
+  await expect(page.getByText(/turned off for this feed/)).toBeVisible()
+  await expect(retry).toHaveCount(0)
+  expect(attempts).toBe(3)
+})
+
 test('feed plugins warn about fields added by a refresh during editing', async ({ page }) => {
   const state = await pluginLists(page, [score], [{ name: 'score', config: { tag: 'old' } }])
   await openFeedPlugins(page, 'Journal')

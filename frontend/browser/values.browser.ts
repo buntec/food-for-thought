@@ -81,6 +81,7 @@ test('retry first and later article conflicts, busy and a lost response at the o
       case 4: return route.fulfill({ json: valuePage(false, ['page_conflict', 'no_values'], 18, true) })
       case 5: return route.fulfill({ status: 409, json: { code: 'busy' } })
       case 6: return route.abort()
+      case 7: return route.fulfill({ status: 502, body: 'Bad gateway' })
       default: return route.fulfill({ json: valuePage(false, ['unchanged', 'plugin_error'], 18) })
     }
   })
@@ -92,14 +93,64 @@ test('retry first and later article conflicts, busy and a lost response at the o
   await expect(dialog(page)).toContainText('0 articles checked')
   await button(page, 'Retry page').click()
   await expect(dialog(page)).toContainText('2 articles checked')
-  for (const message of ['An article changed', 'fft is busy', 'Lost the connection']) {
+  for (const message of ['An article changed', 'fft is busy', 'Lost the connection', 'Lost the connection']) {
     await expect(dialog(page)).toContainText(message)
+    if (message === 'Lost the connection') await expect(dialog(page)).toContainText('The last page may also have been saved')
     await expect(dialog(page)).toContainText('1 updated · 0 unchanged · 0 failed')
     await button(page, 'Retry page').click()
   }
   await expect(dialog(page)).toContainText('Finished · 4 articles checked')
   await expect(dialog(page)).toContainText('1 updated · 1 unchanged · 1 failed')
-  expect(requests).toEqual([preview, apply, apply, ...Array(4).fill({ ...apply, before: 19 })])
+  expect(requests).toEqual([preview, apply, apply, ...Array(5).fill({ ...apply, before: 19 })])
+})
+
+test('busy and disconnected previews retry without writing or reusing a token', async ({ page }) => {
+  await pluginLists(page, [hn], [assignment])
+  const requests: ExtractionRequest[] = []
+  await page.route(endpoint, route => {
+    requests.push(route.request().postDataJSON())
+    if (requests.length === 1) return route.fulfill({ status: 409, json: { code: 'busy', message: 'Retry this page.' } })
+    if (requests.length === 2) return route.abort()
+    return route.fulfill({ json: valuePage(true, ['updated']) })
+  })
+  await open(page)
+  await button(page, 'Preview values…').click()
+  for (const reason of ['fft is busy.', 'Lost the connection to fft.']) {
+    await expect(dialog(page)).toContainText(reason + ' Nothing was saved.')
+    await expect(button(page, 'Fill in values')).toHaveCount(0)
+    await button(page, 'Try again').press('Enter')
+  }
+  await expect(button(page, 'Fill in values')).toBeEnabled()
+  expect(requests).toEqual([preview, preview, preview])
+})
+
+test('apply distinguishes uncertain replies from definite rejections and keeps the server diagnostic', async ({ page }) => {
+  const state = await pluginLists(page, [hn], [assignment])
+  await open(page)
+  for (const [status, json, message] of [
+    [500, { code: 'internal', message: 'Database error' }, 'Database error'],
+    [200, {}, 'expected article results'],
+    [404, { code: 'not_found' }, 'You no longer follow this feed'],
+    [400, { code: 'invalid_request', message: 'Check the plugin' }, 'Check the plugin'],
+  ] as const) {
+    await page.route(endpoint, route => route.fulfill({ json: valuePage(true, ['updated']) }), { times: 1 })
+    await button(page, 'Preview values…').click()
+    await page.route(endpoint, route => {
+      if (status === 400) {
+        state.steps = []
+        state.revision++
+      }
+      return route.fulfill({ status, json })
+    }, { times: 1 })
+    await button(page, 'Fill in values').click()
+    if (status === 400) await expect(dialog(page)).toContainText('turned off for this feed')
+    await expect(dialog(page)).toContainText(message)
+    const warning = dialog(page).getByText(/last page may also have been saved/)
+    if (status === 500 || status === 200) await expect(warning).toBeVisible()
+    else await expect(warning).toHaveCount(0)
+    await page.keyboard.press('Escape')
+  }
+  await expect(page.getByRole('region', { name: 'Plugins', exact: true })).toBeFocused()
 })
 
 for (const action of ['Stop', 'Escape']) {
