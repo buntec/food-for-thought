@@ -115,33 +115,33 @@ fn best_in_ico(bytes: &[u8]) -> Option<Vec<u8>> {
 }
 
 // Elements that draw nothing where they are, with all they contain.
-const UNSEEN: [&[u8]; 14] = [
-    b"defs",
-    b"symbol",
-    b"clipPath",
-    b"mask",
-    b"pattern",
-    b"marker",
-    b"filter",
-    b"linearGradient",
-    b"radialGradient",
-    b"title",
-    b"desc",
-    b"metadata",
-    b"script",
-    b"style",
+const UNSEEN: [&str; 14] = [
+    "defs",
+    "symbol",
+    "clipPath",
+    "mask",
+    "pattern",
+    "marker",
+    "filter",
+    "linearGradient",
+    "radialGradient",
+    "title",
+    "desc",
+    "metadata",
+    "script",
+    "style",
 ];
 
 #[derive(Default)]
-struct Attributes(Vec<(Vec<u8>, String)>);
+struct Attributes(Vec<(String, String)>);
 
 impl Attributes {
     fn read(tag: &BytesStart<'_>) -> Option<Self> {
         let mut found = Vec::new();
         for attribute in tag.attributes() {
             let attribute = attribute.ok()?;
-            let value = std::str::from_utf8(&attribute.value).ok()?.trim();
-            found.push((attribute.key.local_name().as_ref().to_vec(), value.into()));
+            let value = attribute.value.trim();
+            found.push((attribute.key.local_name().as_ref().to_owned(), value.into()));
         }
         Some(Self(found))
     }
@@ -149,7 +149,7 @@ impl Attributes {
     fn get(&self, name: &str) -> &str {
         self.0
             .iter()
-            .find(|(key, _)| key == name.as_bytes())
+            .find(|(key, _)| key == name)
             .map_or("", |(_, value)| value)
     }
 
@@ -162,17 +162,17 @@ impl Attributes {
     }
 
     /// Whether a shape or image with these attributes can show anything.
-    fn draws(&self, name: &[u8]) -> bool {
+    fn draws(&self, name: &str) -> bool {
         let zero = |name| self.get(name) == "0";
         match name {
-            b"path" => !matches!(self.get("d"), "" | "none"),
-            b"polygon" | b"polyline" => !self.get("points").is_empty(),
-            b"rect" => !zero("width") && !zero("height"),
-            b"circle" => !zero("r"),
-            b"ellipse" => !zero("rx") && !zero("ry"),
-            b"line" => true,
+            "path" => !matches!(self.get("d"), "" | "none"),
+            "polygon" | "polyline" => !self.get("points").is_empty(),
+            "rect" => !zero("width") && !zero("height"),
+            "circle" => !zero("r"),
+            "ellipse" => !zero("rx") && !zero("ry"),
+            "line" => true,
             // Others would have to be loaded.
-            b"image" => self
+            "image" => self
                 .get("href")
                 .get(..11)
                 .is_some_and(|start| start.eq_ignore_ascii_case("data:image/")),
@@ -207,14 +207,14 @@ fn svg(bytes: &[u8]) -> Option<Icon> {
                 let name = tag.local_name();
                 let name = name.as_ref();
                 let is_svg =
-                    namespace == ResolveResult::Bound(Namespace(b"http://www.w3.org/2000/svg"));
-                if depth == 0 && (elements > 0 || name != b"svg" || !is_svg) {
+                    namespace == ResolveResult::Bound(Namespace("http://www.w3.org/2000/svg"));
+                if depth == 0 && (elements > 0 || name != "svg" || !is_svg) {
                     return None;
                 }
                 elements += 1;
                 copies += usize::from(matches!(
                     name,
-                    b"use" | b"pattern" | b"mask" | b"marker" | b"feImage"
+                    "use" | "pattern" | "mask" | "marker" | "feImage"
                 ));
                 if depth >= 64 || copies > 16 {
                     return None;
@@ -229,10 +229,10 @@ fn svg(bytes: &[u8]) -> Option<Icon> {
                     has_shapes = true;
                     is_visible |= is_seen;
                 }
-                if is_seen && name == b"use" {
+                if is_seen && name == "use" {
                     used.extend(attributes.get("href").strip_prefix('#').map(String::from));
                 }
-                if is_svg && name == b"text" && writing.is_none() && !is_empty {
+                if is_svg && name == "text" && writing.is_none() && !is_empty {
                     writing = Some(depth);
                 }
                 ids.insert(attributes.get("id").to_owned());
@@ -251,7 +251,7 @@ fn svg(bytes: &[u8]) -> Option<Icon> {
                 has_shapes = true;
                 is_visible |= unseen.is_none();
             }
-            Event::DocType(text) if text.contains(&b'[') => return None,
+            Event::DocType(text) if text.contains('[') => return None,
             Event::Eof if depth == 0 && elements > 0 => break,
             Event::Eof => return None,
             _ => (),

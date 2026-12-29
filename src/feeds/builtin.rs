@@ -230,7 +230,7 @@ fn declared_encoding(bytes: &[u8]) -> Option<&'static Encoding> {
     let Event::Decl(decl) = Reader::from_reader(bytes).read_event().ok()? else {
         return None;
     };
-    let encoding = Encoding::for_label(&decl.encoding()?.ok()?)?;
+    let encoding = Encoding::for_label(decl.encoding()?.ok()?.as_bytes())?;
     // An ASCII-readable declaration cannot itself be UTF-16.
     if encoding == encoding_rs::UTF_16LE || encoding == encoding_rs::UTF_16BE {
         Some(encoding_rs::UTF_8)
@@ -284,7 +284,7 @@ fn check_xml(text: &str, base: &Url) -> Result<Option<String>, FetchError> {
         // Like feed-rs, don't stop at a broken or repeated attribute.
         let mut attributes = tag.attributes();
         let own = attributes.with_checks(false).flatten();
-        let own = own.filter(|attr| attr.key.as_ref() == b"xml:base");
+        let own = own.filter(|attr| attr.key.as_ref() == "xml:base");
         // Relative ones extend the one around them. Escaping can triple the length.
         let own: usize = own.map(|base| 3 * base.value.len()).sum();
         let length = bases.last().unwrap_or(&0) + own;
@@ -299,12 +299,12 @@ fn check_xml(text: &str, base: &Url) -> Result<Option<String>, FetchError> {
         if let Event::Start(tag) | Event::Empty(tag) = &event {
             // feed-rs goes by what follows the last colon.
             let name = tag.name().into_inner();
-            let name = name.rsplit(|&byte| byte == b':').next().unwrap();
-            if depth == 0 && name == b"rss" {
+            let name = name.rsplit(':').next().unwrap();
+            if depth == 0 && name == "rss" {
                 // Inside the channel. Other formats have them in the root.
                 entry_depth = 2;
             }
-            if depth == entry_depth && matches!(name, b"item" | b"entry") {
+            if depth == entry_depth && matches!(name, "item" | "entry") {
                 entries += 1;
                 if entries > MAX_ENTRIES {
                     kept.push_str(&text[copied_to..start]);

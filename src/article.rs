@@ -2,7 +2,6 @@
 //! fragment rebuilt from the stored original, shared by `GET /entries/{id}`
 //! and `fft show`. [`text`] turns that fragment into plain text.
 use ego_tree::iter::Edge;
-use quick_xml::escape::escape;
 use reqwest::Url;
 use scraper::{ElementRef, Node, node::Element};
 use serde::Serialize;
@@ -135,6 +134,12 @@ pub(crate) fn web_url(value: &str, base: Option<&Url>) -> Option<Url> {
         && url.username().is_empty()
         && url.password().is_none())
     .then_some(url)
+}
+
+/// quick-xml writes a carriage return as a reference, which would hide it from
+/// the replacement of control characters.
+fn escape(text: &str) -> String {
+    quick_xml::escape::escape(text.replace('\r', " ")).into_owned()
 }
 
 fn attribute(out: &mut String, name: &str, value: &str) {
@@ -283,7 +288,7 @@ fn sanitize(html: &str, base: Option<&Url>, refused: &dyn Fn(&str) -> bool) -> S
         }
         let element = match node.value() {
             Node::Text(t) if open => {
-                out.push_str(&escape(&**t));
+                out.push_str(&escape(t));
                 continue;
             }
             Node::Element(e) => e,

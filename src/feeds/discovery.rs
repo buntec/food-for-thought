@@ -262,7 +262,7 @@ fn feed_document(body: &str) -> bool {
     loop {
         match reader.read_event() {
             Ok(Event::Start(tag) | Event::Empty(tag)) => {
-                return matches!(tag.local_name().as_ref(), b"rss" | b"feed" | b"RDF");
+                return matches!(tag.local_name().as_ref(), "rss" | "feed" | "RDF");
             }
             Ok(Event::Eof) | Err(_) => return false,
             _ => (),

@@ -116,7 +116,7 @@ fn lenient_value(raw: &str) -> String {
 fn value(attr: &Attribute<'_>) -> String {
     let value = attr
         .normalized_value(XmlVersion::Implicit1_0)
-        .unwrap_or_else(|_| lenient_value(&String::from_utf8_lossy(&attr.value)).into());
+        .unwrap_or_else(|_| lenient_value(&attr.value).into());
     value.trim().to_owned()
 }
 
@@ -151,13 +151,13 @@ impl Outline {
                 malformed = true;
                 continue;
             };
-            let slot = match attr.key.as_ref().to_ascii_lowercase().as_slice() {
-                b"xmlurl" => &mut outline.url,
-                b"title" => &mut outline.title,
-                b"text" => &mut text,
-                b"type" => &mut kind,
-                b"fft:folder" => &mut folder,
-                b"fft:renamed" => &mut renamed,
+            let slot = match attr.key.as_ref().to_ascii_lowercase().as_str() {
+                "xmlurl" => &mut outline.url,
+                "title" => &mut outline.title,
+                "text" => &mut text,
+                "type" => &mut kind,
+                "fft:folder" => &mut folder,
+                "fft:renamed" => &mut renamed,
                 _ => continue,
             };
             slot.get_or_insert_with(|| value(&attr));
@@ -225,10 +225,10 @@ impl Scraped {
     fn read(start: &BytesStart<'_>) -> Self {
         let mut fields = std::collections::HashMap::new();
         for attr in start.attributes().with_checks(false).flatten() {
-            let key = attr.key.as_ref().to_vec();
+            let key = attr.key.as_ref().to_owned();
             fields.entry(key).or_insert_with(|| value(&attr));
         }
-        let get = |name: &str| fields.get(name.as_bytes());
+        let get = |name: &str| fields.get(name);
         let name = |name| get(name).filter(|s| is_name(s)).cloned();
         let text = |name| get(name).map(String::as_str).unwrap_or_default();
         Self {
@@ -315,25 +315,29 @@ fn parse(xml: &str) -> Result<Plan, ImportError> {
             .read_event()
             .map_err(|cause| ImportError::Structure {
                 line: 1 + line_breaks(&xml.as_bytes()[..reader.error_position() as usize]),
-                // Mismatched element names come directly from the input.
-                reason: cause.to_string().escape_debug().to_string(),
+                // The error itself only names its kind. Mismatched element names
+                // come directly from the input.
+                reason: std::error::Error::source(&cause)
+                    .map_or_else(|| cause.to_string(), |detail| format!("{cause}: {detail}"))
+                    .escape_debug()
+                    .to_string(),
             })?;
         match event {
             Event::Start(start) => {
                 depth += 1;
                 let name = start.name();
                 if depth == 1 {
-                    if root || !name.as_ref().eq_ignore_ascii_case(b"opml") {
+                    if root || !name.as_ref().eq_ignore_ascii_case("opml") {
                         return Err(error("expected a single opml root element"));
                     }
                     root = true;
-                } else if depth == 2 && name.as_ref().eq_ignore_ascii_case(b"body") {
+                } else if depth == 2 && name.as_ref().eq_ignore_ascii_case("body") {
                     if body {
                         return Err(error("duplicate body element"));
                     }
                     body = true;
                     in_body = true;
-                } else if in_body && name.as_ref().eq_ignore_ascii_case(b"outline") {
+                } else if in_body && name.as_ref().eq_ignore_ascii_case("outline") {
                     number += 1;
                     // A child proves its parent is a folder even if that parent
                     // was marked as a feed or had an empty xmlUrl.
@@ -382,7 +386,7 @@ fn parse(xml: &str) -> Result<Plan, ImportError> {
                         }),
                         Err(reason) => plan.report.invalid.push(invalid(reason)),
                     }
-                } else if !in_body && name.as_ref() == b"fft:feed" {
+                } else if !in_body && name.as_ref() == "fft:feed" {
                     let feed = Scraped::read(&start);
                     match feed.config {
                         Ok(config) => {
@@ -432,7 +436,7 @@ fn parse(xml: &str) -> Result<Plan, ImportError> {
             Event::CData(_) | Event::GeneralRef(_) if depth == 0 => {
                 return Err(error("unexpected content outside opml"));
             }
-            Event::Text(text) if depth == 0 && !text.iter().all(u8::is_ascii_whitespace) => {
+            Event::Text(text) if depth == 0 && !text.bytes().all(|b| b.is_ascii_whitespace()) => {
                 return Err(error("unexpected text outside opml"));
             }
             Event::Eof if depth == 0 && body => return Ok(plan),
