@@ -4,14 +4,45 @@ This tutorial starts with a page that needs no code and ends with your own plugi
 that you run yourself, so every step gives the results shown here. You need fft [installed](installation.md), its
 repository, Python 3 to serve the site, and a text editor.
 
+- [Install or update a plugin](#install-or-update-a-plugin)
 - [Set up](#set-up)
 - [When selectors are enough](#when-selectors-are-enough)
 - [Write a plugin](#write-a-plugin)
 - [Set up your editor](#set-up-your-editor)
 
-Already have a plugin? Use `fft plugin install FILE` or `fft plugin install URL`.
-Check the source, hosts and existing uses before confirming. Follow the
-[CLI guide](cli.md#install-update-or-remove-a-plugin) to update or remove it.
+## Install or update a plugin
+
+If you already have a plugin, you can install it in the reader without the tutorial setup.
+
+1. Open **Settings** and choose **Install plugin**. Pick a UTF-8 `.lua` file up to 256 KiB on the device
+   you're using, or paste a file address. The [examples on GitHub](https://github.com/buntec/food-for-thought/tree/main/examples/plugins)
+   open separately. You can paste the GitHub address of an individual file. For other sites use the raw file's
+   HTTPS address. HTTP works on [trusted local hosts](configuration.md#feeds-on-your-own-network).
+2. Choose **Review**. The computer running fft downloads the plugin if you entered an address.
+   Check its name, origin, options and article fields. Expand **Source code** to read the file.
+   **Only install plugins you trust.** A plugin can read or drop articles and send data to the listed hosts.
+   With no approved hosts it cannot make network requests. Adding hosts requires another review.
+3. Check the existing uses, including **All feeds**, individual feeds and feeds provided by the plugin.
+   Installing creates no assignments and leaves stored articles alone. Restoring a missing or broken plugin
+   can restart processing on the next refresh, including for source subscriptions imported through OPML.
+   A plugin that changes articles runs on new articles and those the publisher changes.
+4. Choose **Install**, or **Update** for an existing file with the same plugin name. Choose **Done** to return.
+
+If the plugin only provides feeds, [subscribe from the command line](#4-subscribe) with
+`fft add URL --plugin NAME`. A plugin that changes articles can be [turned on for an existing feed](#6-change-entries-with-a-transform).
+
+fft saves exactly what you reviewed. It never checks the address for updates on its own.
+To update, repeat these steps with a new file or the address. An update must keep the plugin name.
+Check the new hosts and any incompatible uses. When fft next updates the field definitions, removing a
+field or changing its type deletes its stored values. The review lists the affected feeds and counts.
+
+If the file was edited or installed by hand, confirm replacement separately. Manage symbolic links where
+you created them, for example in Home Manager. fft cannot install into a read-only directory. If a review
+expires because a file, permission or affected feed changed, choose **Review again** and check the new
+details before confirming. For an address this downloads a fresh copy.
+
+On the command line, use `fft plugin install FILE` or `fft plugin install URL`. Follow the
+[CLI guide](cli.md#install-update-or-remove-a-plugin) to check for updates or remove a plugin.
 For everything a plugin can use, see the [API reference](plugin-api.md).
 
 ## Set up
