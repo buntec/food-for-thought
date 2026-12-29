@@ -5,6 +5,22 @@ import { plural, sentence } from './management'
 
 type Input = File | string | CheckUpdateRequest
 
+export async function readPlugins(signal: AbortSignal) {
+  const plugins = await api<PluginInfo[]>('plugins', { signal })
+  // A proxy can return JSON with a 200. Reject unusable declarations before
+  // they replace the last good inventory and break an open editor.
+  if (!Array.isArray(plugins) || !plugins.every(p =>
+    typeof p?.name === 'string' && (p.description === null || typeof p.description === 'string')
+    && Array.isArray(p.hooks) && Array.isArray(p.problems) && p.problems.every(text => typeof text === 'string')
+    && p.config && typeof p.config === 'object' && !Array.isArray(p.config)
+    && Object.values(p.config).every(type => typeof type === 'string')
+    && p.fields && typeof p.fields === 'object' && !Array.isArray(p.fields)
+    && Object.values(p.fields).every(field => typeof field?.label === 'string' && typeof field.type === 'string'))) {
+    throw new Error('fft didn’t return a valid plugin inventory.')
+  }
+  return plugins
+}
+
 export async function refreshPlugins(client: QueryClient, mode: 'invalidate' | 'reload') {
   const queryKey = ['plugins']
   // A pending first load can otherwise satisfy both invalidation and fetchQuery
@@ -13,7 +29,7 @@ export async function refreshPlugins(client: QueryClient, mode: 'invalidate' | '
   await client.invalidateQueries({ queryKey, refetchType: mode === 'reload' ? 'none' : 'active' })
   if (mode === 'reload') {
     return client.fetchQuery({
-      queryKey, queryFn: ({ signal }) => api<PluginInfo[]>('plugins', { signal }), retry: false,
+      queryKey, queryFn: ({ signal }) => readPlugins(signal), retry: false,
     })
   }
 }

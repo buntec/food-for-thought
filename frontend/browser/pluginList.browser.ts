@@ -30,6 +30,25 @@ test('feed plugins wait for all data and retry a failed inventory', async ({ pag
   await expect(button(page, 'Install a plugin…')).toBeEnabled()
 })
 
+test('feed plugins keep edits when a comparison gets a malformed inventory', async ({ page }) => {
+  await serve(page)
+  const state = await pluginLists(page, [score])
+  await page.goto('/')
+  await openFeedPlugins(page)
+  await button(page, 'Turn on').click()
+  await tag(page).fill('draft')
+  state.revision++
+  await button(page, 'Save').click()
+  await page.route('**/api/plugins', route => route.fulfill({ json: {} }), { times: 1 })
+  await button(page, 'Reload and compare').click()
+  await expect(page.getByText('Couldn’t load plugins')).toBeVisible()
+  await expect(tag(page)).toHaveValue('draft')
+  await button(page, 'Try again').click()
+  await expect(button(page, 'Replace saved list')).toBeEnabled()
+  await expect(tag(page)).toHaveValue('draft')
+  expect(state.writes).toEqual(['1'])
+})
+
 test('feed plugins return from installing unused and restoring assigned plugins', async ({ page }) => {
   await serve(page)
   const state = await pluginLists(page, [])

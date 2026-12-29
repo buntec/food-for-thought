@@ -54,7 +54,12 @@ export async function readTransforms(feed: number | null, signal?: AbortSignal):
   const response = await request(transformPath(feed), { signal })
   const revision = response.headers.get(revisionHeader)
   if (!revision) throw new Error('Missing transform revision')
-  return { feed, revision, steps: await response.json() }
+  const steps: Transform[] = await response.json()
+  if (!Array.isArray(steps) || !steps.every(step => typeof step?.name === 'string'
+    && (step.config === undefined || (step.config && typeof step.config === 'object' && !Array.isArray(step.config))))) {
+    throw new Error('fft didn’t return a valid plugin list.')
+  }
+  return { feed, revision, steps }
 }
 
 /** Keep the snapshot from when editing began, even if a live update refreshes the cache. */

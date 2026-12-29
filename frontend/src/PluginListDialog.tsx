@@ -17,12 +17,12 @@ import type { Feed, PluginInfo, Transform } from './api.generated'
 import { InstallPluginDialog } from './InstallPlugin'
 import { syncLibrary } from './live'
 import { name } from './management'
-import { diagnostic, refreshPlugins, visibleText } from './pluginInstall'
+import { diagnostic, readPlugins, refreshPlugins, visibleText } from './pluginInstall'
 import {
   assignment, changedFields, changeOption, initialValue, move, newRow, optionKind, pluginProblems, rejectedRow, removedPlugins,
   rowsFor, validNumber, type Draft, type Row,
 } from './pluginList'
-import { api, entryPage, limited, readTransforms, RequestError, saveTransforms, type TransformList } from './reading'
+import { entryPage, limited, readTransforms, RequestError, saveTransforms, type TransformList } from './reading'
 
 function useTransforms(feed: number | null) {
   return useQuery({
@@ -52,7 +52,7 @@ function Editor({ feed, feeds, onClose, ref }: Props & { ref: Ref<() => void> })
     queryFn: async ({ signal }) => (await entryPage({ feed_id: feed?.id, limit: 1 }, signal)).field_definitions ?? {},
   })
   const inventory = useQuery({
-    queryKey: ['plugins'], queryFn: ({ signal }) => api<PluginInfo[]>('plugins', { signal }),
+    queryKey: ['plugins'], queryFn: ({ signal }) => readPlugins(signal),
     gcTime: 0, structuralSharing: false,
   })
   const [draft, setDraft] = useState<Draft>()
