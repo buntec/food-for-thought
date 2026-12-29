@@ -124,8 +124,12 @@ The `fft` command and the service always use the same directories. `--config-dir
 
 `config.toml` and the plugins of `programs.fft.plugins` are links to read-only files in the Nix store. Change them in your
 Home Manager configuration. fft refuses to replace, update or remove symbolic links, even with `--overwrite`.
-You can still turn a linked plugin on or off and fill in stored articles from the feed's **Plugins…** dialog.
 **Settings** → **Manage plugins…** shows which files are managed elsewhere.
+
+You can turn a linked plugin that changes articles on or off in a feed's **Plugins…** dialog.
+If it adds fields and runs exactly once on that feed, you can also
+[fill in values for existing articles](getting-started.md#fill-in-values-for-existing-articles).
+For a plugin that provides a feed, [subscribe from the command line](plugins.md#4-subscribe).
 
 The directory itself stays writable. For other names, [install a file or URL in the reader](getting-started.md#install-a-plugin)
 or use [`fft plugin install`](cli.md#install-update-or-remove-a-plugin). You can
