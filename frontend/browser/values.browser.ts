@@ -235,3 +235,28 @@ test('a stale response after a conflict keeps the saved total and forces a new p
   await expect(button(page, 'Fill in values')).toBeVisible()
   expect(requests).toEqual([preview, apply, { ...apply, before: 20 }, { ...apply, before: 20 }, preview])
 })
+
+test('inconsistent article status cannot break the preview or authorize applying', async ({ page }) => {
+  await pluginLists(page, [hn], [assignment])
+  const bad = valuePage(true, ['unchanged'])
+  const entries = [{ ...bad.entries[0], status: 'updated' }]
+  await page.route(endpoint, route => route.fulfill({ json: { ...bad, entries } }))
+  await open(page)
+  await button(page, 'Preview values…').click()
+  await expect(dialog(page)).toContainText('expected article results')
+  await expect(button(page, 'Fill in values')).toHaveCount(0)
+})
+
+test('a repeated last page cannot count articles twice', async ({ page }) => {
+  await pluginLists(page, [hn], [assignment])
+  await page.route(endpoint, route => {
+    const body = route.request().postDataJSON()
+    return route.fulfill({ json: valuePage(!body.apply, ['updated'], 20, !body.before) })
+  })
+  await open(page)
+  await button(page, 'Preview values…').click()
+  await button(page, 'Fill in values').click()
+  await expect(dialog(page)).toContainText('expected article results')
+  await expect(dialog(page)).toContainText('1 updated')
+  await expect(dialog(page)).toContainText('The last page may also have been saved.')
+})

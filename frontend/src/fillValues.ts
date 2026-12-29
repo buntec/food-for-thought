@@ -38,6 +38,26 @@ export function count(entries: ExtractionEntry[], previous = emptyCounts) {
   return counts
 }
 
+function validEntry(entry: ExtractionEntry, before: number) {
+  if (typeof entry?.title !== 'string' || !Number.isSafeInteger(entry.id) || entry.id <= 0 || entry.id >= before) return false
+  switch (entry.code) {
+    case 'updated': {
+      if (entry.status !== 'updated' || !entry.fields || typeof entry.fields !== 'object' || Array.isArray(entry.fields)) return false
+      const values = Object.values(entry.fields)
+      return values.length > 0 && values.every(value => typeof value === 'string' || typeof value === 'boolean' || Number.isFinite(value))
+    }
+    case 'plugin_error':
+    case 'page_conflict':
+      return entry.status === 'failed' && typeof entry.error === 'string'
+    case 'no_values':
+    case 'drop_ignored':
+    case 'unchanged':
+      return entry.status === 'skipped'
+    default:
+      return false
+  }
+}
+
 export async function readPage(feed: number, body: ExtractionRequest, signal: AbortSignal) {
   const page = await send<ExtractionPage>('POST', `feeds/${feed}/extract-fields`, body, limited(signal))
   signal.throwIfAborted()
@@ -45,11 +65,8 @@ export async function readPage(feed: number, body: ExtractionRequest, signal: Ab
   if (page?.feed_id !== feed || page.plugin !== body.plugin || page.preview !== !body.apply
     || typeof page.token !== 'string' || !page.token || (body.apply && page.token !== body.token)
     || typeof page.retryable !== 'boolean' || (page.preview && page.retryable) || !Array.isArray(page.entries)
-    || (!page.retryable && page.next_before !== null && (!Number.isSafeInteger(page.next_before)
-      || page.next_before <= 0 || page.next_before >= (body.before ?? Infinity)))
-    || !page.entries.every(entry => typeof entry?.title === 'string'
-      && (entry.status !== 'failed' || typeof entry.error === 'string')
-      && (entry.code !== 'updated' || (entry.status === 'updated' && entry.fields && typeof entry.fields === 'object')))) {
+    || !page.entries.every((entry, index, entries) => validEntry(entry, index ? entries[index - 1].id : body.before ?? Infinity))
+    || (!page.retryable && page.next_before !== null && (!page.entries.length || page.next_before !== page.entries.at(-1)?.id))) {
     throw new Error('fft didn’t return the expected article results.')
   }
   return page
