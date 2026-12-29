@@ -44,7 +44,7 @@ thiserror = "2"
 tokio = { version = "1", features = ["fs", "macros", "rt-multi-thread", "signal", "process", "io-util", "net", "sync", "time"] }
 toml = "1"
 tower = { version = "0.5", default-features = false, features = ["util"] }
-tower-http = { version = "0.6", default-features = false, features = ["timeout"] }
+tower-http = { version = "0.7", default-features = false, features = ["timeout"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["json"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "ico", "gif", "jpeg", "webp", "bmp"] }
