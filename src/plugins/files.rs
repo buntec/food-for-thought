@@ -620,6 +620,42 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn late_filesystem_errors_invalidate_reviews_and_assignment_saves() {
+        use crate::storage::Storage;
+        let root = tempfile::tempdir().unwrap();
+        let db = Storage::open(root.path()).await.unwrap();
+        let revision = || {
+            db.read(|db| {
+                db.query_row("SELECT transforms FROM library_changes", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+            })
+        };
+        let mut p = Plugins::new(root.path(), PathBuf::new());
+        let source = b"return {api_version=1, name='demo', hosts={}, transform=function() end}";
+        let candidate = p.inspect(&db, source).await.unwrap().candidate;
+        p.interrupt = Some(Interrupt::Publish);
+        assert!(p.install(&db, candidate.clone(), false).await.is_err());
+        assert_eq!(revision().await.unwrap(), 0);
+        p.interrupt = Some(Interrupt::Activate);
+        let error = p.install(&db, candidate.clone(), false).await.unwrap_err();
+        assert!(
+            error.to_string().contains("cannot activate record"),
+            "{error}"
+        );
+        assert!(p.path("demo").unwrap().exists());
+        assert_eq!(revision().await.unwrap(), 1);
+        p.interrupt = Some(Interrupt::DeleteRecord);
+        let error = p.remove(&db, "demo", &candidate.hash).await.unwrap_err();
+        assert!(
+            error.to_string().contains("cannot delete record"),
+            "{error}"
+        );
+        assert!(!p.path("demo").unwrap().exists());
+        assert_eq!(revision().await.unwrap(), 2);
+    }
+
     #[test]
     fn interrupted_removal_leaves_only_a_forgettable_record() {
         let root = tempfile::tempdir().unwrap();

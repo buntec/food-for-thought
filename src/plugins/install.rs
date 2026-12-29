@@ -14,7 +14,7 @@ use crate::{
     storage::{Storage, StorageError},
 };
 use reqwest::Url;
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction};
 use serde::{Deserialize, Serialize};
 use std::{fs::File, io, ops::ControlFlow, path::Path};
 
@@ -242,14 +242,25 @@ impl Snapshot {
     }
 }
 
-// After the review checks, reserve the revision before touching either file.
-// A failed file operation rolls the transaction back.
-fn signal_change(tx: &Connection) -> Result<()> {
-    tx.execute("UPDATE library_changes SET transforms=transforms+1", [])?;
-    Ok(())
-}
-
 impl Plugins {
+    // A rename or unlink can succeed before a directory sync or the final
+    // record write fails. Keep the revision if the files changed or their
+    // state is uncertain, so saves validated against old code cannot commit.
+    fn change_files(
+        &self,
+        tx: Transaction<'_>,
+        name: &str,
+        before: &Destination,
+        change: impl FnOnce() -> io::Result<()>,
+    ) -> Result<()> {
+        tx.execute("UPDATE library_changes SET transforms=transforms+1", [])?;
+        let result = change();
+        if result.is_ok() || !self.destination(name).is_ok_and(|after| &after == before) {
+            tx.commit()?;
+        }
+        Ok(result?)
+    }
+
     async fn declaration(&self, bytes: &[u8]) -> Result<Manifest> {
         text(bytes)?;
         worker::evaluate(&self.executable, "", bytes, None, None, None, &mut None)
@@ -422,7 +433,7 @@ impl Plugins {
     async fn mutate(
         &self,
         db: &Storage,
-        change: impl FnOnce(&Connection, &Self) -> Result<()> + Send + 'static,
+        change: impl FnOnce(Transaction<'_>, &Self) -> Result<()> + Send + 'static,
     ) -> Result<()> {
         if self.trial_library.is_some() {
             return Err(InstallError::Blocked(
@@ -444,13 +455,9 @@ impl Plugins {
                 Ok(lock) => lock,
                 Err(e) => return Ok(Err(e.into())),
             };
-            let tx = conn.transaction()?;
-            if let Err(e) = change(&tx, &plugins) {
-                return Ok(Err(e));
-            }
-            tx.commit()?;
+            let result = change(conn.transaction()?, &plugins);
             drop(lock);
-            Ok(Ok(()))
+            Ok(result)
         })
         .await?
     }
@@ -472,7 +479,7 @@ impl Plugins {
             return Err(InstallError::Stale);
         }
         self.mutate(db, move |tx, plugins| {
-            let snapshot = Snapshot::read(tx, plugins, &manifest)?;
+            let snapshot = Snapshot::read(&tx, plugins, &manifest)?;
             let dest = &snapshot.destination;
             if candidate.token != snapshot.token(&candidate, &manifest)
                 || (candidate.update
@@ -494,9 +501,9 @@ impl Plugins {
                 hosts: manifest.hosts,
                 pending: false,
             };
-            signal_change(tx)?;
-            plugins.publish(&candidate.name, candidate.source.as_bytes(), record, dest)?;
-            Ok(())
+            plugins.change_files(tx, &candidate.name, dest, || {
+                plugins.publish(&candidate.name, candidate.source.as_bytes(), record, dest)
+            })
         })
         .await
     }
@@ -507,7 +514,7 @@ impl Plugins {
         let version = version.to_owned();
         self.mutate(db, move |tx, plugins| {
             let dest = plugins.destination(&name)?;
-            let assignments = preview::plugin_uses(tx, Some(&name))?;
+            let assignments = preview::plugin_uses(&tx, Some(&name))?;
             if !assignments.is_empty() {
                 let list = assignments
                     .iter()
@@ -522,9 +529,7 @@ impl Plugins {
             if dest.removal_version() != Some(&version) {
                 return Err(InstallError::Stale);
             }
-            signal_change(tx)?;
-            plugins.unlink(&name, &dest)?;
-            Ok(())
+            plugins.change_files(tx, &name, &dest, || plugins.unlink(&name, &dest))
         })
         .await
     }
