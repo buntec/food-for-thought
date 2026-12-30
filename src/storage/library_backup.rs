@@ -68,7 +68,7 @@ pub fn backup_library(paths: &Paths, dir: &Path) -> Result<Option<&'static str>>
     let publish = || -> Result<Option<&'static str>> {
         private_file(&work.join(STAGING))?;
         private_dir(&staged)?;
-        let warning = snapshot(&data, &config, &staged)?;
+        let warning = snapshot(&data, &config, &staged, &target)?;
         private_file(&staged.join(MARKER))?;
         // Defer the syncs until after releasing both the file lock and WAL reader.
         check_tree(&staged, Directory::Root, Tree::New)?;
@@ -227,7 +227,12 @@ fn check_mode(meta: &fs::Metadata, mode: u32) -> io::Result<()> {
     Ok(())
 }
 
-fn snapshot(data: &Path, config: &Path, root: &Path) -> Result<Option<&'static str>> {
+fn snapshot(
+    data: &Path,
+    config: &Path,
+    root: &Path,
+    target: &Path,
+) -> Result<Option<&'static str>> {
     let dest = root.join("data");
     private_dir(&dest)?;
     let settings =
@@ -268,11 +273,13 @@ fn snapshot(data: &Path, config: &Path, root: &Path) -> Result<Option<&'static s
             &config.join("plugins"),
             &settings.join("plugins"),
             Directory::Plugins,
+            target,
         )?;
         copy_directory(
             &data.join("plugin-installs"),
             &dest.join("plugin-installs"),
             Directory::Records,
+            target,
         )?;
         drop(lock);
         standalone_copy(&tx, &database)?;
@@ -289,12 +296,12 @@ fn snapshot(data: &Path, config: &Path, root: &Path) -> Result<Option<&'static s
     let xml =
         Storage::export_from(&copy).map_err(|_| io::Error::other("cannot export subscriptions"))?;
     write_file(&root.join(OPML), xml.as_bytes())?;
-    copy_optional(config, &settings, "config.toml")?;
-    copy_optional(data, &dest, "password.phc")?;
+    copy_optional(config, &settings, "config.toml", target)?;
+    copy_optional(data, &dest, "password.phc", target)?;
     let state = data.join("tailscale.json");
     if present(&state).map_err(copy_error(&state))? {
         let mut bytes = Vec::new();
-        regular_file(&state)
+        regular_file(&state, target)
             .and_then(|mut file| file.read_to_end(&mut bytes))
             .map_err(copy_error(&state))?;
         let Ok(mut saved) = serde_json::from_slice::<Saved>(&bytes) else {
@@ -325,7 +332,13 @@ fn present(path: &Path) -> io::Result<bool> {
     }
 }
 
-fn regular_file(path: &Path) -> io::Result<File> {
+fn regular_file(path: &Path, target: &Path) -> io::Result<File> {
+    // Publishing the snapshot must not remove the source of a live link.
+    if path.is_symlink() && target.try_exists()? && contains(target, &path.canonicalize()?)? {
+        return Err(io::Error::other(
+            "linked library file is inside the backup destination",
+        ));
+    }
     let file = File::options()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
@@ -340,17 +353,17 @@ fn copy_error(path: &Path) -> impl FnOnce(io::Error) -> io::Error + '_ {
     move |e| io::Error::new(e.kind(), format!("cannot copy {}: {e}", path.display()))
 }
 
-fn copy_file(src: &Path, dst: &Path) -> io::Result<()> {
-    let mut input = regular_file(src).map_err(copy_error(src))?;
+fn copy_file(src: &Path, dst: &Path, target: &Path) -> io::Result<()> {
+    let mut input = regular_file(src, target).map_err(copy_error(src))?;
     let mut file = private_file(dst).map_err(copy_error(src))?;
     io::copy(&mut input, &mut file).map_err(copy_error(src))?;
     Ok(())
 }
 
-fn copy_optional(src: &Path, dst: &Path, name: &str) -> io::Result<()> {
+fn copy_optional(src: &Path, dst: &Path, name: &str, target: &Path) -> io::Result<()> {
     let path = src.join(name);
     if present(&path).map_err(copy_error(&path))? {
-        copy_file(&path, &dst.join(name))?;
+        copy_file(&path, &dst.join(name), target)?;
     }
     Ok(())
 }
@@ -377,7 +390,7 @@ fn record_file(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("json"))
 }
 
-fn copy_directory(src: &Path, dst: &Path, kind: Directory) -> io::Result<()> {
+fn copy_directory(src: &Path, dst: &Path, kind: Directory, target: &Path) -> io::Result<()> {
     if !present(src).map_err(copy_error(src))? {
         return Ok(());
     }
@@ -390,12 +403,12 @@ fn copy_directory(src: &Path, dst: &Path, kind: Directory) -> io::Result<()> {
             // Recurse only into real directories. Opening a linked file follows
             // its target, but a link to a directory must never start a cycle.
             if entry.file_type().map_err(copy_error(&path))?.is_dir() {
-                copy_directory(&path, &destination, kind)?;
+                copy_directory(&path, &destination, kind, target)?;
             } else {
-                copy_file(&path, &destination)?;
+                copy_file(&path, &destination, target)?;
             }
         } else if kind == Directory::Records && record_file(&path) {
-            copy_file(&path, &destination)?;
+            copy_file(&path, &destination, target)?;
         }
     }
     Ok(())

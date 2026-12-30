@@ -450,3 +450,26 @@ fn missing_config_uses_the_disks_filename_comparison() {
         }
     }
 }
+
+#[test]
+fn replacement_cannot_break_a_live_link_to_the_previous_backup() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let dir = root.join("backup");
+    let plugins = root.join("config/plugins");
+    success(fft(root).arg("list"));
+    fs::create_dir_all(&plugins).unwrap();
+    fs::write(plugins.join("demo.lua"), PLUGIN).unwrap();
+    success(fft(root).arg("backup").arg(&dir));
+
+    fs::remove_file(plugins.join("demo.lua")).unwrap();
+    let alias = plugins.join("alias.lua");
+    symlink(dir.join("config/plugins/demo.lua"), &alias).unwrap();
+    let error = failure(fft(root).arg("backup").arg(&dir), 1);
+    assert!(
+        error.contains("alias.lua") && error.contains("destination"),
+        "{error}"
+    );
+    assert_eq!(fs::read(alias).unwrap(), PLUGIN);
+    assert!(!dir.join("config/plugins/alias.lua").exists());
+}

@@ -36,6 +36,7 @@ fft has no backup schedule, repository or retention policy of its own for these 
 | `.fft-backup-v1` | Identifies a replaceable snapshot |
 
 Optional files may be absent. Linked files, including Home Manager settings, become regular files.
+Keep the originals outside the backup directory. fft refuses to replace a backup that a live file links into.
 Use real subdirectories inside `plugins/`. fft refuses links to nested directories to avoid cycles.
 Lock files, temporary files, Finder metadata, [automatic backups](#automatic-backups) and earlier restores
 are left out. If `tailscale.json` is malformed, fft warns and omits it. Restoring uses the same defaults
