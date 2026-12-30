@@ -24,7 +24,7 @@ struct Cli {
     #[arg(long, global = true, env = "FFT_DATA_DIR", hide_env_values = true)]
     data_dir: Option<OsString>,
 
-    /// Print machine-readable output for feed and plugin commands and config
+    /// Print machine-readable output for feed and plugin commands, backup and config
     #[arg(long, global = true)]
     json: bool,
 
@@ -52,6 +52,8 @@ enum Command {
     Plugin(plugin::Command),
     #[command(flatten)]
     Feeds(commands::Command),
+    /// Save the whole library to a local directory while fft runs
+    Backup { dir: std::path::PathBuf },
     /// Check the configuration and show effective paths and settings
     Config,
     /// Set or rotate the server password (one line from piped stdin)
@@ -134,11 +136,40 @@ fn run(cli: Cli) -> Result<(), CliError> {
         return service::manage(action, &paths)
             .map_err(|e| CliError::Message(format!("service: {e}")));
     }
+    if let Command::Backup { dir } = &cli.command {
+        let warning = fft_core::storage::backup_library(&paths, dir)
+            .map_err(|e| CliError::Message(format!("backup failed: {e}")))?;
+        if let Some(warning) = warning {
+            if cli.json {
+                writeln!(
+                    io::stderr().lock(),
+                    "{}",
+                    serde_json::json!({"warning": warning})
+                )?;
+            } else {
+                writeln!(io::stderr().lock(), "fft: warning: {warning}")?;
+            }
+        }
+        let mut out = io::stdout().lock();
+        if cli.json {
+            writeln!(
+                out,
+                "{}",
+                serde_json::json!({"path": dir.to_string_lossy()})
+            )?;
+        } else {
+            writeln!(out, "Backed up to {}", printable(&dir.to_string_lossy()))?;
+        }
+        return Ok(());
+    }
     let file = paths.config_file();
     let config = Config::load(&file)?;
 
     match cli.command {
-        Command::Skill(_) | Command::PluginWorker { .. } | Command::TailscaleGuard { .. } => {
+        Command::Backup { .. }
+        | Command::Skill(_)
+        | Command::PluginWorker { .. }
+        | Command::TailscaleGuard { .. } => {
             unreachable!()
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]

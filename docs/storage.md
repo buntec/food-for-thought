@@ -12,6 +12,25 @@ fft doesn't start if it can't restrict the database, or if `fft.sqlite3`, `fft.s
 another special file. To keep the library elsewhere, link or [configure](configuration.md#config-file-and-directories) the whole
 directory. Some file systems, such as Windows drives in WSL, ignore modes. There, protect the directory itself.
 
+## Whole-library backups
+
+[`fft backup DIR`](backup.md) opens the existing database read-only, without migrating. A shared
+`fft.lock` excludes plugin installs and removals while fft pins a WAL read snapshot and copies
+plugin files and approvals. It releases the file lock before using SQLite's backup API. The
+server can continue to read and write. Its WAL may grow until the read transaction ends.
+
+The copy switches to DELETE journal mode to stand alone. fft runs `PRAGMA quick_check` and
+exports OPML from the copy. It preserves the Tailscale choice and port but clears process groups
+that would be unsafe to act on after restore.
+
+The destination parent is locked across backup jobs. A private, marked staging directory
+beside the target holds the new tree until publication. Check overlap using canonical
+paths and the device and inode of existing directories, including ancestors. Publish with
+a rename for missing or empty destinations and atomic exchange for replacements where
+supported. Otherwise rename the previous copy into a separate slot in staging, then
+rename the new tree into place. On failure or the next run after interruption, restore
+that previous copy if the target is missing before cleaning up staging under the same lock. See [restore](backup.md#restore) for both layouts.
+
 ## Backups before upgrades
 
 Before upgrading an existing database, fft takes a consistent SQLite backup
@@ -23,7 +42,7 @@ Cleanup failures log a warning and can leave extra files.
 
 ## Working with the database
 
-Database commands and the server open `fft_core::storage::Storage::open(&paths.data_dir).await`
+Commands that can write and the server open `fft_core::storage::Storage::open(&paths.data_dir).await`
 once and clone the handle. Use a local disk for the data directory. Opening creates
 the directory and `fft.sqlite3` as needed. The `fft.lock` file coordinates startup
 across processes and stays in place when the lock is released.

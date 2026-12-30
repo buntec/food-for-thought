@@ -1,138 +1,284 @@
 # Back up and restore
 
-## What to back up
+## Back up
 
-`fft config` shows two places. On macOS both are in the same directory.
+Leave the reader running. On macOS or Linux, run
 
-| Directory | Contents |
+```sh
+fft backup "$HOME/fft-backup"
+```
+
+Use the same [directories](configuration.md#config-file-and-directories) as your server.
+[Docker](#docker) has separate instructions. No server connection or SQLite command is needed.
+
+Choose a dedicated directory on a local disk, outside both live directories. The directory can be new,
+empty or a previous backup made by this command. Don't add files to it or use a link for the destination.
+Each run replaces the previous snapshot at the same path. **Allow space for a second complete copy**
+while fft builds and checks the new one beside it. Use a filesystem with Unix permissions, such as
+APFS or ext4. fft refuses to publish a copy if the disk cannot enforce private permissions.
+
+On disks without atomic directory exchange, the destination can briefly disappear during replacement.
+If interrupted then, run the same command again. fft puts the previous copy back before making a new one.
+Leave the hidden `.fft-backup-…` staging directory beside the destination in place for recovery.
+
+**The local copy is unencrypted.** It includes private feed addresses, plugin options and your password hash
+if you set one. fft sets directories to mode 700 and files to 600. Use a private parent directory.
+Keep another copy on a different disk or machine, for example with [restic](#daily-backups-with-restic).
+Other backup tools work too. Run them after fft succeeds and finish before the next replacement.
+fft has no backup schedule, repository or retention policy of its own for these copies.
+
+| Inside the backup | Contents |
 | --- | --- |
-| Config | `config.toml` and your `plugins` |
-| Data | `fft.sqlite3` with feeds, articles, tags and what you read, the password hash, the Tailscale switch, `plugin-installs` with origins, hashes and approved hosts, and [automatic backups](#automatic-backups) |
+| `data/fft.sqlite3` | Feeds, articles, read and starred state, tags and the rest of the database, including committed changes still in the write-ahead log. fft checks the standalone copy with `PRAGMA quick_check` |
+| `data/` | Also `plugin-installs` with origins, hashes and approved hosts, `password.phc` and the Tailscale choice and port in `tailscale.json`. Running sessions belong to the old processes and are cleared |
+| `config/` | `config.toml` and the `plugins/` directory, including notes and subdirectories. If both directories are the same, as by default on macOS, these are in `data/` instead and there's no `config/` |
+| `subscriptions.opml` | [OPML export](cli.md#export-opml) from that database copy. Use it to import subscriptions separately |
+| `.fft-backup-v1` | Identifies a replaceable snapshot |
 
-Back up and restore managed plugin files and their install records together. A file without a record
-uses only the hosts in its declaration. Omitting its record can grant access you never approved.
-With Home Manager, also include any files installed separately through fft and their records.
+Optional files may be absent. Linked settings and plugins, including Home Manager files, become regular files.
+Keep the originals outside the backup directory. fft refuses to replace a backup that a live file links into.
+Use real subdirectories inside `plugins/`. fft refuses links to nested directories to avoid cycles.
+Lock files, temporary files, Finder metadata, [automatic backups](#automatic-backups) and earlier restores
+are left out. If `tailscale.json` is malformed, fft warns and omits it. Restoring uses the same defaults
+as the running reader. A file that can't be read still fails the backup.
+Avoid editing files by hand during the copy. fft coordinates plugin changes made through the reader and CLI.
 
-Keep backups private, as feed addresses and plugin options can contain passwords or tokens. The commands below create files that only
-you can read.
+**Keep managed plugins and their install records together.** A plugin without its record can use all the
+hosts it declares, including ones you never approved. fft rejects symbolic links to install records both
+when loading plugins and when backing up. Copying the linked record as a regular file could grant network
+access after restore. Never restore files from an untrusted backup.
 
-To keep only the list of feeds, in a format that other readers understand too, use
-[`fft export > subscriptions.opml`](cli.md#export-opml).
+## Daily backups with restic
 
-The commands work in the usual shells of macOS and Linux. Each block in parentheses stops at the first problem and says nothing about
-success then, so continue only if you see its last message. [Docker](#docker) has its own commands.
+Install [restic](https://restic.readthedocs.io/en/stable/020_installation.html). This example uses a dedicated
+[repository](https://restic.readthedocs.io/en/stable/030_preparing_a_new_repo.html) on a second disk.
+Replace `/Volumes/Backup` with its mount point, for example `/mnt/backup` on Linux. Make sure the disk is mounted.
+Create a private directory and a random password once, then save the password separately in a password manager.
+Losing it means losing access to the repository.
+
+```sh
+(
+  set -eu
+  umask 077
+  mkdir "$HOME/.fft-restic"
+  openssl rand -hex 32 > "$HOME/.fft-restic/password"
+)
+```
+
+Save the following as `~/.fft-restic/env`. Adjust the path so the job can find both executables
+(check with `command -v fft` and `command -v restic`). Include any custom `FFT_CONFIG_DIR` and
+`FFT_DATA_DIR` here as exports too.
+
+```sh
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+export RESTIC_REPOSITORY="/Volumes/Backup/fft-restic"
+export RESTIC_PASSWORD_FILE="$HOME/.fft-restic/password"
+```
+
+Initialize the repository once.
+
+```sh
+. "$HOME/.fft-restic/env"
+restic init
+```
+
+Save this script as `~/.fft-restic/daily`. The `&&` runs [restic backup](https://restic.readthedocs.io/en/stable/040_backup.html)
+only after a successful snapshot.
+
+```sh
+set -eu
+umask 077
+. "$HOME/.fft-restic/env"
+dir="$HOME/fft-backup"
+fft backup "$dir" && restic backup "$dir"
+```
+
+Run it once with `/bin/sh "$HOME/.fft-restic/daily"` and check the result with `restic snapshots`.
+Then choose a daily job below. Check the log and snapshots regularly.
+
+### macOS
+
+Save as `~/Library/LaunchAgents/local.fft.backup.plist`, replacing both occurrences of
+`/Users/alex` with your home directory. This runs at 19:30 while logged in.
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>local.fft.backup</string>
+  <key>ProgramArguments</key><array>
+    <string>/bin/sh</string><string>/Users/alex/.fft-restic/daily</string>
+  </array>
+  <key>StartCalendarInterval</key><dict>
+    <key>Hour</key><integer>19</integer>
+    <key>Minute</key><integer>30</integer>
+  </dict>
+  <key>StandardErrorPath</key><string>/Users/alex/.fft-restic/errors.log</string>
+</dict></plist>
+```
+
+Load the job with
+
+```sh
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/local.fft.backup.plist"
+```
+
+### Linux
+
+With cron running, add this line in `crontab -e` to run at 19:30 when the machine is awake.
+
+```cron
+30 19 * * * /bin/sh "$HOME/.fft-restic/daily" >>"$HOME/.fft-restic/daily.log" 2>&1
+```
+
+### Retention and checks
+
+Run these separately from the daily job. This [example policy](https://restic.readthedocs.io/en/stable/060_forget.html)
+keeps seven daily, five weekly and twelve monthly snapshots per host and path. Preview it first.
+The second command deletes snapshots outside the policy and reclaims space. Then
+[check the repository](https://restic.readthedocs.io/en/stable/045_working_with_repos.html).
+
+```sh
+. "$HOME/.fft-restic/env"
+restic forget --keep-daily 7 --keep-weekly 5 --keep-monthly 12 --dry-run
+restic forget --keep-daily 7 --keep-weekly 5 --keep-monthly 12 --prune
+restic check
+```
+
+### Retrieve a snapshot
+
+On a new computer, first recreate the environment file and private password file using the original password.
+List snapshots and [restore](https://restic.readthedocs.io/en/stable/050_restore.html) into a fresh directory.
+Use the original absolute path after the colon if your home directory changed. Replace `latest` with a snapshot ID
+to choose an earlier version.
+
+```sh
+. "$HOME/.fft-restic/env"
+restic snapshots
+backup=$(mktemp -d "$HOME/fft-recovered.XXXXXXXX") &&
+  restic restore "latest:$HOME/fft-backup" --target "$backup"
+```
+
+After success, keep this terminal open and use that `backup` variable in [Restore](#restore).
 
 ## Tell the shell where your library is
 
-Do this first in each terminal that you use for the steps below. On **Linux**:
+For restoring files, set the **destination** paths in each terminal. On Linux use
 
 ```sh
 config="${XDG_CONFIG_HOME:-$HOME/.config}/fft"
 data="${XDG_DATA_HOME:-$HOME/.local/share}/fft"
 ```
 
-On **macOS**:
+On macOS use
 
 ```sh
 config="$HOME/Library/Application Support/fft"
 data="$config"
 ```
 
-Compare them with `fft config`, and change them if you use other directories.
+Compare with `fft config` and adjust for custom directories. If both names refer to the same directory,
+use the same path for both. Otherwise use separate directories with neither inside the other.
 
-## Back up
+## Restore
 
-1. [Stop fft](deployment.md#stop-and-start), so that nothing changes meanwhile.
-2. Copy both directories to a new one in your home directory:
+Use the same fft version as for the backup or a later one. A later version upgrades the library on
+first use. [Stop fft](deployment.md#stop-and-start), pause backup jobs and
+[set the destination paths](#tell-the-shell-where-your-library-is).
+Keep fft stopped until all files are in place. Run the following blocks in order and stop on errors.
+With Home Manager, see [below](#home-manager).
 
-   ```sh
-   (
-     set -eu
-     umask 077
-     if pgrep -u "$(id -u)" -x fft; then echo "fft still runs. Stop it first."; exit 1; fi
-     test -s "$data/fft.sqlite3"
-     backup="$HOME/fft-backup-$(date +%Y%m%d-%H%M%S)"
-     mkdir "$backup"
-     cp -RL "$data" "$backup/data"
-     if [ "$config" != "$data" ] && [ -d "$config" ]; then cp -RL "$config" "$backup/config"; fi
-     test -s "$backup/data/fft.sqlite3"
-     echo "Backed up to $backup"
-   )
-   ```
+Skip the following assignment if you already set `backup` when retrieving a snapshot from restic.
+Otherwise set it to your local copy or a dated directory from the older stop-and-copy script.
 
-3. [Start fft again](deployment.md#stop-and-start), and copy the backup to another disk or machine.
+```sh
+backup="$HOME/fft-backup"
+```
 
-This copies the files themselves where you use links, such as a data directory on another disk or files from Home Manager.
-
-### While fft runs
-
-Don't copy `fft.sqlite3` while fft runs, as recent changes are in other files. The [`sqlite3`](https://sqlite.org/cli.html)
-command makes a correct copy, for example in a daily job. This replaces the previous copy only if the new one is complete:
+The following stages the files before moving the old directories aside. It handles both layouts,
+including a move between macOS and Linux. An older backup may contain SQLite side files. Keep
+them together with their database. For those older backups only, Python 3 clears any stale Tailscale
+process records before startup.
 
 ```sh
 (
   set -eu
   umask 077
-  copy="$HOME/fft-daily.sqlite3"
-  test -s "$data/fft.sqlite3"
-  rm -f "$copy.new"
-  sqlite3 "$data/fft.sqlite3" ".backup '$copy.new'"
-  test "$(sqlite3 "$copy.new" 'PRAGMA quick_check')" = ok
-  mv "$copy.new" "$copy"
-  echo "Copied to $copy"
+  if pgrep -u "$(id -u)" -x fft; then
+    echo "fft still runs. Stop it first."
+    exit 1
+  else
+    test "$?" -eq 1
+  fi
+  test -s "$backup/data/fft.sqlite3"
+  stamp=$(date +%Y%m%d-%H%M%S)
+  mkdir -p "$(dirname "$data")" "$(dirname "$config")"
+  new="$data.new-$stamp"
+  cfg="$config.new-$stamp"
+  mkdir "$new"
+  cp -R "$backup/data/." "$new/"
+  if [ ! -f "$backup/.fft-backup-v1" ] && [ -f "$new/tailscale.json" ]; then
+    python3 -c 'import json, sys
+p = sys.argv[1]
+with open(p) as f:
+    state = json.load(f)
+state["running"] = []
+with open(p, "w") as f:
+    json.dump(state, f)' "$new/tailscale.json"
+  fi
+  if [ "$config" != "$data" ]; then
+    mkdir "$cfg"
+    if [ -d "$backup/config" ]; then
+      cp -R "$backup/config/." "$cfg/"
+    else
+      for file in config.toml plugins; do
+        if [ -e "$new/$file" ]; then mv "$new/$file" "$cfg/"; fi
+      done
+    fi
+  elif [ -d "$backup/config" ]; then
+    for file in config.toml plugins; do
+      if [ -e "$backup/config/$file" ]; then
+        test ! -e "$new/$file"
+        cp -R "$backup/config/$file" "$new/"
+      fi
+    done
+  fi
+  test -s "$new/fft.sqlite3"
+  for dir in "$data" "$config"; do
+    test ! -e "$dir.old-$stamp" && test ! -L "$dir.old-$stamp" || exit 1
+  done
+  if [ -e "$data" ] || [ -L "$data" ]; then mv "$data" "$data.old-$stamp"; fi
+  mv "$new" "$data"
+  if [ "$config" != "$data" ]; then
+    if [ -e "$config" ] || [ -L "$config" ]; then mv "$config" "$config.old-$stamp"; fi
+    mv "$cfg" "$config"
+  fi
+  echo "Restored. Previous directories have the suffix .old-$stamp"
 )
 ```
 
-This database copy excludes the password, settings, plugin files and install records.
+Only after the success message, check feeds with `fft list` and [start fft again](deployment.md#stop-and-start).
+If the swap stopped partway through, leave fft stopped and finish both moves or undo both.
+To undo, stop fft, move the restored directories aside and give the `.old-` directories their original names.
+A link at the destination moves aside like a directory. Its original target remains unchanged.
+Delete the old copies only after checking the restored reader.
 
-## Restore
+### Home Manager
 
-Use the same version of fft as for the backup, or a later one, which upgrades the library when it starts. If Home Manager supplies all your settings and plugins, [restore only the database](#only-the-database).
-
-1. [Stop fft](deployment.md#stop-and-start).
-2. Say which backup to use, with your own name here:
-
-   ```sh
-   backup="$HOME/fft-backup-20261219-180000"
-   ```
-
-3. Put a copy of it in place. The current directories get another name, so nothing is lost:
-
-   ```sh
-   (
-     set -eu
-     umask 077
-     if pgrep -u "$(id -u)" -x fft; then echo "fft still runs. Stop it first."; exit 1; fi
-     test -s "$backup/data/fft.sqlite3"
-     stamp=$(date +%Y%m%d-%H%M%S)
-     mkdir -p "$(dirname "$data")" "$(dirname "$config")"
-     cp -R "$backup/data" "$data.new-$stamp"
-     if [ -d "$backup/config" ]; then cp -R "$backup/config" "$config.new-$stamp"; fi
-     if [ -e "$data" ]; then mv "$data" "$data.old-$stamp"; fi
-     mv "$data.new-$stamp" "$data"
-     if [ -d "$backup/config" ]; then
-       if [ -e "$config" ]; then mv "$config" "$config.old-$stamp"; fi
-       mv "$config.new-$stamp" "$config"
-     fi
-     test -s "$data/fft.sqlite3"
-     echo "Restored. The previous files are in directories ending in .old-$stamp"
-   )
-   ```
-
-4. Only after this message, run `fft list` and check that your feeds are there.
-5. [Start fft again](deployment.md#stop-and-start). Once the reader looks right, you can delete the directories ending in `.old-` and the time.
-
-To undo it, stop fft and give the `.old-` directories their earlier names back. If the data directory was a link, the restored one is a
-real directory in its place, and the library that the link led to is unchanged. A backup from a Mac has `config.toml` and `plugins` in
-`data`. On Linux, move them to the config directory.
+The full restore makes regular files even where Home Manager supplied links. Before activating
+[Home Manager](nix.md) again, move aside only the restored files it manages, so it can put back
+the links. Use the matching Nix configuration. Leave plugins installed through fft in place with
+their restored approvals. If all other files and approvals are already in place, you can
+[restore just the database](#only-the-database) instead.
 
 ### Only the database
 
-This restores a single database, such as `fft-daily.sqlite3` or an [automatic backup](#automatic-backups). [Stop fft](deployment.md#stop-and-start)
-and say which file to use, with your own name here:
+For a standalone database from `fft backup`, the old SQLite recipe or an [automatic backup](#automatic-backups),
+[stop fft](deployment.md#stop-and-start), [set your paths](#tell-the-shell-where-your-library-is) and select the file.
+This leaves settings, password and plugins unchanged. Never use this for a raw database with an accompanying WAL.
 
 ```sh
-database="$HOME/fft-daily.sqlite3"
+database="$HOME/fft-backup/data/fft.sqlite3"
 ```
 
 Then put a copy of it in place. The current files move to a new directory beside it, as their `-wal` and `-shm` files must never be
@@ -142,7 +288,12 @@ combined with another database:
 (
   set -eu
   umask 077
-  if pgrep -u "$(id -u)" -x fft; then echo "fft still runs. Stop it first."; exit 1; fi
+  if pgrep -u "$(id -u)" -x fft; then
+    echo "fft still runs. Stop it first."
+    exit 1
+  else
+    test "$?" -eq 1
+  fi
   test -s "$database"
   mkdir -p "$data"
   old="$data/old-$(date +%Y%m%d-%H%M%S)"
@@ -160,6 +311,7 @@ Only after this message, check with `fft list` and [start fft again](deployment.
 
 ## Docker
 
+These commands use a stopped container and its two volumes. Keep the unencrypted archive private.
 Run these in the directory with `compose.yaml`. If you use [Tailscale Serve](deployment.md#docker-over-tailscale), stop it first with Ctrl-C, and start
 it again at the end. Both use the small `busybox` image to reach the volumes.
 

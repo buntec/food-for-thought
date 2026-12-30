@@ -14,6 +14,9 @@ use thiserror::Error;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use tokio::task::spawn_blocking;
 
+mod library_backup;
+pub use library_backup::backup_library;
+
 const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/001_init.sql"),
     include_str!("../../migrations/002_feeds.sql"),
@@ -438,14 +441,7 @@ fn backup(reader: &Connection, dir: &Path) -> Result<Snapshot> {
     let temp = tempfile::Builder::new()
         .prefix(TEMP_PREFIX)
         .tempfile_in(&dir)?;
-    reader.backup(
-        rusqlite::MAIN_DB,
-        temp.path(),
-        rusqlite::backup::NO_PROGRESS,
-    )?;
-    // A copy inherits WAL mode. Make it standalone so read-only inspection
-    // doesn't leave -wal and -shm files behind after rotation.
-    Connection::open(temp.path())?.pragma_update(None, "journal_mode", "DELETE")?;
+    standalone_copy(reader, temp.path())?;
     let path = dir.join(format!("fft-{next}.sqlite3"));
     temp.persist_noclobber(&path).map_err(|err| err.error)?;
     let obsolete = previous
@@ -455,6 +451,14 @@ fn backup(reader: &Connection, dir: &Path) -> Result<Snapshot> {
         .map(|(_, path)| path)
         .collect();
     Ok(Snapshot { path, obsolete })
+}
+
+fn standalone_copy(reader: &Connection, path: &Path) -> Result<()> {
+    reader.backup(rusqlite::MAIN_DB, path, rusqlite::backup::NO_PROGRESS)?;
+    // A copy inherits WAL mode. Make it standalone so read-only inspection
+    // doesn't leave -wal and -shm files behind after rotation.
+    Connection::open(path)?.pragma_update(None, "journal_mode", "DELETE")?;
+    Ok(())
 }
 
 #[cfg(test)]
