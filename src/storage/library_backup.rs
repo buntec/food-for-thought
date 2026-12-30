@@ -426,13 +426,13 @@ fn check_target(dir: &Path) -> io::Result<bool> {
     let Some(first) = entries.next().transpose()? else {
         return Ok(false);
     };
+    check_tree(dir, Directory::Root, Tree::Previous)?;
     if first.file_name() == ".DS_Store"
         && first.file_type()?.is_file()
         && entries.next().transpose()?.is_none()
     {
         return Ok(true);
     }
-    check_tree(dir, Directory::Root, Tree::Previous)?;
     if !dir.join(MARKER).is_file()
         || !dir.join("data").join(DATABASE).is_file()
         || !dir.join(OPML).is_file()
@@ -456,10 +456,27 @@ enum Tree {
     Interrupted,
 }
 
+// Finder can lock a file even when its directory is writable. An exchange
+// would succeed, then cleanup would fail partway through deleting the old copy.
+#[cfg(target_os = "macos")]
+fn check_unlocked(path: &Path) -> io::Result<()> {
+    use std::os::macos::fs::MetadataExt as _;
+    let flags = path.symlink_metadata()?.st_flags();
+    if flags & (libc::UF_IMMUTABLE | libc::SF_IMMUTABLE | libc::UF_APPEND | libc::SF_APPEND) != 0 {
+        return Err(io::Error::other(format!(
+            "unlock {} before replacing the backup",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
 // Only an interrupted copy in the staging area can have SQLite side files.
 fn check_tree(dir: &Path, kind: Directory, tree: Tree) -> io::Result<()> {
     use Directory::*;
     if tree == Tree::Previous {
+        #[cfg(target_os = "macos")]
+        check_unlocked(dir)?;
         access(dir, Access::WRITE_OK | Access::EXEC_OK).map_err(io::Error::from)?;
     }
     for entry in fs::read_dir(dir)? {
@@ -482,6 +499,10 @@ fn check_tree(dir: &Path, kind: Directory, tree: Tree) -> io::Result<()> {
         }
         if !ty.is_file() {
             return Err(unrelated(&path));
+        }
+        #[cfg(target_os = "macos")]
+        if tree == Tree::Previous {
+            check_unlocked(&path)?;
         }
         if tree != Tree::New && child == ".DS_Store" {
             continue;

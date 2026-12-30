@@ -473,3 +473,41 @@ fn replacement_cannot_break_a_live_link_to_the_previous_backup() {
     assert_eq!(fs::read(alias).unwrap(), PLUGIN);
     assert!(!dir.join("config/plugins/alias.lua").exists());
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn finder_lock_stops_replacement_before_publication() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let dir = root.join("backup");
+    success(fft(root).arg("list"));
+    fs::create_dir(root.join("config")).unwrap();
+    let settings = root.join("config/config.toml");
+    fs::write(&settings, "port = 1234").unwrap();
+    success(fft(root).arg("backup").arg(&dir));
+    fs::write(&settings, "port = 5678").unwrap();
+    let flags = |flag: &str, path: &Path| {
+        assert!(
+            Command::new("chflags")
+                .args(["-R", flag])
+                .arg(path)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    flags("uchg", &dir.join("data/fft.sqlite3"));
+    let result = fft(root).arg("backup").arg(&dir).output();
+    flags("nouchg", root);
+    let result = result.unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&result.stderr).contains("fft.sqlite3"),
+        "{result:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("config/config.toml")).unwrap(),
+        "port = 1234"
+    );
+    success(fft(root).arg("backup").arg(&dir));
+}
