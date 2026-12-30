@@ -108,7 +108,7 @@ For a repeatable example, run `just test-browser hackernews.browser.ts` from a
 [development checkout](development.md), or start a temporary library yourself.
 For the manual sample, you need Python 3 and free ports 8000 and 3001. In a fresh terminal
 at the repository root, [build fft from this checkout](development.md#standalone-release).
-An installed release may lack **Install a plugin…** even if it shows the same version number.
+Releases before 0.4.0 lack **Install a plugin…**.
 
 ```sh
 just build

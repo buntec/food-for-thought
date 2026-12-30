@@ -2,6 +2,25 @@
 
 See the [release and upgrade policy](docs/releases.md).
 
+## 0.4.0 (2026-12-30)
+
+The library stays at schema 18. Plugin API 1 gains an optional `description`, and existing plugins keep working.
+
+- [Install plugins in the reader](docs/getting-started.md#install-a-plugin) from a file or a web address. Before anything is saved, fft
+  shows the source code, the hosts the plugin may contact, where it's in use and which stored values an update would delete.
+- [Turn plugins on or off for a feed](docs/plugins.md#turn-plugins-on-or-off-for-a-feed) in its **Plugins…** dialog, set their options
+  and change their order. If the list changed in the meantime, fft shows both versions instead of overwriting one.
+- [Fill in values for existing articles](docs/getting-started.md#fill-in-values-for-existing-articles) from the reader, after a preview.
+- **Settings** → **Manage plugins…** [checks for updates, shows problems and removes unused plugins](docs/plugins.md#manage-installed-plugins).
+  It also sets the plugins that [run on every feed](docs/plugins.md#run-plugins-on-every-feed).
+- `fft plugin install`, `fft plugin update` and `fft plugin remove` [do the same from the command line](docs/cli.md#install-update-or-remove-a-plugin).
+- Plugins installed this way can only contact the hosts you approved. Plugins you copied into the `plugins` folder yourself
+  keep access to the hosts they declare until you install them through fft.
+- [Rank Hacker News stories](docs/hackernews.md) by points and comments using only the reader.
+- The example plugins moved to [examples/plugins](examples/plugins/).
+- The reader API [installs and removes plugins, fills in article fields](docs/api.md) and rejects outdated changes to plugin lists
+  that send the new `X-Transform-Revision` header.
+
 ## 0.3.0 (2026-12-28)
 
 The library moves to schema 18. Plugin API 1 gains article fields, and existing plugins keep working.
