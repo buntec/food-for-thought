@@ -43,17 +43,19 @@ impl Storage {
     /// Sources other than plain feeds have no address that another reader could use.
     /// They go into the head as elements of fft's own, which other readers ignore.
     pub async fn export_opml(&self) -> Result<String, StorageError> {
-        let (folders, feeds) = self
-            .read(|db| {
-                // Both queries must see the same library.
-                let tx = db.unchecked_transaction()?;
-                let feeds = tx
-                    .prepare("SELECT * FROM feeds ORDER BY id")?
-                    .query_map([], |row| Ok((feed(row)?, row.get("custom_title")?)))?
-                    .collect::<rusqlite::Result<Vec<(Feed, Option<String>)>>>()?;
-                Ok((folders(&tx)?, feeds))
-            })
-            .await?;
+        self.read(Self::export_from).await
+    }
+
+    pub(crate) fn export_from(db: &rusqlite::Connection) -> rusqlite::Result<String> {
+        // Both queries must see the same library. Release the snapshot before rendering.
+        let (folders, feeds) = {
+            let tx = db.unchecked_transaction()?;
+            let feeds = tx
+                .prepare("SELECT * FROM feeds ORDER BY id")?
+                .query_map([], |row| Ok((feed(row)?, row.get("custom_title")?)))?
+                .collect::<rusqlite::Result<Vec<(Feed, Option<String>)>>>()?;
+            (folders(&tx)?, feeds)
+        };
         let mut out = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
              <opml version=\"2.0\" xmlns:fft=\"{NAMESPACE}\">\n  <head>\n    \

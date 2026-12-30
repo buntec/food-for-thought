@@ -34,6 +34,9 @@ everyone else on the network are not.
   use these on a machine shared with people you don't trust. A `password` listener on its own doesn't help there unless
   you also [replace the local one](docs/configuration.md#listeners).
 - Backups and the database aren't encrypted. They and OPML exports contain private feed addresses and plugin options, such as tokens.
+  [Full snapshots](docs/backup.md) also contain the password hash and copies of linked settings and plugins.
+  Keep them in a private directory, encrypt off-machine copies and restore only trusted snapshots.
+  Keep plugins with their matching install records to preserve approved hosts. Running Tailscale sessions are excluded.
   Recordings from `fft plugin test --save` contain the pages and addresses that the plugin requested.
 - OPML files are trusted like addresses you type. They can contain feeds on your own network.
 

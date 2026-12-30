@@ -15,6 +15,7 @@
 | `fft entries`, `fft search` | Show the [latest](#list-articles) articles, or [find](#search-articles) some |
 | `fft show` | Print [an article](#show-an-article) as text or HTML, without marking it read |
 | `fft read`, `fft unread`, `fft star`, `fft unstar` | Mark articles [read or starred](#read-and-star-articles), by ID or all in a feed, folder or tag |
+| `fft backup DIR` | [Save the whole library](#back-up-the-library) while the server runs |
 | `fft import`, `fft export` | Read and write feeds and folders as [OPML](#import-opml) |
 | `fft folder` | Manage [folders](#folders): `list`, `create`, `rename`, `move` and `delete` |
 | `fft tags`, `fft tag` | List and edit [tags](#tags) |
@@ -452,6 +453,20 @@ With `--json`, `list` returns an array with `id`, `name`, `feeds` and `unread`. 
 returns `id`, `created` and `name`, `rename` returns `id` and `name`, `delete` returns the ID in
 `deleted`, and `move` returns the moved `feeds` and the `folder_id` (null for `--none`).
 
+## Back up the library
+
+```sh
+fft backup "$HOME/fft-backup"
+```
+
+Creates or replaces a [local backup](backup.md) including the database, settings, password hash,
+plugins, approvals and a separate OPML export. Use a new or empty directory or a previous
+snapshot made by this command, outside the live directories. Allow space for both copies.
+The snapshot is private but unencrypted. Use another tool to store it elsewhere.
+
+The command prints the destination, or `{"path":"…"}` with `--json`. It exits with 1 on failure,
+including a missing library. It doesn't load settings, initialize a library or run upgrades.
+
 ## Export OPML
 
 `fft export > subscriptions.opml` writes all feeds and folders to stdout, also with `--json`.
@@ -619,7 +634,7 @@ An unknown feed, folder or tag fails with exit 1.
 
 ## Output and exit codes
 
-With `--json`, commands for feeds, articles and plugins and `fft config` print JSON and don't ask anything. Results go to stdout and errors to stderr,
+With `--json`, commands for feeds, articles and plugins, `fft backup` and `fft config` print JSON and don't ask anything. Results go to stdout and errors to stderr,
 as an object with `error`. These commands differ:
 
 - `fft export` still prints OPML.

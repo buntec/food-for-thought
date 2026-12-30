@@ -2,6 +2,11 @@
 
 See the [release and upgrade policy](docs/releases.md).
 
+## Unreleased
+
+- [Back up the whole library](docs/backup.md) with `fft backup DIR` while the reader runs. The guide shows how to
+  keep encrypted snapshots with restic and restore them on macOS and Linux.
+
 ## 0.4.0 (2026-12-30)
 
 The library stays at schema 18. Plugin API 1 gains an optional `description`, and existing plugins keep working.
