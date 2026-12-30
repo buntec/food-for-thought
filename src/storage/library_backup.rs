@@ -121,13 +121,39 @@ fn contains(root: &Path, path: &Path) -> io::Result<bool> {
     let id = identity(base)?;
     for ancestor in path.ancestors() {
         if ancestor.try_exists()? && identity(ancestor)? == id {
-            return Ok(path
-                .strip_prefix(ancestor)
-                .unwrap()
-                .starts_with(root.strip_prefix(base).unwrap()));
+            return missing_prefix(
+                base,
+                root.strip_prefix(base).unwrap(),
+                path.strip_prefix(ancestor).unwrap(),
+            );
         }
     }
     Ok(false)
+}
+
+// No inode exists for these components yet. For ambiguous spellings, let the
+// destination filesystem decide how it treats case and Unicode normalization.
+// Use an isolated probe so neither of the paths being checked is created.
+fn missing_prefix(base: &Path, prefix: &Path, candidate: &Path) -> io::Result<bool> {
+    let mut names = candidate.iter();
+    for name in prefix {
+        let Some(other) = names.next() else {
+            return Ok(false);
+        };
+        if name == other {
+            continue;
+        }
+        if name.is_ascii() && other.is_ascii() && !name.eq_ignore_ascii_case(other) {
+            return Ok(false);
+        }
+        let probe = tempfile::tempdir_in(base)?;
+        fs::set_permissions(probe.path(), Permissions::from_mode(0o700))?;
+        File::create_new(probe.path().join(name))?;
+        if !probe.path().join(other).try_exists()? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn identity(path: &Path) -> io::Result<(u64, u64)> {

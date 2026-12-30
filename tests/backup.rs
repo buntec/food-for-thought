@@ -424,3 +424,29 @@ fn malformed_tailscale_settings_warn_but_unreadable_files_fail() {
     fs::create_dir_all(root.join("config/config.toml")).unwrap();
     assert!(failure(fft(root).arg("backup").arg(&dir), 1).contains("config.toml"));
 }
+
+#[test]
+fn missing_config_uses_the_disks_filename_comparison() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    success(fft(root).arg("list"));
+    let probe = root.join("probe");
+    fs::create_dir(&probe).unwrap();
+    for (config, spelling) in [("config", "CONFIG"), ("café", "cafe\u{301}")] {
+        fs::create_dir(probe.join(config)).unwrap();
+        if !probe.join(spelling).exists() {
+            continue;
+        }
+        for dir in [root.join(spelling), root.join(spelling).join("subdir")] {
+            let error = failure(
+                fft(root)
+                    .env("FFT_CONFIG_DIR", root.join(config))
+                    .arg("backup")
+                    .arg(dir),
+                1,
+            );
+            assert!(error.contains("overlaps"), "{error}");
+            assert!(!root.join(config).exists());
+        }
+    }
+}
