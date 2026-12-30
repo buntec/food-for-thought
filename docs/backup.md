@@ -35,7 +35,7 @@ fft has no backup schedule, repository or retention policy of its own for these 
 | `subscriptions.opml` | [OPML export](cli.md#export-opml) from that database copy. Use it to import subscriptions separately |
 | `.fft-backup-v1` | Identifies a replaceable snapshot |
 
-Optional files may be absent. Linked files, including Home Manager settings, become regular files.
+Optional files may be absent. Linked settings and plugins, including Home Manager files, become regular files.
 Keep the originals outside the backup directory. fft refuses to replace a backup that a live file links into.
 Use real subdirectories inside `plugins/`. fft refuses links to nested directories to avoid cycles.
 Lock files, temporary files, Finder metadata, [automatic backups](#automatic-backups) and earlier restores
@@ -44,7 +44,9 @@ as the running reader. A file that can't be read still fails the backup.
 Avoid editing files by hand during the copy. fft coordinates plugin changes made through the reader and CLI.
 
 **Keep managed plugins and their install records together.** A plugin without its record can use all the
-hosts it declares, including ones you never approved. Never restore files from an untrusted backup.
+hosts it declares, including ones you never approved. fft rejects symbolic links to install records both
+when loading plugins and when backing up. Copying the linked record as a regular file could grant network
+access after restore. Never restore files from an untrusted backup.
 
 ## Daily backups with restic
 

@@ -511,3 +511,32 @@ fn finder_lock_stops_replacement_before_publication() {
     );
     success(fft(root).arg("backup").arg(&dir));
 }
+
+#[test]
+fn backup_cannot_activate_a_linked_host_approval() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let dir = root.join("backup");
+    success(fft(root).arg("list"));
+    success(fft(root).arg("backup").arg(&dir));
+    let source = root.join("demo.lua");
+    fs::write(&source, PLUGIN).unwrap();
+    success(fft(root).args(["plugin", "install", "--yes"]).arg(&source));
+    let record = root.join("data/plugin-installs/demo.json");
+    let linked = root.join("record");
+    fs::rename(&record, &linked).unwrap();
+    symlink(&linked, &record).unwrap();
+    let list = success(fft(root).args(["plugin", "list", "--json"]));
+    let plugin = &serde_json::from_str::<Value>(&list).unwrap()[0];
+    assert_eq!(plugin["state"], "unavailable");
+    assert!(plugin["approved_hosts"].is_null());
+
+    let error = failure(fft(root).arg("backup").arg(&dir), 1);
+    assert!(
+        error.contains("demo.json") && error.contains("regular file"),
+        "{error}"
+    );
+    assert!(dir.join("data/fft.sqlite3").is_file());
+    assert!(!dir.join("config/plugins/demo.lua").exists());
+    assert!(!dir.join("data/plugin-installs/demo.json").exists());
+}

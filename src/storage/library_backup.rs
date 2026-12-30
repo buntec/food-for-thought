@@ -408,6 +408,13 @@ fn copy_directory(src: &Path, dst: &Path, kind: Directory, target: &Path) -> io:
                 copy_file(&path, &destination, target)?;
             }
         } else if kind == Directory::Records && record_file(&path) {
+            // Match plugins::files::read_record. Following a link would turn
+            // a rejected record into valid network permissions on restore.
+            if !entry.file_type().map_err(copy_error(&path))?.is_file() {
+                return Err(copy_error(&path)(io::Error::other(
+                    "restore the plugin install record as a regular file first",
+                )));
+            }
             copy_file(&path, &destination, target)?;
         }
     }
