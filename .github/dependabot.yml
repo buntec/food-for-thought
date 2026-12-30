@@ -10,6 +10,11 @@ updates:
     groups:
       cargo:
         update-types: [minor, patch]
+    ignore:
+      # feed-rs 3 unescapes some entry content twice, which damages it:
+      # https://github.com/feed-rs/feed-rs/issues/341
+      - dependency-name: feed-rs
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: npm
     directory: /frontend
