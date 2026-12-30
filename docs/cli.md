@@ -466,6 +466,8 @@ The snapshot is private but unencrypted. Use another tool to store it elsewhere.
 
 The command prints the destination, or `{"path":"…"}` with `--json`. It exits with 1 on failure,
 including a missing library. It doesn't load settings, initialize a library or run upgrades.
+If it skips malformed Tailscale state it succeeds and prints a warning on stderr
+(`{"warning":"…"}` with `--json`).
 
 ## Export OPML
 

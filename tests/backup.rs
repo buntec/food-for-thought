@@ -227,9 +227,9 @@ fn shared_directories_replacement_and_failed_copy() {
     let old = fs::read(dir.join("data/fft.sqlite3")).unwrap();
     success(fft(root).args(["folder", "create", "changed"]));
     fs::write(data.join("config.toml"), "port = 1234").unwrap();
-    fs::write(data.join("tailscale.json"), "private-token").unwrap();
+    symlink(root.join("missing"), data.join("plugins/broken.lua")).unwrap();
     let error = failure(fft(root).arg("backup").arg(&dir), 1);
-    assert!(!error.contains("private-token"));
+    assert!(error.contains("plugins/broken.lua"), "{error}");
     assert_eq!(fs::read(dir.join("data/fft.sqlite3")).unwrap(), old);
     assert_eq!(
         fs::read_to_string(dir.join("data/config.toml")).unwrap(),
@@ -278,7 +278,8 @@ fn missing_library_usage_errors_and_unsafe_destinations() {
     let backup = root.join("saved");
     success(fft(root).arg("backup").arg(&backup));
     fs::write(backup.join("data/user-file"), "mine").unwrap();
-    failure(fft(root).arg("backup").arg(&backup), 1);
+    let error = failure(fft(root).arg("backup").arg(&backup), 1);
+    assert!(error.contains("saved/data/user-file"), "{error}");
     assert_eq!(
         fs::read_to_string(backup.join("data/user-file")).unwrap(),
         "mine"
@@ -319,10 +320,107 @@ fn interrupted_while_waiting_for_installer_recovers_only_its_own_staging_tree() 
     fs::create_dir(&unrelated).unwrap();
     let link = work.join("snapshot/data/plugins");
     symlink(&unrelated, &link).unwrap();
-    failure(fft(root).arg("backup").arg(&dir), 1);
+    let error = failure(fft(root).arg("backup").arg(&dir), 1);
+    assert!(
+        error.contains(".fft-backup-") && error.contains("snapshot/data/plugins"),
+        "{error}"
+    );
     assert!(link.is_symlink());
     fs::remove_file(&link).unwrap();
+    fs::write(work.join(".DS_Store"), "finder").unwrap();
+    fs::write(work.join("snapshot/data/.DS_Store"), "finder").unwrap();
     success(fft(root).arg("backup").arg(&dir));
     assert!(!work.exists());
     assert!(unrelated.is_dir());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn firmlink_aliases_cannot_bypass_overlap_or_split_a_shared_library() {
+    let tmp = tempfile::tempdir_in("/private/tmp").unwrap();
+    let root = tmp.path();
+    let alias = Path::new("/System/Volumes/Data").join(root.strip_prefix("/").unwrap());
+    success(fft(root).arg("list"));
+    assert!(alias.join("data/fft.sqlite3").exists());
+    for path in [
+        alias.join("data/inside"),
+        alias.join("config/new/dir"),
+        alias.clone(),
+    ] {
+        let error = failure(fft(root).arg("backup").arg(&path), 1);
+        assert!(error.contains("overlaps"), "{error}");
+    }
+    assert!(!root.join("data/inside").exists());
+    assert!(!root.join("config").exists());
+    let dir = root.join("backup");
+    success(
+        fft(root)
+            .env("FFT_CONFIG_DIR", alias.join("data"))
+            .arg("backup")
+            .arg(&dir),
+    );
+    assert!(!dir.join("config").exists());
+}
+
+#[test]
+fn complete_plugin_tree_and_finder_metadata() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let dir = root.join("backup");
+    let plugins = root.join("config/plugins");
+    let saved = dir.join("config/plugins");
+    success(fft(root).arg("list"));
+    fs::create_dir_all(plugins.join("lib")).unwrap();
+    fs::create_dir(plugins.join("x.lua")).unwrap();
+    fs::write(plugins.join("notes.md"), "notes").unwrap();
+    fs::write(plugins.join("lib/a.lua"), PLUGIN).unwrap();
+    fs::write(plugins.join("lib/.fft-temp"), "temporary").unwrap();
+    fs::write(plugins.join("lib/.DS_Store"), "finder").unwrap();
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join(".DS_Store"), "finder").unwrap();
+    success(fft(root).arg("backup").arg(&dir));
+    for path in [&dir, &dir.join("data"), &saved, &saved.join("lib")] {
+        fs::write(path.join(".DS_Store"), "finder").unwrap();
+    }
+    success(fft(root).arg("backup").arg(&dir));
+    assert_eq!(fs::read(saved.join("lib/a.lua")).unwrap(), PLUGIN);
+    assert_eq!(fs::read_to_string(saved.join("notes.md")).unwrap(), "notes");
+    assert!(saved.join("x.lua").is_dir());
+    assert!(!saved.join("lib/.fft-temp").exists());
+    assert!(!saved.join("lib/.DS_Store").exists());
+    check_modes(&dir);
+    symlink(root.join("data"), dir.join(".DS_Store")).unwrap();
+    let error = failure(fft(root).arg("backup").arg(&dir), 1);
+    assert!(error.contains(".DS_Store"), "{error}");
+}
+
+#[test]
+fn malformed_tailscale_settings_warn_but_unreadable_files_fail() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let dir = root.join("backup");
+    success(fft(root).arg("list"));
+    let state = root.join("data/tailscale.json");
+    fs::write(&state, r#"{"enabled":"private-token"}"#).unwrap();
+    for json in [false, true] {
+        let mut cmd = fft(root);
+        if json {
+            cmd.arg("--json");
+        }
+        let out = cmd.arg("backup").arg(&dir).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let warning = String::from_utf8(out.stderr).unwrap();
+        assert!(warning.contains("tailscale.json") && !warning.contains("private-token"));
+        if json {
+            assert!(serde_json::from_str::<Value>(&warning).unwrap()["warning"].is_string());
+        }
+        assert!(!dir.join("data/tailscale.json").exists());
+    }
+    fs::remove_file(&state).unwrap();
+    fs::create_dir(&state).unwrap();
+    assert!(failure(fft(root).arg("backup").arg(&dir), 1).contains("tailscale.json"));
+    assert!(dir.join("data/fft.sqlite3").is_file());
+    fs::remove_dir(&state).unwrap();
+    fs::create_dir_all(root.join("config/config.toml")).unwrap();
+    assert!(failure(fft(root).arg("backup").arg(&dir), 1).contains("config.toml"));
 }

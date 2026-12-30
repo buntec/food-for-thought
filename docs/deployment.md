@@ -44,7 +44,8 @@ restarts the service, for example after config changes or an
 
 ### Stop and start
 
-A backup or upgrade needs fft stopped. How depends on how you run it:
+Leave fft running for [`fft backup DIR`](backup.md). Stop it before a restore, an upgrade or
+a [Docker backup](backup.md#docker). Use the commands for your installation.
 
 | You run fft | Stop | Start again |
 | --- | --- | --- |

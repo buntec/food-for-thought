@@ -137,8 +137,19 @@ fn run(cli: Cli) -> Result<(), CliError> {
             .map_err(|e| CliError::Message(format!("service: {e}")));
     }
     if let Command::Backup { dir } = &cli.command {
-        fft_core::storage::backup_library(&paths, dir)
+        let warning = fft_core::storage::backup_library(&paths, dir)
             .map_err(|e| CliError::Message(format!("backup failed: {e}")))?;
+        if let Some(warning) = warning {
+            if cli.json {
+                writeln!(
+                    io::stderr().lock(),
+                    "{}",
+                    serde_json::json!({"warning": warning})
+                )?;
+            } else {
+                writeln!(io::stderr().lock(), "fft: warning: {warning}")?;
+            }
+        }
         let mut out = io::stdout().lock();
         if cli.json {
             writeln!(

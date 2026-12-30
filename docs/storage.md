@@ -24,9 +24,12 @@ exports OPML from the copy. It preserves the Tailscale choice and port but clear
 that would be unsafe to act on after restore.
 
 The destination parent is locked across backup jobs. A private, marked staging directory
-beside the target holds the new tree until publication. An atomic no-replace rename or
-directory exchange publishes it. If interrupted, the next run for that path checks and
-removes its own staging tree under the same lock. See [restore](backup.md#restore) for both layouts.
+beside the target holds the new tree until publication. Check overlap using canonical
+paths and the device and inode of existing directories, including ancestors. Publish with
+a rename for missing or empty destinations and atomic exchange for replacements where
+supported. Otherwise rename the previous copy into a separate slot in staging, then
+rename the new tree into place. On failure or the next run after interruption, restore
+that previous copy if the target is missing before cleaning up staging under the same lock. See [restore](backup.md#restore) for both layouts.
 
 ## Backups before upgrades
 

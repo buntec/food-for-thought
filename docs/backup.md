@@ -14,8 +14,12 @@ Use the same [directories](configuration.md#config-file-and-directories) as your
 Choose a dedicated directory on a local disk, outside both live directories. The directory can be new,
 empty or a previous backup made by this command. Don't add files to it or use a link for the destination.
 Each run replaces the previous snapshot at the same path. **Allow space for a second complete copy**
-while fft builds and checks the new one beside it. Use a filesystem with Unix permissions and atomic
-directory exchange, such as APFS or ext4.
+while fft builds and checks the new one beside it. Use a filesystem with Unix permissions, such as
+APFS or ext4. fft refuses to publish a copy if the disk cannot enforce private permissions.
+
+On disks without atomic directory exchange, the destination can briefly disappear during replacement.
+If interrupted then, run the same command again. fft puts the previous copy back before making a new one.
+Leave the hidden `.fft-backup-…` staging directory beside the destination in place for recovery.
 
 **The local copy is unencrypted.** It includes private feed addresses, plugin options and your password hash
 if you set one. fft sets directories to mode 700 and files to 600. Use a private parent directory.
@@ -27,12 +31,15 @@ fft has no backup schedule, repository or retention policy of its own for these 
 | --- | --- |
 | `data/fft.sqlite3` | Feeds, articles, read and starred state, tags and the rest of the database, including committed changes still in the write-ahead log. fft checks the standalone copy with `PRAGMA quick_check` |
 | `data/` | Also `plugin-installs` with origins, hashes and approved hosts, `password.phc` and the Tailscale choice and port in `tailscale.json`. Running sessions belong to the old processes and are cleared |
-| `config/` | `config.toml` and `plugins/*.lua`. If both directories are the same, as by default on macOS, these are in `data/` instead and there's no `config/` |
+| `config/` | `config.toml` and the `plugins/` directory, including notes and subdirectories. If both directories are the same, as by default on macOS, these are in `data/` instead and there's no `config/` |
 | `subscriptions.opml` | [OPML export](cli.md#export-opml) from that database copy. Use it to import subscriptions separately |
 | `.fft-backup-v1` | Identifies a replaceable snapshot |
 
 Optional files may be absent. Linked files, including Home Manager settings, become regular files.
-Lock files, temporary files, [automatic backups](#automatic-backups) and earlier restores are left out.
+Use real subdirectories inside `plugins/`. fft refuses links to nested directories to avoid cycles.
+Lock files, temporary files, Finder metadata, [automatic backups](#automatic-backups) and earlier restores
+are left out. If `tailscale.json` is malformed, fft warns and omits it. Restoring uses the same defaults
+as the running reader. A file that can't be read still fails the backup.
 Avoid editing files by hand during the copy. fft coordinates plugin changes made through the reader and CLI.
 
 **Keep managed plugins and their install records together.** A plugin without its record can use all the

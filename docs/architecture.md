@@ -44,7 +44,7 @@ Every food-for-thought epic holds a copy of this file. Epic E26 commits it to th
 - One dedicated writer and a small pool of readers behind an async wrapper.
 - WAL mode and a busy timeout, so the CLI and server can share the file. It must be on a local disk.
 - Scheduled and manual refreshes use the same per-feed OS file lock in the data directory. Hold it from the final eligibility check through commit. A process exit releases ownership even after a crash. Leave lock files in place so all processes lock the same file.
-- [`fft backup DIR`](backup.md) pins a read transaction under the shared plugin lock. Release the lock before SQLite copies the database. Check and export OPML from the standalone copy. Publish the whole private directory by atomic rename or exchange. External tools own encryption, scheduling, storage and retention.
+- [`fft backup DIR`](backup.md) pins a read transaction under the shared plugin lock. Release the lock before SQLite copies the database. Check and export OPML from the standalone copy. Publish the private directory by rename, using atomic exchange for replacements where supported. Otherwise move the previous copy into marked staging first and recover it if publication is interrupted. External tools own encryption, scheduling, storage and retention.
 - Embedded migrations run at startup, after an automatic backup.
 - Rough schema:
   - `feeds`: URL, source type, plugin config (JSON), folder, ETag/Last-Modified, `next_fetch_at`, error state
