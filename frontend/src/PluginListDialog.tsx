@@ -14,6 +14,7 @@ import { Heading, Text } from '@astryxdesign/core/Text'
 import { TextArea } from '@astryxdesign/core/TextArea'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import type { Feed, PluginInfo, Transform } from './api.generated'
+import { FocusSection } from './FocusSection'
 import { InstallPluginDialog } from './InstallPlugin'
 import { StoredArticles } from './StoredArticles'
 import { syncLibrary } from './live'
@@ -188,8 +189,7 @@ function Editor({ feed, feeds, onClose, ref }: Props & { ref: Ref<() => void> })
   return <Layout header={<DialogHeader title={title} subtitle={subtitle}
       onOpenChange={save.isPending ? undefined : close} />}
       content={<LayoutContent>
-        <VStack gap={4} hAlign="stretch" ref={content} as="section" aria-label={title} tabIndex={-1}
-          style={{ overflowWrap: 'anywhere', outlineOffset: 'var(--spacing-1)' }}>
+        <FocusSection gap={4} hAlign="stretch" ref={content} label={title}>
           {error && <>
             <Banner role="alert" status="error" title="Couldn’t load plugins" description={diagnostic(error)} />
             <Button label="Try again" isLoading={refresh.isPending} onClick={() => {
@@ -214,6 +214,7 @@ function Editor({ feed, feeds, onClose, ref }: Props & { ref: Ref<() => void> })
             <Heading level={3}>Saved list</Heading>
             <Text>Compare the saved order and options with your draft below. Replacing the list discards any saved changes missing from your draft.</Text>
             {!compared.steps.length && <Text>No plugins in the saved list.</Text>}
+            {/* Text has no prop to keep line breaks, here and below. */}
             {compared.steps.map(({ name, config }, index) => <VStack key={index} gap={1}>
               <Text weight="semibold" wordBreak="break-word">{index + 1}. {visibleText(name)}</Text>
               {Object.entries(config ?? {}).map(([key, value]) =>
@@ -246,7 +247,7 @@ function Editor({ feed, feeds, onClose, ref }: Props & { ref: Ref<() => void> })
               isLoading={save.isPending} isDisabled={busy || !!error || !ready || invalid}
               onClick={submit} />}
           </HStack>
-        </VStack>
+        </FocusSection>
         {installing && <InstallPluginDialog feeds={feeds} onClose={plugin => {
           setInstalling(false)
           if (plugin) {
@@ -422,7 +423,8 @@ function Options({ row, plugin, disabled, change }: {
         }} />}
       </VStack>
     }
-    return <VStack key={key} gap={2} hAlign="stretch" data-option>
+    // Labels don't break long names themselves, and have no prop for it.
+    return <VStack key={key} gap={2} hAlign="stretch" data-option style={{ overflowWrap: 'anywhere' }}>
       {(optional || value === undefined) && <CheckboxInput label={`Set ${label} (${optional ? 'optional' : 'required'})`}
         value={value !== undefined} isDisabled={disabled} onChange={(checked, event) => {
           const option = event.currentTarget.closest('[data-option]')

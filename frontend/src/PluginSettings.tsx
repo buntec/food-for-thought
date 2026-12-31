@@ -10,6 +10,7 @@ import { HStack, Layout, LayoutContent, VStack } from '@astryxdesign/core/Layout
 import { Link } from '@astryxdesign/core/Link'
 import { Heading, Text } from '@astryxdesign/core/Text'
 import type { Feed, PluginInfo, PluginUsage, RemoveRequest } from './api.generated'
+import { FocusSection } from './FocusSection'
 import { InstallPlugin, InstallPluginDialog } from './InstallPlugin'
 import { PluginListDialog } from './PluginListDialog'
 import { namedFeeds } from './management'
@@ -85,8 +86,7 @@ function Inventory({ feeds, close }: { feeds: Feed[], close: () => void }) {
   const plugins = !inventory.error && inventory.isFetchedAfterMount ? inventory.data : undefined
   return <Layout header={<DialogHeader title="Manage plugins" onOpenChange={close} />}
     content={<LayoutContent>
-      <VStack gap={4} as="section" aria-label="Manage plugins" ref={content} tabIndex={-1}
-        style={{ overflowWrap: 'anywhere', outlineOffset: 'var(--spacing-1)' }}>
+      <FocusSection gap={4} label="Manage plugins" ref={content}>
         {removed && remove.isSuccess && <Banner role="status" status="success" title={visibleText(removed.name)
           + (removed.version.startsWith('record:') ? ' install record forgotten.' : ' removed.')} />}
         {removed && remove.error && <Banner role="alert" status="error"
@@ -115,7 +115,7 @@ function Inventory({ feeds, close }: { feeds: Feed[], close: () => void }) {
             setConfirmOpen(true)
           }} />)}
         <HStack hAlign="end"><Button label="Done" onClick={close} /></HStack>
-      </VStack>
+      </FocusSection>
       <PluginListDialog isOpen={editing !== undefined} feed={editing ?? null} feeds={feeds} onClose={returnToList} />
       {review && <InstallPluginDialog update={review.update} feeds={feeds} onClose={returnToList} />}
       <AlertDialog ref={alert} isOpen={confirmOpen} onOpenChange={open => {
@@ -195,6 +195,7 @@ function Plugin({ plugin, library, check, confirm }: {
     </VStack>}
     {problems.length > 0 && <VStack gap={1}>
       <Text weight="semibold">Problems</Text>
+      {/* Text has no prop to keep line breaks, here and below. */}
       {problems.map(problem => <Text key={problem} wordBreak="break-word" style={{ whiteSpace: 'pre-wrap' }}>{visibleText(problem)}</Text>)}
     </VStack>}
     {feeds.length ? <Uses uses={feeds} library={library} /> : <Text color="secondary">No current uses.</Text>}

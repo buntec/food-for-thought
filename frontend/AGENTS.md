@@ -8,6 +8,8 @@ Project-specific guidance for AI coding agents.
   hand-written stylesheets.
 - The app's theme is `src/themes/reader/readerTheme.ts`. Run `npm run theme` after changing it. Don't edit the files
   built beside it, or `src/astryx-themes.ts`, by hand.
+- Prefer an Astryx prop or pattern, then the theme. An inline style on an Astryx component needs a comment that says why
+  neither works, once for a group of similar ones.
 - Every screen must work at phone, tablet and desktop sizes, by touch and by keyboard. Add new ones to
   `browser/accessibility.browser.ts`, and run `just test-browser`.
 - All `@astryxdesign/*` packages have the same exact version, as each theme works with one Core release.

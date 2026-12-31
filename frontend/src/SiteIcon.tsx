@@ -15,6 +15,7 @@ export function SiteIcon({ icon, isInline }: {
   isInline?: boolean,
 }) {
   const [broken, setBroken] = useState<string>()
+  // Icon has no prop to sit within a line of text.
   const inline = isInline && { display: 'inline-block', verticalAlign: 'text-bottom' }
   if (!icon || icon === broken) return <Icon icon={Feed} size="sm" style={{ ...inline }} />
   // fft serves its own checked copy, never the site's address.

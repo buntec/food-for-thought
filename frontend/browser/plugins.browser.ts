@@ -51,7 +51,12 @@ test('chooses a local file, reviews plain text and installs the exact unused can
   await expect(source).toBeHidden()
   await button(page, 'Source code').press('Enter')
   await expect(source).toBeVisible()
-  expect(await source.textContent()).toEqual(review.candidate.source)
+  const code = region.locator('code')
+  // Each line is an element of its own.
+  expect((await code.innerText()).trimEnd()).toEqual('\ufeff-- <img src=x>\n\u200b\nreturn {}')
+  const heights = await code.locator('[data-line]').evaluateAll(lines => lines.map(line => line.getBoundingClientRect().height))
+  expect(heights).toHaveLength(3)
+  expect(Math.min(...heights)).toBeGreaterThan(10)
   await expect(region.locator('img')).toHaveCount(0)
   await button(page, 'Install').click()
   await expect(page.getByText('Ready to turn on.')).toBeVisible()

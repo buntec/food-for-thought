@@ -71,7 +71,7 @@ const screens: Record<string, { hash?: string, library?: Parameters<typeof serve
     await expect(page.getByRole('link', { name: /Verified No/ })).toBeVisible()
   } },
   'feed plugins': { async open(page) {
-    await pluginLists(page, [score, { ...score, name: 'tags', description: 'Long'.repeat(80) }],
+    await pluginLists(page, [{ ...score, config: { ...score.config, ['long'.repeat(40)]: 'boolean?' } }, { ...score, name: 'tags', description: 'Long'.repeat(80) }],
       [{ name: 'score', config: { tag: 'news', scale: 0, enabled: false } }, { name: 'broken' }], [{ name: 'first' }])
     await openFeedPlugins(page)
     await page.getByLabel('tag', { exact: true }).fill('local')

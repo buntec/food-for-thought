@@ -2,7 +2,7 @@ import type { Inspection } from '../src/api.generated'
 
 export function unused(): Inspection {
   return {
-    candidate: { name: 'score', source: '\ufeff-- <img src=x>\r\nreturn {}\r\n', origin: 'file', hash: 'bytes', update: false, token: 'absent' },
+    candidate: { name: 'score', source: '\ufeff-- <img src=x>\r\n\r\nreturn {}\r\n', origin: 'file', hash: 'bytes', update: false, token: 'absent' },
     manifest: {
       name: 'score', description: '<img src=x> Scores', api_version: 1, hosts: [], config: { scale: 'number?' },
       fields: { 'score.points': { type: 'number', label: 'Points' } }, transform: true, fetch: true, transform_line: 1, fetch_line: 2,

@@ -429,8 +429,8 @@ export function RefreshStatus({ refresh, onShow, onDismiss }: {
 }
 
 export function Welcome({ folders, manage, onAdded }: { folders: Folder[], manage: Manage, onAdded: (notice?: string) => void }) {
-  return <Center axis="both" padding={6} style={{ minHeight: '100%' }}>
-    <VStack gap={4} hAlign="stretch" style={{ width: '100%', maxWidth: '25rem' }}>
+  return <Center axis="both" padding={6} minHeight="100%">
+    <VStack gap={4} hAlign="stretch" width="100%" maxWidth="25rem">
       <Heading level={1}>Add your first feed</Heading>
       <Text>Follow a blog, news site or podcast, and its new articles show up here.
         Enter its address and fft looks for the feed.</Text>

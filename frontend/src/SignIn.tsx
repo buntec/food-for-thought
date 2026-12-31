@@ -35,8 +35,9 @@ export default function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
   }
 
   return (
-    <Center role="main" axis="both" padding={6} style={{ minHeight: '100dvh', backgroundColor: 'var(--color-background-body)' }}>
-      <VStack gap={4} hAlign="center" style={{ width: '100%', maxWidth: '25rem' }}>
+    // Center has no prop for its background.
+    <Center role="main" axis="both" padding={6} minHeight="100dvh" style={{ backgroundColor: 'var(--color-background-body)' }}>
+      <VStack gap={4} hAlign="center" width="100%" maxWidth="25rem">
         <Text type="body" weight="bold" size="lg">Food for Thought</Text>
         <Card padding={8} width="100%">
           <form onSubmit={event => {

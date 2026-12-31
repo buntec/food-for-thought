@@ -14,7 +14,7 @@ export const readerTheme = defineTheme({
         paddingInlineStart: 'env(safe-area-inset-left, 0px)',
       },
     },
-    tab: { base: { minWidth: 'var(--size-element-md)', justifyContent: 'center' } },
+    tab: { base: { minWidth: 'var(--size-element-md)' } },
     'dropdown-menu-item': { base: { minHeight: 'var(--size-element-md)' } },
     'selector-option-row': { base: { minHeight: 'var(--size-element-md)' } },
     // Drawn behind the status bar and cutouts, with its content clear of them.

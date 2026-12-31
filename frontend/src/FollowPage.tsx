@@ -9,6 +9,7 @@ import { List, ListItem } from '@astryxdesign/core/List'
 import { Text } from '@astryxdesign/core/Text'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import type { CssPage, CssPreview, CssSelectors, Folder, SelectorField } from './api.generated'
+import { FocusSection } from './FocusSection'
 import { Failure, FolderFields, incomplete, subscribe, useFirstField, type FolderChoice } from './ManageFeeds'
 import { plural, reload, sentence, time } from './management'
 import { RequestError, send } from './reading'
@@ -42,8 +43,8 @@ function Matches({ preview, selectors, url }: { preview: CssPreview, selectors: 
     region.current?.focus({ preventScroll: true })
     region.current?.scrollIntoView({ block: 'start' })
   }, [])
-  return <VStack as="section" ref={region} tabIndex={-1} aria-label="Preview" gap={4} hAlign="stretch"
-    style={{ outlineOffset: 'var(--spacing-1)', scrollMarginBlock: 'var(--spacing-2)' }}>
+  // Leaves room for the focus ring after scrolling there. VStack has no prop for it.
+  return <FocusSection ref={region} label="Preview" gap={4} hAlign="stretch" style={{ scrollMarginBlock: 'var(--spacing-2)' }}>
     {warnings.length > 0 && <Banner status="warning" title="The selectors missed some details"
       description={<VStack gap={1}>
         {warnings.map(warning => <Text key={warning} color="inherit" wordBreak="break-word">{sentence(warning)}</Text>)}
@@ -68,7 +69,7 @@ function Matches({ preview, selectors, url }: { preview: CssPreview, selectors: 
           </VStack>} />
       })}
     </List>
-  </VStack>
+  </FocusSection>
 }
 
 /** Follows a page that has no feed. Always shows what the selectors find before subscribing. */

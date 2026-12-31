@@ -32,9 +32,11 @@ export function ActiveFields({ columns, criteria, change, wrap }: Props & { wrap
   if (!sort && !predicates.length) return null
   const sorted = columns.find(c => c.key === sort?.key)
   const remove = <Icon icon="close" size="xsm" />
+  // Neither HStack nor Button has a prop against shrinking.
+  const keepSize = { flexShrink: 0 }
   return <HStack role="group" aria-label="Active sort and filters" gap={1} padding={1} data-scrolls wrap={wrap ? 'wrap' : 'nowrap'}
-    style={{ overflowX: 'auto', flexShrink: 0 }}>
-    {sort && sorted && <Button size="sm" style={{ flexShrink: 0, maxWidth: '100%' }}
+    isScrollable style={keepSize}>
+    {sort && sorted && <Button size="sm" style={keepSize}
       label={`${sorted.label} ${sort.descending ? 'descending' : 'ascending'}. Return to arrival order`}
       icon={<Icon icon={sort.descending ? 'arrowDown' : 'arrowUp'} size="sm" />} endContent={remove}
       onClick={() => change({ predicates })}>
@@ -43,7 +45,7 @@ export function ActiveFields({ columns, criteria, change, wrap }: Props & { wrap
     {predicates.map((predicate, i) => {
       const info = describe(columns, predicate)
       if (!info) return null
-      return <Button key={i} size="sm" style={{ flexShrink: 0, maxWidth: '100%' }}
+      return <Button key={i} size="sm" style={keepSize}
         label={'Remove ' + info} tooltip={info} endContent={remove}
         onClick={() => change({ sort, predicates: predicates.filter((_, index) => i !== index) })}>
         {info}

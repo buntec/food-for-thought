@@ -4,6 +4,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
 import { CheckboxInput } from '@astryxdesign/core/CheckboxInput'
+import { CodeBlock } from '@astryxdesign/core/CodeBlock'
 import { Collapsible } from '@astryxdesign/core/Collapsible'
 import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog'
 import { Divider } from '@astryxdesign/core/Divider'
@@ -14,6 +15,7 @@ import { List, ListItem } from '@astryxdesign/core/List'
 import { Heading, Text } from '@astryxdesign/core/Text'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import type { Feed, Inspection } from './api.generated'
+import { FocusSection } from './FocusSection'
 import { namedFeeds, plural } from './management'
 import { canCheckUpdate, changes, diagnostic, inspect, install, optionType, origin, refreshPlugins, visibleText } from './pluginInstall'
 import { RequestError } from './reading'
@@ -104,8 +106,7 @@ export function InstallPluginDialog({ feeds, onClose, update }: Props) {
     purpose={save.isPending ? 'required' : 'form'} width={520}>
     <Layout header={<DialogHeader title={title} onOpenChange={save.isPending ? undefined : close} />}
       content={<LayoutContent key={title}>
-        <VStack gap={4} as="section" aria-label={title} ref={content} tabIndex={-1}
-          style={{ overflowWrap: 'anywhere', outlineOffset: 'var(--spacing-1)' }}>
+        <FocusSection gap={4} label={title} ref={content}>
           {!review ? <form noValidate onSubmit={event => {
             event.preventDefault()
             if (check.isPending || !ready || !canCheckAgain) return
@@ -167,7 +168,7 @@ export function InstallPluginDialog({ feeds, onClose, update }: Props) {
                   onClick={() => save.mutate(review)} />}
             </HStack>
           </>}
-        </VStack>
+        </FocusSection>
       </LayoutContent>} />
   </Dialog>
 }
@@ -264,7 +265,9 @@ function Review({ review, feeds, file }: { review: Inspection, feeds: Feed[], fi
       {fields.length ? fields.map(([key, field]) => <Text key={key}>{visibleText(field.label)} · {visibleText(key)} ({field.type})</Text>) : <Text>None</Text>}
     </VStack>
     <Collapsible defaultIsOpen={false} trigger="Source code">
-      <Text type="code" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{visibleText(candidate.source)}</Text>
+      {/* It splits lines at \n only, and would show empty ones that end in \r\n without any height.
+          A copy would have the text that visibleText changed. */}
+      <CodeBlock code={visibleText(candidate.source).replaceAll('\r\n', '\n')} isWrapped hasCopyButton={false} width="100%" size="sm" />
     </Collapsible>
   </>
 }
