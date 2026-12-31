@@ -1,8 +1,9 @@
 import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type RefObject, type SetStateAction } from 'react'
 import { Icon } from '@astryxdesign/core/Icon'
-import { Button } from '@astryxdesign/core/Button'
+import { IconButton } from '@astryxdesign/core/IconButton'
 import { CheckboxList, CheckboxListItem } from '@astryxdesign/core/CheckboxList'
 import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog'
+import { useClickableContainer, useMediaQuery } from '@astryxdesign/core/hooks'
 import { HStack, Layout, LayoutContent, StackItem } from '@astryxdesign/core/Layout'
 import { Text } from '@astryxdesign/core/Text'
 import { VisuallyHidden } from '@astryxdesign/core/VisuallyHidden'
@@ -10,7 +11,7 @@ import type { Entry, EntryPage, FieldDefinition, FieldSort, FieldType, FieldValu
 
 export type Column = FieldDefinition & { key: string, width: number }
 
-export function columnsFor(definitions: EntryPage['field_definitions']): Column[] {
+export function columnsFor(definitions: EntryPage['field_definitions'], isTouch = false): Column[] {
   const fields = Object.entries(definitions ?? {}).map(([key, definition]) => {
     const label = definition.label.replace(/ +/g, ' ')
     return { key, type: definition.type, label, qualified: `${label} (${key})` }
@@ -25,7 +26,8 @@ export function columnsFor(definitions: EntryPage['field_definitions']): Column[
   }
   return fields.map(({ key, type, label: name, qualified }) => {
     const label = repeated.has(name) ? qualified : name
-    const width = type === 'timestamp' ? 12 : type === 'text' || label.length > 10 ? 10 : 5.5
+    // The narrow ones fit a word such as "Comments" beside the button to sort, which is larger by touch.
+    const width = type === 'timestamp' ? 12 : type === 'text' || label.length > 10 ? 10 : isTouch ? 7.5 : 6.5
     return { key, label, type, width }
   })
 }
@@ -53,7 +55,8 @@ export function ColumnPreferences({ children }: { children: ReactNode }) {
 export function useColumns(feed: number | undefined, definitions: EntryPage['field_definitions']) {
   const [choices, setChoices] = useContext(Preferences)!
   const keys = useMemo(() => feed === undefined ? [] : choices.get(feed) ?? readKeys(feed), [feed, choices])
-  const available = useMemo(() => columnsFor(feed === undefined ? undefined : definitions), [feed, definitions])
+  const isTouch = useMediaQuery('(pointer: coarse)')
+  const available = useMemo(() => columnsFor(feed === undefined ? undefined : definitions, isTouch), [feed, definitions, isTouch])
   const visible = available.filter(column => keys.includes(column.key))
   function change(next: string[]) {
     if (feed === undefined) return
@@ -108,7 +111,7 @@ export function formatField(type: FieldType, value: FieldValue | undefined) {
 // Measure the list itself. Even a desktop window can have a phone-sized list
 // beside the article. Reserve room for the headline, row insets and gaps.
 export function useWideColumns(section: RefObject<HTMLElement | null>, columns: Column[]) {
-  const minimum = Math.max(25, columns.reduce((sum, column) => sum + column.width + 0.5, 16))
+  const minimum = Math.max(25, columns.reduce((sum, column) => sum + column.width + 0.5, 14))
   const [width, setWidth] = useState(0)
   const enabled = columns.length > 0
   useLayoutEffect(() => {
@@ -127,18 +130,26 @@ export function useWideColumns(section: RefObject<HTMLElement | null>, columns: 
   return enabled && width >= minimum
 }
 
+// Astryx's sortable table heading, for a list that isn't a table: a label with a button beside it, which the label
+// presses too. The label stays on the side of its values, sorted or not.
 function SortHeading({ column, sort, change }: Sorting & { column: Column }) {
+  const heading = useRef<HTMLDivElement>(null)
+  const button = useRef<HTMLButtonElement>(null)
+  const press = useClickableContainer({ containerRef: heading, interactiveRef: button })
   const active = sort?.key === column.key
   const descending = !active || !sort.descending
   const direction = active ? sort.descending ? 'descending' : 'ascending' : ''
-  return <Button size="sm" variant="ghost" width="100%" style={{ paddingInline: 0, justifyContent: column.type === 'number' ? 'end' : 'start' }}
-    label={`${column.label}${active ? ', sorted ' + direction : ''}. Sort ${descending ? 'descending' : 'ascending'}`}
-    onClick={() => change({ key: column.key, type: column.type, descending })}>
-    <HStack as="span" gap={1} vAlign="center">
-      <Text type="label" maxLines={2} wordBreak="break-word" style={{ whiteSpace: 'normal' }}>{column.label}</Text>
-      {active && <Icon icon={sort.descending ? 'arrowDown' : 'arrowUp'} size="xsm" />}
-    </HStack>
-  </Button>
+  const isNumber = column.type === 'number'
+  const label = <Text type="label" maxLines={2} wordBreak="break-word">{column.label}</Text>
+  const action = `Sort ${descending ? 'descending' : 'ascending'}`
+  return <HStack ref={heading} {...press} gap={1} vAlign="center" hAlign={isNumber ? 'end' : 'start'} style={{ cursor: 'pointer' }}>
+    {!isNumber && label}
+    <IconButton ref={button} size="sm" variant="ghost" tooltip={action}
+      label={`${column.label}${active ? ', sorted ' + direction : ''}. ${action}`}
+      icon={<Icon icon={active ? sort.descending ? 'arrowDown' : 'arrowUp' : 'arrowsUpDown'} size="xsm" color={active ? 'accent' : 'secondary'} />}
+      onClick={() => change({ key: column.key, type: column.type, descending })} />
+    {isNumber && label}
+  </HStack>
 }
 
 export type Sorting = { sort?: FieldSort, change: (sort: FieldSort) => void }
