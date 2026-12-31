@@ -131,7 +131,8 @@ export function useWideColumns(section: RefObject<HTMLElement | null>, columns: 
 }
 
 // Astryx's sortable table heading, for a list that isn't a table: a label with a button beside it, which the label
-// presses too. The label stays on the side of its values, sorted or not.
+// presses too. The label stays on the side of its values, sorted or not. It can't be selected, as a double click
+// would do so, and a click on selected text doesn't sort.
 function SortHeading({ column, sort, change }: Sorting & { column: Column }) {
   const heading = useRef<HTMLDivElement>(null)
   const button = useRef<HTMLButtonElement>(null)
@@ -142,7 +143,8 @@ function SortHeading({ column, sort, change }: Sorting & { column: Column }) {
   const isNumber = column.type === 'number'
   const label = <Text type="label" maxLines={2} wordBreak="break-word" justify={isNumber ? 'end' : 'start'}>{column.label}</Text>
   const action = `Sort ${descending ? 'descending' : 'ascending'}`
-  return <HStack ref={heading} {...press} gap={1} vAlign="center" hAlign={isNumber ? 'end' : 'start'} style={{ cursor: 'pointer' }}>
+  return <HStack ref={heading} {...press} gap={1} vAlign="center" hAlign={isNumber ? 'end' : 'start'}
+    style={{ cursor: 'pointer', userSelect: 'none', WebkitUserSelect: 'none' }}>
     {!isNumber && label}
     <IconButton ref={button} size="sm" variant="ghost" tooltip={action}
       label={`${column.label}${active ? ', sorted ' + direction : ''}. ${action}`}

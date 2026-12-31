@@ -256,3 +256,22 @@ test('every line of a wrapped number heading ends where its values do', async ({
     await label.click()
   }
 })
+
+test('each click of a double click on a heading sorts', async ({ page }) => {
+  await page.setViewportSize({ width: 1680, height: 900 })
+  await serve(page, { fields: true })
+  await page.addInitScript(() => {
+    localStorage.setItem('columns:1', '["hn.comments"]')
+    // Sorted from the start, as the first sort adds a row above that moves the heading.
+    localStorage.setItem('sort:1', JSON.stringify({ key: 'hn.comments', type: 'number', descending: true }))
+  })
+  await page.goto('/#feed-1/all')
+  const heading = list(page).getByRole('group', { name: 'Article columns' })
+  await expect(button(page, 'Comments, sorted descending. Sort ascending')).toBeVisible()
+  await heading.getByText('Comments', { exact: true }).click()
+  await expect(button(page, 'Comments, sorted ascending. Sort descending')).toBeVisible()
+  // The second click of a double click, which selects text.
+  await page.mouse.down({ clickCount: 2 })
+  await page.mouse.up({ clickCount: 2 })
+  await expect(button(page, 'Comments, sorted descending. Sort ascending')).toBeVisible()
+})
