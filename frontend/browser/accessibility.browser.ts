@@ -71,7 +71,7 @@ const screens: Record<string, { hash?: string, library?: Parameters<typeof serve
     await expect(page.getByRole('link', { name: /Verified No/ })).toBeVisible()
   } },
   'feed plugins': { async open(page) {
-    await pluginLists(page, [score, { ...score, name: 'tags', description: 'Long'.repeat(80) }],
+    await pluginLists(page, [{ ...score, config: { ...score.config, ['long'.repeat(40)]: 'boolean?' } }, { ...score, name: 'tags', description: 'Long'.repeat(80) }],
       [{ name: 'score', config: { tag: 'news', scale: 0, enabled: false } }, { name: 'broken' }], [{ name: 'first' }])
     await openFeedPlugins(page)
     await page.getByLabel('tag', { exact: true }).fill('local')
@@ -169,6 +169,11 @@ const screens: Record<string, { hash?: string, library?: Parameters<typeof serve
   'editing tags': { async open(page) {
     await button(page, 'Tags').click()
     await expect(page.getByRole('dialog')).toBeVisible()
+  } },
+  'a change that couldn’t be saved': { async open(page) {
+    await page.route('**/entries/mark-read', route => route.fulfill({ status: 503 }))
+    await button(page, 'Mark all read').click()
+    await expect(button(page, 'Dismiss')).toBeVisible()
   } },
   // The buttons fade in once the results have loaded.
   'search results': { hash: 'library/all/best/Story', open: page => expect(button(page, 'Tags')).toBeEnabled() },

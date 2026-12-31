@@ -81,8 +81,7 @@ export function ColumnPicker({ available, visible, change, isOpen, close }: Retu
       content={<LayoutContent isScrollable>
         <CheckboxList ref={group} label="Show in this feed" value={visible.map(column => column.key)} onChange={change}>
           {available.map(({ key, label, type }) => <CheckboxListItem key={key} value={key}
-            label={<Text wordBreak="break-word">{label}</Text>} description={type}
-            style={{ minHeight: 'var(--size-element-md)' }} />)}
+            label={<Text wordBreak="break-word">{label}</Text>} description={type} />)}
         </CheckboxList>
       </LayoutContent>} />
   </Dialog>
@@ -132,7 +131,7 @@ export function useWideColumns(section: RefObject<HTMLElement | null>, columns: 
 
 // Astryx's sortable table heading, for a list that isn't a table: a label with a button beside it, which the label
 // presses too. The label stays on the side of its values, sorted or not. It can't be selected, as a double click
-// would do so, and a click on selected text doesn't sort.
+// would do so, and a click on selected text doesn't sort. HStack has no props for the pointer or selection.
 function SortHeading({ column, sort, change }: Sorting & { column: Column }) {
   const heading = useRef<HTMLDivElement>(null)
   const button = useRef<HTMLButtonElement>(null)
@@ -156,9 +155,11 @@ function SortHeading({ column, sort, change }: Sorting & { column: Column }) {
 
 export type Sorting = { sort?: FieldSort, change: (sort: FieldSort) => void }
 
+// The headings and the values below them have the same widths, inline as StackItem has no prop for them.
 export function ColumnHeadings({ columns, sorting, inset }: { columns: Column[], sorting?: Sorting, inset: number }) {
   return <HStack gap={2} padding={2} role="group" aria-label="Article columns" vAlign="center" style={{
     // Cover the scrollport's top padding so rows cannot show above the headings.
+    // HStack has no props for positions or backgrounds.
     position: 'sticky', top: `calc(-1 * var(--spacing-${inset}))`,
     zIndex: 2, background: 'var(--color-background-surface)',
   }}>

@@ -55,6 +55,7 @@ const appearance = { system: AppearanceSystem, light: AppearanceLight, dark: App
 // Draw behind rounded corners and cutouts, but keep content clear of them.
 // AppShell does so at the bottom and around banners, and the theme for the
 // sidebar, which keeps the content clear of the left side where it shows.
+// Layout's paddings are steps of the spacing scale, which has none for insets.
 const besideSidebar = { paddingInlineEnd: 'env(safe-area-inset-right, 0px)' }
 const fullWidth = { ...besideSidebar, paddingInlineStart: 'env(safe-area-inset-left, 0px)' }
 
@@ -154,6 +155,7 @@ function Rows({ entries, columns, sorting, names, selected, cursor, request, onF
 
   // Reserve space on the scroller so native Tab navigation to links and
   // shortcut navigation to rows both clear the sticky headings.
+  // Astryx has no virtual list, and no props for scroll margins or positions.
   return <LayoutContent ref={ref} padding={inset} isScrollable style={{ scrollPaddingBlockStart: wide ? '4rem' : undefined }}>
     <section ref={section} aria-label="Entries">
       {wide && <ColumnHeadings columns={columns} sorting={sorting} inset={inset} />}
@@ -162,6 +164,7 @@ function Rows({ entries, columns, sorting, names, selected, cursor, request, onF
           const entry = entries[row.index]
           const source = names.get(entry.feed_id)
           const headline = <Text weight={entry.read ? 'normal' : 'bold'} maxLines={2} wordBreak="break-word">
+            {/* Icon has no prop to sit within a line of text. */}
             {entry.starred && <><Icon icon={StarFilled} size="xsm" label="Starred" style={{ display: 'inline' }} />{' '}</>}{entry.title || 'Untitled'}
           </Text>
           const description = <>
@@ -707,10 +710,12 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
   const problem = current && trouble(current)
   // Its type leaves out the tooltip, but it passes it on to its Button.
   const navToggle = <MobileNavToggle label="Open feeds" {...{ tooltip: 'Open feeds' }} />
+  // Beside a long heading or the search field, buttons would shrink on small screens. They have no prop against it.
+  const keepWidth = { flexShrink: 0 }
   const isRefreshing = listed.length > 0 && listed.every(refresh.has)
   const refreshButton = <Button size="sm" variant="secondary" label="Refresh" isIconOnly={isAlone}
     tooltip={isAlone ? hint('Refresh', 'refresh', hasShortcuts) : undefined}
-    icon={<Icon icon={Refresh} />} style={{ flexShrink: 0 }} onClick={refreshList}
+    icon={<Icon icon={Refresh} />} style={keepWidth} onClick={refreshList}
     isLoading={isRefreshing} isDisabled={!listed.length || (refresh.isPending && !isRefreshing)} />
   // On smaller screens its usual place is in the drawer.
   const tellResult = useEffectEvent((summary: string) => {
@@ -720,17 +725,17 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
     if (refresh.summary) tellResult(refresh.summary)
   }, [refresh.summary])
   return <><AppShell contentPadding={0}
+    // It adds the inset only above a banner, and has no prop to do so without one.
     style={{ paddingBlockStart: hasBanner ? undefined : 'env(safe-area-inset-top, 0px)' }}
     mobileNav={{ breakpoint: 'lg', hasToggle: false, isOpen: navAt === hash,
       onOpenChange: isOpen => setNavAt(isOpen ? hash : undefined) }}
     banner={hasBanner && <>
-      {reading.error && <HStack padding={2} vAlign="center" gap={3}>
-        <strong role="alert">Couldn’t save the change.</strong>
-        <Button variant="ghost" label="Dismiss" onClick={() => {
+      {/* With isDismissable, the focus could return to where it was before instead of moving to the tab. */}
+      {reading.error && <Banner role="alert" status="error" container="section" title="Couldn’t save the change."
+        endContent={<Button size="sm" variant="ghost" label="Dismiss" onClick={() => {
           focusTab()
           reading.dismiss()
-        }} />
-      </HStack>}
+        }} />} />}
       {notice && <Banner key={notice} status="info" container="section" title={notice}
         isDismissable onDismiss={() => {
           focusTab()
@@ -842,10 +847,10 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
           {problem && <Button size="sm" variant="secondary" label={problem.title} isIconOnly={isAlone}
             tooltip={isAlone ? problem.title : undefined}
             icon={<Icon icon="warning" color="warning" />}
-            style={{ flexShrink: 0 }} onClick={() => setManaging({ action: 'problem', feed: current })} />}
+            style={keepWidth} onClick={() => setManaging({ action: 'problem', feed: current })} />}
           {constraints.folder_id && refreshButton}
           <Button size="sm" variant="secondary" label="Tags" isIconOnly={isAlone} tooltip={isAlone ? 'Tags' : undefined}
-            icon={<Icon icon={TagIcon} />} style={{ flexShrink: 0 }} isDisabled={!entries.length}
+            icon={<Icon icon={TagIcon} />} style={keepWidth} isDisabled={!entries.length}
             onClick={() => edit({ entries })} />
           {q ? <Button size="sm" variant="secondary" label={byDate ? 'Sort by relevance' : 'Sort by date'}
             icon={isAlone ? undefined : <Icon icon="arrowsUpDown" />}
@@ -854,12 +859,12 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
             {isAlone ? byDate ? 'By relevance' : 'By date' : undefined}
           </Button> : <Button size="sm" variant="secondary" label="Mark all read"
             icon={isAlone ? undefined : <Icon icon="checkDouble" />} isDisabled={!canMarkAll} onClick={markAll}
-            style={{ flexShrink: 0 }} />}
+            style={keepWidth} />}
         </HStack>
         <SearchBar key={q} query={q} submit={value => { leave(searchUrl(value, byDate)); focusTab() }}>
           {columns.available.length > 0 && <Button size="sm" variant="secondary" label="Columns"
             onFocus={() => { columnsFocused.current = true }} onBlur={() => { columnsFocused.current = false }}
-            aria-haspopup="dialog" style={{ flexShrink: 0 }} onClick={() => chooseColumns(hash)} />}
+            aria-haspopup="dialog" style={keepWidth} onClick={() => chooseColumns(hash)} />}
           {!q && !!columns.available.length && !invalid && <IconButton label="Sort and filter" tooltip="Sort and filter"
             size="sm" variant="secondary" icon={<Icon icon="arrowsUpDown" />} aria-haspopup="dialog"
             onFocus={() => { columnsFocused.current = true }} onBlur={() => { columnsFocused.current = false }}

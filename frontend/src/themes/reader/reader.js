@@ -590,8 +590,7 @@ export const readerTheme = {
     },
     "tab": {
       "base": {
-        "minWidth": "var(--size-element-md)",
-        "justifyContent": "center"
+        "minWidth": "var(--size-element-md)"
       }
     },
     "dropdown-menu-item": {

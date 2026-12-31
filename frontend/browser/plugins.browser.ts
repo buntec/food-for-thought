@@ -52,6 +52,8 @@ test('chooses a local file, reviews plain text and installs the exact unused can
   await button(page, 'Source code').press('Enter')
   await expect(source).toBeVisible()
   expect(await source.textContent()).toEqual(review.candidate.source)
+  // However long the source is, it adds no elements for its lines.
+  await expect(source.locator('*')).toHaveCount(0)
   await expect(region.locator('img')).toHaveCount(0)
   await button(page, 'Install').click()
   await expect(page.getByText('Ready to turn on.')).toBeVisible()
@@ -219,7 +221,7 @@ test('a source-only first install lists hosts plainly and preserves directional 
   review.manifest.hosts = review.new_hosts = ['source.test']
   review.manifest.description = 'Feed \u202Edescription'
   review.manifest.fields['score.points'].label = 'A\u2066B'
-  review.candidate.source = '-- note \u202E hidden'
+  review.candidate.source = '-- note \u202E hidden\r\n\r\n\nreturn {}'
   review.candidate.origin = { url }
   await page.route('**/api/plugins/inspect', route => route.fulfill({ json: review }))
   await page.route('**/api/plugins/install', route => {
@@ -235,7 +237,14 @@ test('a source-only first install lists hosts plainly and preserves directional 
   await expect(dialog).not.toContainText('New host')
   await expect(dialog).toContainText('Installing won’t subscribe you to a feed.')
   await button(page, 'Source code').click()
-  await expect(dialog.getByText('-- note \\u{202E} hidden')).toBeVisible()
+  const source = dialog.getByText('-- note \\u{202E} hidden')
+  await expect(source).toBeVisible()
+  // Copied code still runs, with nothing added to its empty lines.
+  const selected = await source.evaluate(element => {
+    getSelection()!.selectAllChildren(element)
+    return getSelection()!.toString()
+  })
+  expect(selected.replaceAll('\r\n', '\n')).toBe('-- note \\u{202E} hidden\n\n\nreturn {}')
   await button(page, 'Install').click()
   await expect(page.getByText('Ready to use as a feed source.')).toBeVisible()
   await expect(page.getByText('Ready to turn on.')).toHaveCount(0)

@@ -700,7 +700,6 @@
 
   .astryx-tab {
     min-width: var(--size-element-md);
-    justify-content: center;
   }
 
   .astryx-dropdown-menu-item {

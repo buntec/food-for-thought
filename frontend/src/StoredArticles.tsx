@@ -9,6 +9,7 @@ import { Heading, Text } from '@astryxdesign/core/Text'
 import type { ExtractionPage, PluginInfo } from './api.generated'
 import { ColumnPicker, columnsFor, formatField, useColumns } from './Columns'
 import { assignmentProblem, count, emptyCounts, readPage, selectionChange, type Counts, type Selection } from './fillValues'
+import { FocusSection } from './FocusSection'
 import { plural } from './management'
 import { diagnostic, readPlugins, visibleText } from './pluginInstall'
 import { entryPage, readTransforms, RequestError, type TransformList } from './reading'
@@ -168,8 +169,7 @@ export function StoredArticles({ feedId, subtitle, list, global, plugins, disabl
     <Dialog isOpen={!!run} purpose="form" width={500} onOpenChange={open => { if (!open) close() }}>
       {run && <Layout header={<DialogHeader title="Fill in values" subtitle={subtitle} onOpenChange={close} />}
         content={<LayoutContent>
-          <VStack gap={3} as="section" ref={content} tabIndex={-1} aria-label="Article values"
-            style={{ overflowWrap: 'anywhere', outlineOffset: 'var(--spacing-1)' }}>
+          <FocusSection gap={3} ref={content} label="Article values">
             <Heading level={3} wordBreak="break-word">{visibleText(run.plugin.name)}</Heading>
             {step?.stage === 'previewing' && <Text role="status">Checking the newest articles…</Text>}
             {step?.stage === 'preview' && <Preview page={step.page} counts={step.counts} plugin={run.plugin} />}
@@ -194,7 +194,7 @@ export function StoredArticles({ feedId, subtitle, list, global, plugins, disabl
               {step?.stage === 'error' && step.retryPreview && current && !assignmentProblem(current.name, list, global) &&
                 <Button label="Try again" variant="primary" isDisabled={previewDisabled} onClick={() => start(current)} />}
             </HStack>
-          </VStack>
+          </FocusSection>
         </LayoutContent>} />}
     </Dialog>
   </>
