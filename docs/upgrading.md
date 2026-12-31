@@ -14,7 +14,7 @@ Feeds, articles, settings, plugins and the password stay. With [Docker](#docker)
 [Download and check](installation.md#download) the new archive. Then, with your new version in the first line:
 
 ```sh
-archive=fft-v0.4.0-linux-x86_64.tar.gz
+archive=fft-v0.5.0-linux-x86_64.tar.gz
 install -m 755 "${archive%.tar.gz}/fft" ~/.local/bin/fft
 ```
 

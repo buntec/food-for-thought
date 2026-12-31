@@ -1,6 +1,6 @@
 services:
   fft:
-    image: fft:${FFT_VERSION:-0.4.0}
+    image: fft:${FFT_VERSION:-0.5.0}
     init: true
     pull_policy: never
     ports:
