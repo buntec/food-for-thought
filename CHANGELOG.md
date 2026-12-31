@@ -6,6 +6,8 @@ See the [release and upgrade policy](docs/releases.md).
 
 - [Back up the whole library](docs/backup.md) with `fft backup DIR` while the reader runs. The guide shows how to
   keep encrypted snapshots with restic and restore them on macOS and Linux.
+- Field headings stay in line with their values when sorted, and show that they can sort.
+- Messages at the top of the screen are no longer indented twice on phones held sideways.
 
 ## 0.4.0 (2026-12-30)
 
