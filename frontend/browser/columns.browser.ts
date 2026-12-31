@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import { serve } from './fixture'
 import { isPhone } from './layout'
 
@@ -182,4 +182,96 @@ test('keyboard navigation shows the headline when compact metadata is taller tha
     await expect(row(page)).toBeFocused()
     await expect(row(page).getByText('Story 120')).toBeInViewport({ ratio: 1 })
   }
+})
+
+const lines = (text: Locator) => text.evaluate(el => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight)))
+
+test('sort headings keep their label in line with the values and room around the arrow', async ({ page }) => {
+  // Two number columns also fit on a common laptop. The larger buttons for touch need more room.
+  await page.setViewportSize({ width: isPhone(page) ? 1680 : 1440, height: 900 })
+  await serve(page, { fields: true })
+  await page.addInitScript(() => localStorage.setItem('columns:1', '["hn.points","hn.comments"]'))
+  await page.goto('/#feed-1/all')
+  const header = list(page).getByRole('group', { name: 'Article columns' })
+  await expect(header.getByRole('button')).toHaveCount(2)
+  const box = async (locator: Locator) => (await locator.boundingBox())!
+  const size = await page.evaluate(() => matchMedia('(pointer: coarse)').matches) ? 44 : 28
+  async function check(name: string, value: string, state: string) {
+    const label = await box(header.getByText(name, { exact: true }))
+    const cell = await box(row(page).getByText(value, { exact: true }))
+    const control = header.getByRole('button', { name: name + state, exact: true })
+    const press = await box(control)
+    const arrow = await box(control.locator('svg'))
+    expect(label.x + label.width).toBeCloseTo(cell.x + cell.width, 0)
+    expect(await lines(header.getByText(name, { exact: true })), name + ' fits in one line').toBe(1)
+    expect(press.x + press.width).toBeLessThanOrEqual(label.x)
+    expect([press.width, press.height]).toEqual([size, size])
+    // As much room on the left of the arrow as on the right.
+    expect(arrow.x - press.x).toBeCloseTo(press.x + press.width - arrow.x - arrow.width, 0)
+    expect(arrow.x - press.x).toBeGreaterThan(4)
+  }
+  await check('Points', '0', '. Sort descending')
+  await check('Comments', '27', '. Sort descending')
+  // The label sorts too.
+  await header.getByText('Comments', { exact: true }).click()
+  await expect(button(page, 'Comments, sorted descending. Sort ascending')).toBeVisible()
+  await check('Comments', '27', ', sorted descending. Sort ascending')
+  await check('Points', '0', '. Sort descending')
+  await button(page, 'Comments, sorted descending. Sort ascending').press('Enter')
+  await check('Comments', '27', ', sorted ascending. Sort descending')
+})
+
+test('text headings mirror number headings and wrap within their column', async ({ page }) => {
+  await openWideList(page, ['test.long'])
+  await list(page).evaluate(el => el.parentElement!.scrollTop = 0)
+  const header = list(page).getByRole('group', { name: 'Article columns' })
+  const label = (await header.getByText('Long'.repeat(32)).boundingBox())!
+  const press = (await header.getByRole('button').boundingBox())!
+  const outer = (await header.boundingBox())!
+  const value = (await row(page).getByText('Missing', { exact: true }).last().locator('..').boundingBox())!
+  expect(label.x).toBeCloseTo(value.x, 0)
+  expect(await lines(header.getByText('Long'.repeat(32)))).toBe(2)
+  expect(press.x).toBeGreaterThanOrEqual(label.x + label.width)
+  expect(press.x + press.width).toBeLessThanOrEqual(outer.x + outer.width)
+})
+
+test('every line of a wrapped number heading ends where its values do', async ({ page }) => {
+  // Only the larger button for touch leaves too little room for one line.
+  const count = isPhone(page) ? 2 : 1
+  await page.setViewportSize({ width: 1680, height: 900 })
+  await serve(page, { fields: true })
+  await page.addInitScript(() => localStorage.setItem('columns:1', '["other.points"]'))
+  await page.goto('/#feed-1/all')
+  // The label's box can be in line while the text within it isn't.
+  const ends = (text: Locator) => text.evaluate(el => {
+    const range = document.createRange()
+    range.selectNodeContents(el)
+    return [...range.getClientRects()].map(line => Math.round(line.right))
+  })
+  const label = list(page).getByRole('group', { name: 'Article columns' }).getByText('Score (other.points)', { exact: true })
+  for (const state of ['. Sort descending', ', sorted descending. Sort ascending']) {
+    await expect(button(page, 'Score (other.points)' + state)).toBeVisible()
+    const [end] = await ends(row(page).getByText('1,234', { exact: true }))
+    expect(await ends(label)).toEqual(Array(count).fill(end))
+    await label.click()
+  }
+})
+
+test('each click of a double click on a heading sorts', async ({ page }) => {
+  await page.setViewportSize({ width: 1680, height: 900 })
+  await serve(page, { fields: true })
+  await page.addInitScript(() => {
+    localStorage.setItem('columns:1', '["hn.comments"]')
+    // Sorted from the start, as the first sort adds a row above that moves the heading.
+    localStorage.setItem('sort:1', JSON.stringify({ key: 'hn.comments', type: 'number', descending: true }))
+  })
+  await page.goto('/#feed-1/all')
+  const heading = list(page).getByRole('group', { name: 'Article columns' })
+  await expect(button(page, 'Comments, sorted descending. Sort ascending')).toBeVisible()
+  await heading.getByText('Comments', { exact: true }).click()
+  await expect(button(page, 'Comments, sorted ascending. Sort descending')).toBeVisible()
+  // The second click of a double click, which selects text.
+  await page.mouse.down({ clickCount: 2 })
+  await page.mouse.up({ clickCount: 2 })
+  await expect(button(page, 'Comments, sorted descending. Sort ascending')).toBeVisible()
 })

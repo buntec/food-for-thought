@@ -7,7 +7,13 @@ export const readerTheme = defineTheme({
   extends: neutralTheme,
   components: {
     // The buttons at its top fit in one line, also at touch size, and feeds have room for their icons.
-    'side-nav': { base: { width: 'calc(260px + var(--size-element-sm))' } },
+    // It reaches behind a cutout at its side, with that much more width to keep its content clear.
+    'side-nav': {
+      base: {
+        width: 'calc(260px + var(--size-element-sm) + env(safe-area-inset-left, 0px))',
+        paddingInlineStart: 'env(safe-area-inset-left, 0px)',
+      },
+    },
     tab: { base: { minWidth: 'var(--size-element-md)', justifyContent: 'center' } },
     'dropdown-menu-item': { base: { minHeight: 'var(--size-element-md)' } },
     'selector-option-row': { base: { minHeight: 'var(--size-element-md)' } },

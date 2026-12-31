@@ -584,7 +584,8 @@ export const readerTheme = {
     },
     "side-nav": {
       "base": {
-        "width": "calc(260px + var(--size-element-sm))"
+        "width": "calc(260px + var(--size-element-sm) + env(safe-area-inset-left, 0px))",
+        "paddingInlineStart": "env(safe-area-inset-left, 0px)"
       }
     },
     "tab": {

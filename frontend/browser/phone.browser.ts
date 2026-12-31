@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import { serve } from './fixture'
 import { openFeeds, title } from './layout'
 
@@ -178,6 +178,52 @@ test('content stays clear of cutouts and system bars', async ({ page }) => {
   const appearance = (await last.boundingBox())!
   expect(appearance.y + appearance.height).toBeLessThanOrEqual(height - 34)
 })
+
+for (const [name, width, height] of [
+  ['upright', 412, 839], ['held sideways', 839, 412], ['as wide as a desktop', 1280, 800],
+] as const) {
+  test(`a screen with cutouts ${name} insets banners and content once`, async ({ page }) => {
+    const insets = { top: 50, bottom: 34, left: 20, right: 20 }
+    const client = await page.context().newCDPSession(page)
+    await page.setViewportSize({ width, height })
+    await serve(page)
+    await page.route('**/entries/state', route => route.fulfill({ status: 503 }))
+    const box = async (locator: Locator) => (await locator.boundingBox())!
+    const hasSidebar = width >= 1024
+    /** Where the outermost content starts and ends. */
+    async function edges(hasBanner: boolean) {
+      const alert = page.getByText('Couldn’t save the change.')
+      await expect(alert).toHaveCount(hasBanner ? 1 : 0)
+      const first = await box(button(page, hasSidebar ? 'Add feed' : 'Open feeds'))
+      const list = await entries(page).evaluate(el => {
+        const { left, right, bottom } = el.parentElement!.getBoundingClientRect()
+        return { left, right, bottom }
+      })
+      const end = hasSidebar ? await box(pane(page)) : { x: list.left, width: list.right - list.left }
+      return { banner: hasBanner ? (await box(alert)).x : 0, top: hasBanner ? (await box(alert)).y : first.y,
+        first: first.x, right: end.x + end.width, bottom: list.bottom,
+        // From the sidebar to the list.
+        gap: hasSidebar ? list.left - (await box(page.getByRole('navigation', { name: 'Side navigation' }))).width : 0 }
+    }
+    async function check(hasBanner: boolean) {
+      await client.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 0, bottom: 0, left: 0, right: 0 } })
+      const plain = await edges(hasBanner)
+      await client.send('Emulation.setSafeAreaInsetsOverride', { insets })
+      await expect.poll(async () => {
+        const inset = await edges(hasBanner)
+        return Object.fromEntries(Object.entries(inset).map(([key, value]) => [key, Math.round(value - plain[key as keyof typeof plain])]))
+      }).toEqual({ banner: hasBanner ? insets.left : 0, top: insets.top, first: insets.left, right: -insets.right, bottom: -insets.bottom, gap: 0 })
+    }
+    await page.goto('/#library/all')
+    await row(page, 120).waitFor()
+    await check(false)
+    await row(page, 120).tap()
+    await expect(button(page, 'Dismiss')).toBeVisible()
+    if (!hasSidebar) await button(page, 'Back to list').tap()
+    await expect(entries(page)).toBeVisible()
+    await check(true)
+  })
+}
 
 // Links within the text are exempt from target sizes.
 const small = (page: Page) => page.locator('button, a, [role="combobox"], [role="menuitem"], [role="option"], [role="switch"]')
