@@ -140,7 +140,7 @@ function SortHeading({ column, sort, change }: Sorting & { column: Column }) {
   const descending = !active || !sort.descending
   const direction = active ? sort.descending ? 'descending' : 'ascending' : ''
   const isNumber = column.type === 'number'
-  const label = <Text type="label" maxLines={2} wordBreak="break-word">{column.label}</Text>
+  const label = <Text type="label" maxLines={2} wordBreak="break-word" justify={isNumber ? 'end' : 'start'}>{column.label}</Text>
   const action = `Sort ${descending ? 'descending' : 'ascending'}`
   return <HStack ref={heading} {...press} gap={1} vAlign="center" hAlign={isNumber ? 'end' : 'start'} style={{ cursor: 'pointer' }}>
     {!isNumber && label}

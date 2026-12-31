@@ -234,3 +234,25 @@ test('text headings mirror number headings and wrap within their column', async 
   expect(press.x).toBeGreaterThanOrEqual(label.x + label.width)
   expect(press.x + press.width).toBeLessThanOrEqual(outer.x + outer.width)
 })
+
+test('every line of a wrapped number heading ends where its values do', async ({ page }) => {
+  // Only the larger button for touch leaves too little room for one line.
+  const count = isPhone(page) ? 2 : 1
+  await page.setViewportSize({ width: 1680, height: 900 })
+  await serve(page, { fields: true })
+  await page.addInitScript(() => localStorage.setItem('columns:1', '["other.points"]'))
+  await page.goto('/#feed-1/all')
+  // The label's box can be in line while the text within it isn't.
+  const ends = (text: Locator) => text.evaluate(el => {
+    const range = document.createRange()
+    range.selectNodeContents(el)
+    return [...range.getClientRects()].map(line => Math.round(line.right))
+  })
+  const label = list(page).getByRole('group', { name: 'Article columns' }).getByText('Score (other.points)', { exact: true })
+  for (const state of ['. Sort descending', ', sorted descending. Sort ascending']) {
+    await expect(button(page, 'Score (other.points)' + state)).toBeVisible()
+    const [end] = await ends(row(page).getByText('1,234', { exact: true }))
+    expect(await ends(label)).toEqual(Array(count).fill(end))
+    await label.click()
+  }
+})
