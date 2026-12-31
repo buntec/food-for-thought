@@ -694,7 +694,8 @@
   }
 
   .astryx-side-nav {
-    width: calc(260px + var(--size-element-sm));
+    width: calc(260px + var(--size-element-sm) + env(safe-area-inset-left, 0px));
+    padding-inline-start: env(safe-area-inset-left, 0px);
   }
 
   .astryx-tab {

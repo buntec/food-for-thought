@@ -53,10 +53,10 @@ const onePane = '(width < 768px), (width < 1024px) and (height < 480px)'
 const appearance = { system: AppearanceSystem, light: AppearanceLight, dark: AppearanceDark }
 
 // Draw behind rounded corners and cutouts, but keep content clear of them.
-// AppShell does so only at the bottom and around banners.
-const safeArea = {
-  paddingInlineStart: 'env(safe-area-inset-left, 0px)', paddingInlineEnd: 'env(safe-area-inset-right, 0px)',
-}
+// AppShell does so at the bottom and around banners, and the theme for the
+// sidebar, which keeps the content clear of the left side where it shows.
+const besideSidebar = { paddingInlineEnd: 'env(safe-area-inset-right, 0px)' }
+const fullWidth = { ...besideSidebar, paddingInlineStart: 'env(safe-area-inset-left, 0px)' }
 
 /** Whether nothing in particular has the focus. Safari gives it to the region around a tapped link or button. */
 function hasNoFocus() {
@@ -702,6 +702,7 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
       <Button label="Retry" icon={<Icon icon={Refresh} />} onClick={() => pages.isFetchNextPageError ? pages.fetchNextPage() : pages.refetch()} />
     } />
     : pages.isFetching || pages.isPending ? <EmptyState headingLevel={2} isCompact title="Loading entries…" /> : null
+  const safeArea = isNarrow ? fullWidth : besideSidebar
   const hasBanner = !!(reading.error || notice)
   const problem = current && trouble(current)
   // Its type leaves out the tooltip, but it passes it on to its Button.
@@ -719,7 +720,7 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
     if (refresh.summary) tellResult(refresh.summary)
   }, [refresh.summary])
   return <><AppShell contentPadding={0}
-    style={{ ...safeArea, paddingBlockStart: hasBanner ? undefined : 'env(safe-area-inset-top, 0px)' }}
+    style={{ paddingBlockStart: hasBanner ? undefined : 'env(safe-area-inset-top, 0px)' }}
     mobileNav={{ breakpoint: 'lg', hasToggle: false, isOpen: navAt === hash,
       onOpenChange: isOpen => setNavAt(isOpen ? hash : undefined) }}
     banner={hasBanner && <>
@@ -809,11 +810,11 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
       onFixed={() => { if (!refresh.isPending && !refresh.updated.length) refresh.dismiss() }}
       onRemoved={feed => { if (constraints.feed_id === feed.id) go('#library/unread') }}
       onFolderDeleted={folder => { if (constraints.folder_id === folder.id) go('#library/unread') }} />
-    {isEmpty ? <Layout ref={plainPage} height="fill" header={isNarrow && <LayoutHeader padding={isAlone ? 2 : 4}>{navToggle}</LayoutHeader>}
+    {isEmpty ? <Layout ref={plainPage} height="fill" style={safeArea} header={isNarrow && <LayoutHeader padding={isAlone ? 2 : 4}>{navToggle}</LayoutHeader>}
       content={<LayoutContent padding={0} isScrollable>
         <Welcome folders={folders.data ?? []} manage={setManaging} onAdded={inform} />
       </LayoutContent>} />
-      : problems ? <Layout ref={plainPage} height="fill"
+      : problems ? <Layout ref={plainPage} height="fill" style={safeArea}
         header={<LayoutHeader padding={isAlone ? 2 : 4} hasDivider>
           <HStack gap={2} vAlign="center">
             {navToggle}
@@ -830,7 +831,7 @@ export function App({ mode, cycle, hasPassword, onExpired }: {
             title={subscriptions.data ? 'All feeds are working' : 'Loading feeds…'} />}
         </LayoutContent>} />
     // The article has the same place at all sizes, as resizing must not open it again.
-    : <Layout height="fill" header={!isCovered && <LayoutHeader padding={0} hasDivider>
+    : <Layout height="fill" style={safeArea} header={!isCovered && <LayoutHeader padding={0} hasDivider>
       <VStack gap={0}>
         {/* Everything here keeps one line, so that nothing below moves. */}
         <HStack gap={2} vAlign="center" padding={isAlone ? 2 : 4}>
