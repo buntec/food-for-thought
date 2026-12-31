@@ -275,3 +275,13 @@ test('each click of a double click on a heading sorts', async ({ page }) => {
   await page.mouse.up({ clickCount: 2 })
   await expect(button(page, 'Comments, sorted descending. Sort ascending')).toBeVisible()
 })
+
+test('the button for the columns keeps its width on the narrowest screens', async ({ page }) => {
+  await serve(page, { fields: true })
+  await page.goto('/#feed-1/all')
+  const width = async () => (await button(page, 'Columns').boundingBox())!.width
+  const usual = await width()
+  await page.setViewportSize({ width: 320, height: 800 })
+  await expect(button(page, 'Sort and filter')).toBeInViewport({ ratio: 1 })
+  expect(await width()).toBeCloseTo(usual, 0)
+})

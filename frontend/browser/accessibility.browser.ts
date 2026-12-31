@@ -170,6 +170,11 @@ const screens: Record<string, { hash?: string, library?: Parameters<typeof serve
     await button(page, 'Tags').click()
     await expect(page.getByRole('dialog')).toBeVisible()
   } },
+  'a change that couldn’t be saved': { async open(page) {
+    await page.route('**/entries/mark-read', route => route.fulfill({ status: 503 }))
+    await button(page, 'Mark all read').click()
+    await expect(button(page, 'Dismiss')).toBeVisible()
+  } },
   // The buttons fade in once the results have loaded.
   'search results': { hash: 'library/all/best/Story', open: page => expect(button(page, 'Tags')).toBeEnabled() },
   'search results of a folder by date': { hash: 'folder-1/all/date/Story', async open(page) {
